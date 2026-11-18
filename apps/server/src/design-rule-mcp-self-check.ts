@@ -16,7 +16,8 @@ import { createUiRuleTraces } from "./ui-rule-traces.js";
 import { createWorkerMcpApiRequest } from "./worker-app.js";
 
 const toolNames = ["list_ui_review_projects", "update_ui_review_project", "list_design_rules", "get_design_rule", "create_design_rule",
-  "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision", "list_ui_rule_traces", "get_ui_rule_trace", "explain_rule_for_trace"];
+  "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision", "list_ui_rule_traces", "get_ui_rule_trace", "explain_rule_for_trace",
+  "get_ui_change_detection"];
 type Result = { isError?: boolean; structuredContent?: unknown };
 const content = (result: Result) => result.structuredContent as Record<string, any>;
 
@@ -81,6 +82,19 @@ async function checkTools(call: (name: string, args?: Record<string, unknown>) =
   assert.ok(Array.isArray(content(await call("list_ui_rule_traces", { project: "acme.forms", limit: 5 })).items));
   assert.equal((await call("list_ui_rule_traces", { outcome: "skipped" })).isError, true, "outcome narrows a rule filter");
   assert.equal(content(await call("get_ui_rule_trace", { traceId: "trc_unknown123" })).status, 404);
+
+  // Change detection: unconfigured until set through update_ui_review_project, then the custom settings and lint packages.
+  const unset = content(await call("get_ui_change_detection", { project: "acme.forms" }));
+  assert.deepEqual([unset.detection, unset.lintPackages], [null, []]); assert.match(unset.notices[0], /Acorn preset/);
+  const lint = { ...agentRule("forms/tokens"), enforcement: "lint", agent: undefined, lint: { tool: "eslint", rule: "acme/tokens", introducedIn: { package: "@acme/ui-lint", version: "3.1.0" } } };
+  assert.ok(!(await call("create_design_rule", { ruleSet: "forms-ui", requestId: "mcp-lint", rule: lint })).isError);
+  const custom = { preset: "custom", componentSources: [{ packages: ["@acme/ui"], tagPrefix: null, namePrefix: null }], surfaces: { wizard: ["Stepper"] } };
+  assert.ok(!(await call("update_ui_review_project", { key: "acme.forms", requestId: "mcp-detect", expectedVersion: 2, changeDetection: custom })).isError);
+  const configured = content(await call("get_ui_change_detection", { project: "acme.forms" }));
+  assert.deepEqual(configured, { project: "acme.forms", configured: true, lintPackages: ["@acme/ui-lint"], notices: [],
+    detection: { preset: null, componentSources: custom.componentSources, surfaces: custom.surfaces } });
+  assert.deepEqual(configured, await read("/ui-review/projects/acme.forms/change-detection"), "MCP and the HTTP API agree");
+  assert.equal(content(await call("get_ui_change_detection", { project: "acme.none" })).status, 404);
 }
 
 const seed = [

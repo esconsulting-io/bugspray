@@ -2,6 +2,7 @@ import {
   createUiReviewProjectSchema, deleteUiReviewProjectSchema, repositoryNameSchema, UI_REVIEW_PROJECT_REPOSITORY_LIMIT, updateUiReviewProjectSchema,
   type ProjectDesignRule, type RuleSetRef, type UiReviewProject
 } from "../../shared/design-rule-sets.js";
+import { uiChangeDetectionSettingsSchema, type UiChangeDetectionSettings } from "../../shared/ui-change-detection.js";
 import { CatalogError, parseCatalog } from "./catalog-common.js";
 import { nowIso } from "./utils.js";
 import type { CatalogCommand, CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
@@ -9,6 +10,8 @@ import { designRuleAuthor, type DesignRuleContext, type DesignRules, type Projec
 import { designRuleHash, editStamps, ruleSetRepository } from "./design-rules-content.js";
 import { linkedRows, type designRuleReads } from "./design-rules-read.js";
 import type { designRuleWriter, MutationAttempt } from "./design-rules-write.js";
+
+const detectionColumn = (settings: UiChangeDetectionSettings | null | undefined) => settings ? JSON.stringify(settings) : null;
 
 type ProjectApi = Pick<DesignRules, "countProjects" | "listProjects" | "getProject" | "createProject" | "updateProject" | "deleteProject" | "listProjectRules" |
   "loadProjectRuleSets" | "recordProjectRepository">;
@@ -26,6 +29,8 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
       id: String(row.id), key: String(row.key), name: String(row.name),
       ruleSets: sets.filter(set => set.project_id === row.id).map(set => ({ id: String(set.id), name: String(set.name), position: Number(set.position) })),
       clefMinConfidence: row.clef_min_confidence === null ? null : Number(row.clef_min_confidence),
+      // Validated on write; stored JSON back to schema key order.
+      changeDetection: row.change_detection == null ? null : uiChangeDetectionSettingsSchema.parse(JSON.parse(String(row.change_detection))),
       repositories: repositories.filter(item => item.project_id === row.id).slice(0, UI_REVIEW_PROJECT_REPOSITORY_LIMIT)
         .map(item => ({ repository: String(item.repository), lastSeenAt: String(item.last_seen_at) })),
       ...editStamps(row)
@@ -98,8 +103,8 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
       if (previous) return projectResult(previous, true, input.key);
       const id = crypto.randomUUID();
       const committed = await writer.commit("create_project", input.requestId, hash, { id, version: 1, definitionId: id }, `SELECT 1 WHERE ${setsExist(ids)}`, ids, attempt => [{
-        sql: `INSERT INTO ui_review_projects (id, key, name, clef_min_confidence, version, author, created_at, updated_at) SELECT ?, ?, ?, ?, 1, ?, ?, ? WHERE ${attempt.admitted}`,
-        values: [id, input.key, input.name, input.clefMinConfidence ?? null, designRuleAuthor(context), attempt.now, attempt.now, ...attempt.admission]
+        sql: `INSERT INTO ui_review_projects (id, key, name, clef_min_confidence, change_detection, version, author, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 1, ?, ?, ? WHERE ${attempt.admitted}`,
+        values: [id, input.key, input.name, input.clefMinConfidence ?? null, detectionColumn(input.changeDetection), designRuleAuthor(context), attempt.now, attempt.now, ...attempt.admission]
       }, ...linkSets(id, ids, attempt)], keyError);
       if (!committed) throw new CatalogError(409, "version_conflict", "A chosen rule set changed while saving. Try again.");
       return projectResult(committed.receipt, committed.replayed, input.key);
@@ -111,6 +116,7 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
       const assignments = ["version = version + 1", "updated_at = ?"], values: (string | number | null)[] = [];
       if (input.name !== undefined) { assignments.push("name = ?"); values.push(input.name); }
       if (input.clefMinConfidence !== undefined) { assignments.push("clef_min_confidence = ?"); values.push(input.clefMinConfidence); }
+      if (input.changeDetection !== undefined) { assignments.push("change_detection = ?"); values.push(detectionColumn(input.changeDetection)); }
       return changeProject("update_project", key, input, { ...input, ruleSets: ids }, ids ? `AND ${setsExist(ids)}` : "", ids ?? [], (id, attempt) => [{
         sql: `UPDATE ui_review_projects SET ${assignments.join(", ")} WHERE id = ? AND ${attempt.admitted}`,
         values: [attempt.now, ...values, id, ...attempt.admission]

@@ -27,7 +27,7 @@ const shadowRule: DesignRule = { id: inventoryRule, summary: "App copy of the in
   appliesTo: undefined, agent: { check: "HIDDEN: the app copy must never be selected." } };
 const coreRevision = (index: number) => `rev_core_${index % 3 + 1}`;
 
-const project: ProjectRuleSets["project"] = { id: "prj_1", key: "webhooks", name: "Webhooks", clefMinConfidence: 0.8, version: 1, author: "user:1",
+const project: ProjectRuleSets["project"] = { id: "prj_1", key: "webhooks", name: "Webhooks", clefMinConfidence: 0.8, changeDetection: null, version: 1, author: "user:1",
   createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", ruleSets: [{ ...core, position: 0 }, { ...app, position: 1 }], repositories: [] };
 const webhooks: ProjectRuleSets = { project, ruleSets: [
   { ...core, owner: "acorn-ui", headRevisionId: "rev_core_3",
@@ -35,6 +35,16 @@ const webhooks: ProjectRuleSets = { project, ruleSets: [
     rules: uiReviewFixtureManifest.rules.map((rule, index) => ({ rule, revisionId: coreRevision(index) })) },
   { ...app, owner: "webhooks-app", headRevisionId: "rev_app_2", repository: null,
     rules: [{ rule: shadowRule, revisionId: "rev_app_1" }, { rule: appRule, revisionId: "rev_app_2" }] }
+] };
+
+// A project whose lint rule needs a newer lint package than the change reports.
+const tokensRule: DesignRule = { id: "css/tokens", summary: "Tokens only.", source: "css.md", priority: "P1", appliesTo: undefined, enforcement: "lint",
+  lint: { tool: "eslint", rule: "acme/tokens", introducedIn: { package: "@acme/ui-lint", version: "1.4.0" } } };
+const spacingRule: DesignRule = { ...tokensRule, id: "css/spacing", lint: { tool: "eslint", rule: "acme/spacing" } };
+const lintSet: RuleSetRef = { id: "rs_lint", name: "acme-lint" };
+const tokens: ProjectRuleSets = { project: { ...project, id: "prj_2", key: "tokens", ruleSets: [{ ...lintSet, position: 0 }] }, ruleSets: [
+  { ...lintSet, owner: "acme-lint", headRevisionId: "rev_lint_1", repository: null,
+    rules: [{ rule: tokensRule, revisionId: "rev_lint_1" }, { rule: spacingRule, revisionId: "rev_lint_1" }] }
 ] };
 
 /** The injected source: what createDesignRules provides, over an in-memory map. */
@@ -93,14 +103,21 @@ assert.match(ENVIRONMENT_FALLBACK_NOTICE, /until a UI review project is created 
 assert.deepEqual(empty.calls, ["count"], "no project lookup while the database is empty");
 await assert.rejects(selectUiRules({ project: "acorn-app", change }, { rules: empty }), /Create a UI review project and its rule sets in Bugspray Settings/);
 // Once a database project exists the env var is ignored entirely: not parsed (an invalid one does not fail) and never searched.
-const rules = fakeRules([webhooks]);
+const rules = fakeRules([webhooks, tokens]);
 const ignoredEnvironment = () => { throw new Error("The env var must not be read once the database has a project."); };
-const fromDatabase = await selectUiRules({ project: "webhooks", change }, { rules, environment: ignoredEnvironment });
+const fromDatabase = await selectUiRules({ project: "webhooks", change: { ...change, detectionSource: { source: "project", preset: null } } }, { rules, environment: ignoredEnvironment });
 assert.equal(fromDatabase.configurationSource, "database");
 assert.deepEqual(fromDatabase.notices, []);
+// Without project detection settings the agent hears that the Acorn preset detected the change, and why.
+for (const detectionSource of [undefined, { source: "default" as const, preset: "acorn" as const, warning: "No --detection file; using the Acorn preset." }]) {
+  const defaulted = await selectUiRules({ project: "webhooks", change: { ...change, detectionSource } }, { rules });
+  assert.equal(defaulted.notices.length, 1);
+  assert.match(defaulted.notices[0], /built-in Acorn preset because no project change detection settings were passed\. Call get_ui_change_detection/);
+  if (detectionSource) assert.match(defaulted.notices[0], /describe-ui-change warned: No --detection file/);
+}
 await assert.rejects(selectUiRules({ project: "acorn-app", change }, { rules, environment }), (error: Error) => {
   assert.equal(error.message, `No UI review project "acorn-app" exists in this workspace. Check "project" in ${UI_REVIEW_PROJECT_LINK_PATH} `
-    + "(the repository's project link). Available projects: webhooks. Call list_ui_review_projects to see them.");
+    + "(the repository's project link). Available projects: webhooks, tokens. Call list_ui_review_projects to see them.");
   return true;
 }, "an env-only project key is not found once the database is the source");
 // The environment branch refuses an unknown key the same way, listing the env keys.
@@ -196,6 +213,24 @@ try {
   assert.deepEqual(named.delegated.agent.map(rule => [rule.id, rule.ruleSet?.name, rule.revisionId]).sort(),
     [[appRule.id, "webhooks-app", "rev_app_2"], [inventoryRule, "acorn-ui", coreRevision(uiReviewFixtureManifest.rules.findIndex(rule => rule.id === inventoryRule))]].sort());
 
+  // Lint rules the installed package cannot report: listed with the upgrade, unverified in review_ui, never delegated as runnable.
+  const lintChange = { changedFiles: ["src/App.vue"], lintPackages: [{ name: "@acme/ui-lint", version: "1.0.0", source: "lockfile" }], packageManager: "npm",
+    detectionSource: { source: "project", preset: null } };
+  const upgradeCommand = "npm install --save-dev @acme/ui-lint@^1.4.0";
+  const lintSelection = await call<Selection>("select_ui_rules", { project: "tokens", change: lintChange });
+  assert.deepEqual(lintSelection.tiers.lint.map(rule => [rule.id, (rule as { status?: string }).status ?? null]), [["css/spacing", null], ["css/tokens", "upgrade_required"]]);
+  assert.deepEqual(lintSelection.notices, ["Upgrade required before linting: css/tokens needs @acme/ui-lint 1.4.0 (installed: 1.0.0). review_ui reports these rules unverified until the package is upgraded."]);
+  assert.match((lintSelection as { next?: string }).next ?? "", /^Upgrade the lint packages/);
+  for (const request of [{ change: lintChange }, { change: lintChange, ruleIds: ["css/tokens", "css/spacing"] }]) {
+    const lintReview = await call<Review>("review_ui", { project: "tokens", evidence, ...request });
+    const upgraded = lintReview.results.find(rule => rule.id === "css/tokens") as Rule & { reason: string; upgrade: { command: string } };
+    assert.equal(upgraded.verdict, "unverified");
+    assert.match(upgraded.reason, /@acme\/ui-lint 1\.0\.0 is installed but 1\.4\.0 or newer is required/);
+    assert(upgraded.reason.includes(upgradeCommand)); assert.equal(upgraded.upgrade.command, upgradeCommand);
+    assert.deepEqual(lintReview.delegated.lint.map(rule => rule.id), ["css/spacing"], "only runnable lint rules are delegated");
+    assert(!lintReview.results.some(rule => rule.verdict === "pass"));
+  }
+
   // 4. A submitted manifest replaces one set for this request (named with ruleSet; repository is optional).
   const experiment = designRuleManifestSchema.parse({ version: 1, owner: "webhooks-app", rules: [{ ...appRule, agent: { check: "Experiment: confirm the retry toast names the webhook." } }] });
   const replaced = await call<Review>("review_ui", { project: "webhooks", evidence, change, manifests: [{ ruleSet: "webhooks-app", content: JSON.stringify(experiment) }] });
@@ -237,7 +272,7 @@ try {
   rules.calls.length = 0;
   assert.equal((await call<Review & { repository: string }>("review_ui", { project: "webhooks", evidence, ruleIds: [appRule.id], repository: "acme/web" })).repository, "acme/web");
   assert.deepEqual(rules.calls.filter(item => item.startsWith("record")), ["record:webhooks:acme/web"]);
-  assert.match(await callError("review_ui", { project: "nope", evidence }), /No UI review project \W+nope\W+ exists in this workspace\. Check \W+project\W+ in \.bugspray\/ui-review\.json .*Available projects: webhooks\./);
+  assert.match(await callError("review_ui", { project: "nope", evidence }), /No UI review project \W+nope\W+ exists in this workspace\. Check \W+project\W+ in \.bugspray\/ui-review\.json .*Available projects: webhooks, tokens\./);
   assert.match(await callError("select_ui_rules", { project: "webhooks", change, manifests: [{ ruleSet: "webhooks-app", content: "{\"version\":2}" }] }),
     /does not match design rule manifest version 1/);
 } finally {

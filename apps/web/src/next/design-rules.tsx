@@ -29,12 +29,12 @@ import {
   useSubmission
 } from "./shared";
 import type { BadgeTone, FieldErrors } from "./shared";
+import { BUILT_IN_SURFACES } from "@shared/ui-change-detection";
 import { RecentTraces } from "./rule-trace-common";
-import { schemaErrors, uiReviewApi, type RevisionList } from "./ui-review-settings";
+import { FormSection, schemaErrors, uiReviewApi, type RevisionList } from "./ui-review-settings";
 
 export type Kind = DesignRule["enforcement"];
 type Priority = DesignRule["priority"];
-type Surface = NonNullable<NonNullable<DesignRule["appliesTo"]>["surfaces"]>[number];
 type RuleKey = { ruleSet: string; ruleId: string };
 
 export const kinds: Array<{ value: Kind; label: string }> = [
@@ -44,8 +44,9 @@ export const kinds: Array<{ value: Kind; label: string }> = [
   { value: "agent", label: "Agent check" }
 ];
 const priorities: Priority[] = ["P0", "P1", "P2", "P3"];
-const surfaces: Surface[] = ["table", "dialog", "form", "settings", "collection", "detail"];
-const surfaceLabels: Record<Surface, string> = { table: "Table", dialog: "Dialog", form: "Form", settings: "Settings page", collection: "Collection list", detail: "Detail page" };
+/** The built-in surfaces get checkboxes; a project's change detection may name others, which render as their keys. */
+const builtInSurfaces: readonly string[] = BUILT_IN_SURFACES;
+const surfaceLabels: Record<(typeof BUILT_IN_SURFACES)[number], string> = { table: "Table", dialog: "Dialog", form: "Form", settings: "Settings page", collection: "Collection list", detail: "Detail page" };
 export const priorityTones: Record<Priority, BadgeTone> = { P0: "danger", P1: "warning", P2: "neutral", P3: "neutral" };
 const operationLabels: Record<RuleRevision["operation"], string> = { create: "Created", update: "Edited", delete: "Deleted", restore: "Restored", import: "Imported" };
 /** What each kind means for whoever reads or writes a rule; the same lines explain the editor's Kind choice. */
@@ -149,7 +150,7 @@ function matchesFilters(item: ProjectDesignRule, filters: Record<FilterKey, stri
   return (!filters.kind || rule.enforcement === filters.kind)
     && (!filters.priority || rule.priority === filters.priority)
     && (!filters.component || Boolean(rule.appliesTo?.components?.includes(filters.component)))
-    && (!filters.surface || Boolean(rule.appliesTo?.surfaces?.includes(filters.surface as Surface)));
+    && (!filters.surface || Boolean(rule.appliesTo?.surfaces?.includes(filters.surface)));
 }
 
 const ruleColumns = [
@@ -165,6 +166,8 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
   const filtered = FILTERS.some((key) => filters[key]);
   const visible = list.items.filter((item) => matchesFilters(item, filters));
   const components = [...new Set(list.items.flatMap((item) => item.rule.appliesTo?.components ?? []))].sort();
+  const otherSurfaces = [...new Set(list.items.flatMap((item) => item.rule.appliesTo?.surfaces ?? []))].filter((surface) => !builtInSurfaces.includes(surface)).sort();
+  const surfaceOptions = [...builtInSurfaces, ...otherSurfaces];
   const hiddenCount = list.items.filter((item) => item.hiddenBy).length;
   const setFilter = (key: FilterKey, value: string) => setParams((current) => editedSearchParams(current, (next) => { if (value) next.set(key, value); else next.delete(key); }));
   const clearFilters = () => setParams((current) => editedSearchParams(current, (next) => FILTERS.forEach((key) => next.delete(key))));
@@ -196,7 +199,7 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
         <FilterSelect label="Kind" value={filters.kind} options={[{ value: "", label: "All kinds" }, ...kinds]} onChange={(value) => setFilter("kind", value)} />
         <FilterSelect label="Priority" value={filters.priority} options={[{ value: "", label: "All priorities" }, ...priorities.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("priority", value)} />
         <FilterSelect label="Component" value={filters.component} options={[{ value: "", label: "All components" }, ...components.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("component", value)} />
-        <FilterSelect label="Surface" value={filters.surface} options={[{ value: "", label: "All surfaces" }, ...surfaces.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("surface", value)} />
+        <FilterSelect label="Surface" value={filters.surface} options={[{ value: "", label: "All surfaces" }, ...surfaceOptions.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("surface", value)} />
         {filtered && <AcornButton variant="ghost" onClick={clearFilters}>Clear filters</AcornButton>}
         <span slot="actions" className={`text-[13px] ${secondaryText}`} aria-live="polite">{filtered ? `${visible.length} of ${list.items.length} rules` : `${list.items.length} rules`}</span>
       </acorn-filter-bar>
@@ -352,7 +355,13 @@ const listText = (values: readonly string[] | undefined) => values?.length ? val
 function KindFacts({ rule }: { rule: DesignRule }) {
   switch (rule.enforcement) {
     case "lint":
-      return <><Fact label="Linter">{rule.lint.tool === "eslint" ? "ESLint" : "Stylelint"}</Fact><Fact label="Linter rule"><code className="bugspray-next-mono text-[13px]">{Array.isArray(rule.lint.rule) ? rule.lint.rule.join(", ") : rule.lint.rule}</code></Fact></>;
+      return (
+        <>
+          <Fact label="Linter">{rule.lint.tool === "eslint" ? "ESLint" : "Stylelint"}</Fact>
+          <Fact label="Linter rule"><code className="bugspray-next-mono text-[13px]">{Array.isArray(rule.lint.rule) ? rule.lint.rule.join(", ") : rule.lint.rule}</code></Fact>
+          <Fact label="Introduced in">{rule.lint.introducedIn ? <code className="bugspray-next-mono text-[13px]">{rule.lint.introducedIn.package} {rule.lint.introducedIn.version}</code> : "Not recorded. Repositories with an older lint package pass the rule without checking it."}</Fact>
+        </>
+      );
     case "probe":
       return (
         <>
@@ -482,8 +491,9 @@ function RevisionRail({ history, ruleId, current, chosen, onChoose }: { history:
 type ExpectDraft = { observation: string; state: string; before: boolean; after: boolean };
 type RuleDraft = {
   ruleSet: string; id: string; summary: string; priority: Priority; source: string; enforcement: Kind;
-  components: string; surfaces: Surface[]; paths: string; css: boolean;
-  lintTool: "eslint" | "stylelint"; lintRule: string;
+  // Checked built-in surfaces, other keys as typed, and the stored order (kept so an unrelated edit is not a scope change).
+  components: string; surfaces: string[]; otherSurfaces: string; surfaceOrder: string[]; paths: string; css: boolean;
+  lintTool: "eslint" | "stylelint"; lintRule: string; lintPackage: string; lintVersion: string;
   probeId: string; probeSteps: string; probeExpect: ExpectDraft[];
   judgeCriterion: string; judgeRequiredText: string; judgeAppliesWhen: string; judgeRequiredImages: string;
   agentCheck: string;
@@ -502,11 +512,15 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
     source: rule?.source ?? "",
     enforcement: rule?.enforcement ?? "judge",
     components: joined(rule?.appliesTo?.components),
-    surfaces: [...(rule?.appliesTo?.surfaces ?? [])],
+    surfaces: (rule?.appliesTo?.surfaces ?? []).filter((surface) => builtInSurfaces.includes(surface)),
+    otherSurfaces: joined(rule?.appliesTo?.surfaces?.filter((surface) => !builtInSurfaces.includes(surface))),
+    surfaceOrder: [...(rule?.appliesTo?.surfaces ?? [])],
     paths: joined(rule?.appliesTo?.paths, "\n"),
     css: Boolean(rule?.appliesTo?.css),
     lintTool: rule?.enforcement === "lint" ? rule.lint.tool : "eslint",
     lintRule: rule?.enforcement === "lint" ? ([] as string[]).concat(rule.lint.rule).join(", ") : "",
+    lintPackage: rule?.enforcement === "lint" ? rule.lint.introducedIn?.package ?? "" : "",
+    lintVersion: rule?.enforcement === "lint" ? rule.lint.introducedIn?.version ?? "" : "",
     probeId: rule?.enforcement === "probe" ? rule.probe.id : "",
     probeSteps: rule?.enforcement === "probe" ? rule.probe.steps : "",
     probeExpect: rule?.enforcement === "probe" ? (rule.probe.expect ?? []).map((entry) => ({ ...entry })) : [],
@@ -521,16 +535,20 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
 /** The draft as a manifest rule (unvalidated): only the chosen kind's block, and appliesTo only when scoped. */
 function ruleFrom(draft: RuleDraft): Record<string, unknown> {
   const components = items(draft.components), paths = draft.paths.split("\n").map((value) => value.trim()).filter(Boolean);
+  const rank = (surface: string) => { const index = draft.surfaceOrder.indexOf(surface); return index < 0 ? Number.MAX_SAFE_INTEGER : index; };
+  const surfaces = [...new Set([...draft.surfaces, ...items(draft.otherSurfaces)])].map((surface, index) => ({ surface, index }))
+    .sort((a, b) => rank(a.surface) - rank(b.surface) || a.index - b.index).map(({ surface }) => surface);
   const appliesTo = {
     ...(components.length ? { components } : {}),
-    ...(draft.surfaces.length ? { surfaces: draft.surfaces } : {}),
+    ...(surfaces.length ? { surfaces } : {}),
     ...(paths.length ? { paths } : {}),
     ...(draft.css ? { css: true } : {})
   };
   const lintRules = items(draft.lintRule);
+  const introducedIn = draft.lintPackage.trim() || draft.lintVersion.trim() ? { introducedIn: { package: draft.lintPackage.trim(), version: draft.lintVersion.trim() } } : {};
   const requiredImages = items(draft.judgeRequiredImages);
   const blocks: Record<Kind, Record<string, unknown>> = {
-    lint: { lint: { tool: draft.lintTool, rule: lintRules.length === 1 ? lintRules[0] : lintRules } },
+    lint: { lint: { tool: draft.lintTool, rule: lintRules.length === 1 ? lintRules[0] : lintRules, ...introducedIn } },
     probe: { probe: { id: draft.probeId.trim(), steps: draft.probeSteps, ...(draft.probeExpect.length ? { expect: draft.probeExpect } : {}) } },
     judge: { judge: { criterion: draft.judgeCriterion, requiredText: items(draft.judgeRequiredText), ...(draft.judgeAppliesWhen.trim() ? { appliesWhen: draft.judgeAppliesWhen } : {}), ...(requiredImages.length ? { requiredImages } : {}) } },
     agent: { agent: { check: draft.agentCheck } }
@@ -546,32 +564,22 @@ function ruleFrom(draft: RuleDraft): Record<string, unknown> {
   };
 }
 
-/** Server field errors may be keyed `rule.judge.requiredText.0`; keep the first two segments after `rule`. */
+/**
+ * Field errors may be keyed `rule.judge.requiredText.0`; keep the first two segments after `rule`, or three for
+ * `lint.introducedIn.package` and `.version`, which are separate fields.
+ */
 function normalizeFieldErrors(fields: FieldErrors): FieldErrors {
   const normalized: FieldErrors = {};
   for (const [key, messages] of Object.entries(fields)) {
     const path = key.replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean);
-    const trimmed = path[0] === "rule" ? path.slice(1) : path;
-    const field = trimmed.filter((segment) => !/^\d+$/.test(segment)).slice(0, 2).join(".") || "form";
+    const trimmed = (path[0] === "rule" ? path.slice(1) : path).filter((segment) => !/^\d+$/.test(segment));
+    const field = trimmed.slice(0, trimmed[0] === "lint" && trimmed[1] === "introducedIn" ? 3 : 2).join(".") || "form";
     (normalized[field] ??= []).push(...messages);
   }
   return normalized;
 }
 
 const NEW_SET = "__new__";
-
-/** A titled group of fields in a dialog form. */
-function FormSection({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="bugspray-next-form-section">
-      <div className="flex flex-col gap-1">
-        <h3 className="text-sm font-medium leading-5">{title}</h3>
-        {description && <p className={`text-[13px] leading-[18px] ${secondaryText}`}>{description}</p>}
-      </div>
-      {children}
-    </section>
-  );
-}
 
 function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectDesignRuleList; existing?: ProjectDesignRule; onClose: () => void; onSaved: (key: RuleKey) => void }) {
   const uid = useId();
@@ -594,7 +602,10 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
 
   async function save() {
     const rule = ruleFrom(draft);
-    const errors = schemaErrors(designRuleSchema, rule, 2);
+    const errors = normalizeFieldErrors(schemaErrors(designRuleSchema, rule, 4));
+    if (draft.enforcement === "lint" && Boolean(draft.lintPackage.trim()) !== Boolean(draft.lintVersion.trim())) {
+      errors[draft.lintPackage.trim() ? "lint.introducedIn.version" : "lint.introducedIn.package"] = ["Enter both the package and the version, or leave both empty."];
+    }
     if (!existing && !draft.ruleSet) errors.ruleSet = ["Choose the rule set that owns this rule."];
     if (creatingSet) {
       const name = ruleSetNameSchema.safeParse(newSetName.trim());
@@ -682,12 +693,13 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
         <div className="bugspray-next-field" role="group" aria-labelledby={`${uid}-surfaces`} aria-describedby={`${uid}-surfaces-help`}>
           <span id={`${uid}-surfaces`} className="text-sm font-medium leading-5">Surfaces</span>
           <div className="bugspray-next-choices">
-            {surfaces.map((surface) => (
+            {BUILT_IN_SURFACES.map((surface) => (
               <FormCheckbox key={surface} label={surfaceLabels[surface]} checked={draft.surfaces.includes(surface)} onChange={(checked) => change("surfaces", checked ? [...draft.surfaces, surface] : draft.surfaces.filter((value) => value !== surface))} />
             ))}
           </div>
-          <p id={`${uid}-surfaces-help`} className={`text-xs leading-4 ${error("appliesTo.surfaces") ? "text-red-700" : secondaryText}`}>{error("appliesTo.surfaces") ?? "The kind of screen the change affects, whichever components build it."}</p>
+          <p id={`${uid}-surfaces-help`} className={`text-xs leading-4 ${secondaryText}`}>The kind of screen the change affects, whichever components build it.</p>
         </div>
+        <FormText id={fieldId("appliesTo.surfaces")} label="Other surfaces (optional)" mono placeholder="wizard, checkout" value={draft.otherSurfaces} onChange={(value) => change("otherSurfaces", value)} error={error("appliesTo.surfaces")} help="Surface keys your project’s change detection defines beyond the built-in ones. Separate with commas; at most 6 surfaces in all." />
         <FormCheckbox label="Also pick it when a stylesheet changes" checked={draft.css} onChange={(checked) => change("css", checked)} />
       </FormSection>
     </ModalForm>
@@ -712,6 +724,8 @@ function KindFields({ uid, draft, change, error, fieldId }: KindFieldProps) {
         <div className="grid grid-cols-2 gap-x-4 gap-y-5">
           <FormSelect id={fieldId("lint.tool")} label="Linter" value={draft.lintTool} options={[{ value: "eslint", label: "ESLint" }, { value: "stylelint", label: "Stylelint" }]} onChange={(value) => change("lintTool", value as RuleDraft["lintTool"])} error={error("lint.tool")} help="The linter rule itself ships in a lint package." />
           {text("lintRule", "lint.rule", "Linter rule", { mono: true, placeholder: "acorn/no-raw-color", help: "The rule name in that package. Separate several with commas.", required: true })}
+          {text("lintPackage", "lint.introducedIn.package", "Lint package (optional)", { mono: true, placeholder: "@esconsulting-io/acorn-ui-lint", help: "The package that ships the linter rule. With a version, reviews flag repositories whose installed package is older instead of passing the rule unchecked." })}
+          {text("lintVersion", "lint.introducedIn.version", "Introduced in version (optional)", { mono: true, placeholder: "0.85.0", help: "The first release of that package with this rule. Fill in both or neither." })}
         </div>
       )}
       {draft.enforcement === "probe" && (

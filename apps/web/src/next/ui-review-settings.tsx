@@ -14,6 +14,15 @@ import {
   type UiReviewProjectList,
   type UiReviewProjectRepository
 } from "@shared/design-rule-sets";
+import {
+  ACORN_DETECTION,
+  componentNameSchema,
+  surfaceKeySchema,
+  uiChangeDetectionSettingsSchema,
+  type ComponentSource,
+  type ResolvedUiChangeDetection,
+  type UiChangeDetectionSettings
+} from "@shared/ui-change-detection";
 import { ArrowDown, ArrowUp, Check, Copy, Download, Plus, Upload, X } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { ZodType } from "zod";
@@ -276,8 +285,8 @@ function ProjectsPanel({ list, ruleSets, onOpen, onImported }: {
       {list.source === "database" && (
         <ManagementTable
           caption="UI review projects"
-          minWidth="760px"
-          columns={[{ label: "Project" }, { label: "Rule sets, in precedence order", width: "27%" }, { label: "Recent repositories", width: "32%" }, { label: "Clef confidence", width: "128px", end: true }, { label: "Actions", width: "56px", hidden: true }]}
+          minWidth="840px"
+          columns={[{ label: "Project" }, { label: "Rule sets, in precedence order", width: "25%" }, { label: "Recent repositories", width: "23%" }, { label: "Change detection", width: "136px" }, { label: "Clef confidence", width: "112px", end: true }, { label: "Actions", width: "56px", hidden: true }]}
         >
           {list.projects.map((project) => (
             <tr key={project.id}>
@@ -289,6 +298,7 @@ function ProjectsPanel({ list, ruleSets, onOpen, onImported }: {
               </th>
               <td><RuleSetChips project={project} /></td>
               <td><RecentRepositories project={project} /></td>
+              <td className={`truncate text-[13px] ${project.changeDetection ? "" : secondaryText}`} title={detectionSummary(project.changeDetection)}>{detectionSummary(project.changeDetection)}</td>
               <td data-end className="text-[13px]">{confidenceLabel(project.clefMinConfidence)}</td>
               <td data-end>
                 {canAdminister && (
@@ -452,6 +462,217 @@ function parseConfidence(text: string): number | null {
   return text.trim() === "" ? null : Number(text);
 }
 
+/* ----------------------------------------------------------------------------------------------
+ * Change detection (contract: apps/shared/ui-change-detection.ts)
+ * -------------------------------------------------------------------------------------------- */
+
+type DetectionMode = "none" | "acorn" | "custom";
+type SourceDraft = { packages: string; tagPrefix: string; namePrefix: string };
+type SurfaceDraft = { key: string; components: string };
+type DetectionDraft = { mode: DetectionMode; sources: SourceDraft[]; surfaces: SurfaceDraft[] };
+
+const MAX_SOURCES = 8;
+const MAX_SURFACES = 24;
+const detectionModes: Array<{ value: DetectionMode; label: string }> = [
+  { value: "none", label: "Not configured" },
+  { value: "acorn", label: "Acorn (built-in preset)" },
+  { value: "custom", label: "Custom" }
+];
+const detectionHelp: Record<DetectionMode, string> = {
+  none: "describe-ui-change falls back to the Acorn preset and warns that this project has no detection settings.",
+  acorn: "Follows the built-in Acorn preset, including its future updates.",
+  custom: "Your design system’s own component sources and surfaces."
+};
+
+const commaItems = (text: string) => text.split(",").map((value) => value.trim()).filter(Boolean);
+const sourceDrafts = (sources: ComponentSource[]): SourceDraft[] =>
+  sources.map((source) => ({ packages: source.packages.join(", "), tagPrefix: source.tagPrefix ?? "", namePrefix: source.namePrefix ?? "" }));
+const surfaceDrafts = (surfaces: Record<string, string[]>): SurfaceDraft[] =>
+  Object.entries(surfaces).map(([key, components]) => ({ key, components: components.join(", ") }));
+
+function detectionDraft(settings: UiChangeDetectionSettings | null | undefined): DetectionDraft {
+  if (settings?.preset === "custom") return { mode: "custom", sources: sourceDrafts(settings.componentSources), surfaces: surfaceDrafts(settings.surfaces) };
+  return { mode: settings?.preset === "acorn" ? "acorn" : "none", sources: [], surfaces: [] };
+}
+
+/** Custom rows start from the Acorn values so an admin edits a working configuration. */
+function withAcornRows(draft: DetectionDraft): DetectionDraft {
+  return draft.sources.length || draft.surfaces.length ? draft
+    : { ...draft, sources: sourceDrafts(ACORN_DETECTION.componentSources), surfaces: surfaceDrafts(ACORN_DETECTION.surfaces) };
+}
+
+export function detectionSummary(settings: UiChangeDetectionSettings | null) {
+  if (!settings) return "Not configured";
+  if (settings.preset === "acorn") return "Acorn preset";
+  const sources = settings.componentSources.length, surfaces = Object.keys(settings.surfaces).length;
+  return `Custom · ${sources} ${sources === 1 ? "source" : "sources"}, ${surfaces} ${surfaces === 1 ? "surface" : "surfaces"}`;
+}
+
+/**
+ * The draft as stored settings, with field errors keyed by row (`cd.source.0.packages`, `cd.surface.2.key`).
+ * Surface rows are checked one by one because the stored record is keyed by surface, not by row.
+ */
+function detectionFrom(draft: DetectionDraft): { value: UiChangeDetectionSettings | null; errors: FieldErrors } {
+  if (draft.mode === "none") return { value: null, errors: {} };
+  if (draft.mode === "acorn") return { value: { preset: "acorn" }, errors: {} };
+  const sourceErrors: FieldErrors = {}, surfaceErrors: FieldErrors = {};
+  const add = (errors: FieldErrors, key: string, message: string) => { if (!errors[key]?.includes(message)) (errors[key] ??= []).push(message); };
+  const rowOf = new Map<string, number>();
+  const surfaces: Record<string, string[]> = {};
+  draft.surfaces.forEach((row, index) => {
+    const key = row.key.trim(), components = commaItems(row.components);
+    if (!key && !components.length) return;
+    const parsedKey = surfaceKeySchema.safeParse(key);
+    if (!key) add(surfaceErrors, `cd.surface.${index}.key`, "Enter a surface key.");
+    else if (!parsedKey.success) add(surfaceErrors, `cd.surface.${index}.key`, parsedKey.error.issues[0].message);
+    else if (rowOf.has(key)) add(surfaceErrors, `cd.surface.${index}.key`, "Use each surface once.");
+    const invalid = components.find((name) => !componentNameSchema.safeParse(name).success);
+    if (!components.length) add(surfaceErrors, `cd.surface.${index}.components`, "List at least one component.");
+    else if (invalid) add(surfaceErrors, `cd.surface.${index}.components`, `${invalid}: ${componentNameSchema.safeParse(invalid).error!.issues[0].message}`);
+    if (key && parsedKey.success && !rowOf.has(key)) { rowOf.set(key, index); surfaces[key] = components; }
+  });
+  const value: UiChangeDetectionSettings = {
+    preset: "custom",
+    componentSources: draft.sources.map((source) => ({ packages: commaItems(source.packages), tagPrefix: source.tagPrefix.trim() || null, namePrefix: source.namePrefix.trim() || null })),
+    surfaces
+  };
+  const parsed = uiChangeDetectionSettingsSchema.safeParse(value);
+  for (const issue of parsed.success ? [] : parsed.error.issues) {
+    const [area, index, field] = issue.path.map(String);
+    const message = readableIssue(issue.message);
+    if (area === "componentSources") add(sourceErrors, index === undefined ? "cd.sources" : `cd.source.${index}.${field ?? "packages"}`, message);
+    else if (area === "surfaces" && index !== undefined && rowOf.has(index)) {
+      if (!surfaceErrors[`cd.surface.${rowOf.get(index)}.components`]) add(surfaceErrors, `cd.surface.${rowOf.get(index)}.components`, message);
+    } else add(surfaceErrors, "cd.surfaces", message);
+  }
+  return { value, errors: { ...sourceErrors, ...surfaceErrors } };
+}
+
+/** A titled group of fields in a dialog form. */
+export function FormSection({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="bugspray-next-form-section">
+      <div className="flex flex-col gap-1">
+        <h3 className="text-sm font-medium leading-5">{title}</h3>
+        {description && <p className={`text-[13px] leading-[18px] ${secondaryText}`}>{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+const fieldError = (error?: string) => error ? <p role="alert" className="text-xs leading-4 text-red-700">{error}</p> : null;
+
+/** What a resolved detection matches, read-only: the Acorn preset's values. */
+function DetectionValues({ label, detection }: { label: string; detection: ResolvedUiChangeDetection }) {
+  const term = `text-[13px] leading-[18px] ${secondaryText}`;
+  return (
+    <div role="region" aria-label={label} className="flex flex-col gap-3 rounded-lg border border-[#e5e5e5] p-3">
+      {detection.componentSources.map((source, index) => (
+        <dl key={index} className="grid grid-cols-[132px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px] leading-[18px]">
+          <dt className={term}>Packages</dt><dd className="bugspray-next-mono break-all">{source.packages.join(", ") || "None"}</dd>
+          <dt className={term}>Tag prefix</dt><dd>{source.tagPrefix ? <><code className="bugspray-next-mono">{source.tagPrefix}</code> <span className={secondaryText}>matches {`<${source.tagPrefix}Button>`} and {`<${source.tagPrefix.toLowerCase()}-button>`}</span></> : "None"}</dd>
+          <dt className={term}>Name prefix stripped</dt><dd>{source.namePrefix ? <code className="bugspray-next-mono">{source.namePrefix}</code> : "None"}</dd>
+        </dl>
+      ))}
+      <dl className="grid grid-cols-[132px_minmax(0,1fr)] gap-x-3 gap-y-1 border-t border-[#e5e5e5] pt-3 text-[13px] leading-[18px]">
+        {Object.entries(detection.surfaces).map(([surface, components]) => (
+          <div key={surface} className="contents"><dt className="bugspray-next-mono">{surface}</dt><dd className="break-words">{components.join(", ")}</dd></div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+/**
+ * `onChange` names the error keys an edit resolves: a field's own key when it is typed in, or none (`undefined`)
+ * when rows are added, removed or replaced and every row-keyed error may now point at the wrong row.
+ */
+function ChangeDetectionFields({ uid, draft, onChange, error }: {
+  uid: string;
+  draft: DetectionDraft;
+  onChange: (draft: DetectionDraft, resolved?: string[]) => void;
+  error: (key: string) => string | undefined;
+}) {
+  const id = (key: string) => `${uid}-${key}`;
+  const setSource = (index: number, patch: Partial<SourceDraft>) => onChange(
+    { ...draft, sources: draft.sources.map((row, i) => i === index ? { ...row, ...patch } : row) },
+    // A source's packages error also reports the missing package-or-tag rule, which either field resolves.
+    [...Object.keys(patch).map((field) => `cd.source.${index}.${field}`), `cd.source.${index}.packages`]
+  );
+  const setSurface = (index: number, patch: Partial<SurfaceDraft>) => onChange(
+    { ...draft, surfaces: draft.surfaces.map((row, i) => i === index ? { ...row, ...patch } : row) },
+    Object.keys(patch).map((field) => `cd.surface.${index}.${field}`)
+  );
+  const rowLabel = (text: string, row: string) => <>{text}<span className="sr-only"> ({row})</span></>;
+  return (
+    <FormSection title="Change detection" description="How describe-ui-change finds design-system components in a change and which surfaces they imply. Rules select on those components and surfaces.">
+      <FormSelect
+        id={id("changeDetection")}
+        label="Detection"
+        value={draft.mode}
+        options={detectionModes}
+        onChange={(mode) => onChange(mode === "custom" ? withAcornRows({ ...draft, mode: "custom" }) : { ...draft, mode: mode as DetectionMode }, ["changeDetection"])}
+        error={error("changeDetection")}
+        help={detectionHelp[draft.mode]}
+      />
+      {draft.mode === "acorn" && <DetectionValues label="Acorn preset values" detection={ACORN_DETECTION} />}
+      {draft.mode === "custom" && (
+        <>
+          <div className="bugspray-next-field" role="group" aria-labelledby={id("cd-sources")}>
+            <span id={id("cd-sources")} className="text-sm font-medium leading-5">Component sources</span>
+            <p className={`text-xs leading-4 ${secondaryText}`}>Where components come from. A change uses a component when it imports it from a matching package or writes a prefixed tag.</p>
+            <ol className="flex flex-col gap-2">
+              {draft.sources.map((source, index) => (
+                <li key={index} aria-label={`Source ${index + 1}`} className="flex flex-col gap-3 rounded-lg border border-[#e5e5e5] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[13px] font-medium leading-5 ${secondaryText}`}>Source {index + 1}</span>
+                    <AcornButton variant="ghost" size="icon-sm" label={`Remove source ${index + 1}`} disabled={draft.sources.length <= 1} icon={<X className="h-3.5 w-3.5" />} onClick={() => onChange({ ...draft, sources: draft.sources.filter((_, i) => i !== index) })} />
+                  </div>
+                  <FormText id={id(`cd.source.${index}.packages`)} label={rowLabel("Package patterns", `source ${index + 1}`)} mono placeholder="@acme/ui-*" value={source.packages} onChange={(packages) => setSource(index, { packages })} error={error(`cd.source.${index}.packages`)} help="npm packages whose named imports are components. Separate with commas; * matches any characters." />
+                  <div className="grid grid-cols-2 gap-4">
+                    <FormText id={id(`cd.source.${index}.tagPrefix`)} label={rowLabel("Tag prefix (optional)", `source ${index + 1}`)} mono placeholder="Acme" maxLength={32} value={source.tagPrefix} onChange={(tagPrefix) => setSource(index, { tagPrefix })} error={error(`cd.source.${index}.tagPrefix`)} help="Also matches tags such as <AcmeButton> and <acme-button>." />
+                    <FormText id={id(`cd.source.${index}.namePrefix`)} label={rowLabel("Name prefix to strip (optional)", `source ${index + 1}`)} mono placeholder="Acme" maxLength={32} value={source.namePrefix} onChange={(namePrefix) => setSource(index, { namePrefix })} error={error(`cd.source.${index}.namePrefix`)} help="Imports must start with it; AcmeDialog is read as Dialog." />
+                  </div>
+                </li>
+              ))}
+            </ol>
+            {fieldError(error("cd.sources"))}
+            <div><AcornButton variant="ghost" disabled={draft.sources.length >= MAX_SOURCES} icon={<Plus className="h-3.5 w-3.5" />} onClick={() => onChange({ ...draft, sources: [...draft.sources, { packages: "", tagPrefix: "", namePrefix: "" }] })}>Add source</AcornButton></div>
+          </div>
+          <div className="bugspray-next-field" role="group" aria-labelledby={id("cd-surfaces")}>
+            <span id={id("cd-surfaces")} className="text-sm font-medium leading-5">Surfaces</span>
+            <p className={`text-xs leading-4 ${secondaryText}`}>A change using any listed component affects that surface. Rules choose surfaces by key; table, dialog, form, settings, collection and detail are the built-in ones.</p>
+            {draft.surfaces.length > 0 && (
+              <div aria-hidden="true" className={`grid grid-cols-[140px_minmax(0,1fr)_32px] gap-3 text-xs leading-4 ${secondaryText}`}><span>Surface key</span><span>Components, separated by commas</span></div>
+            )}
+            <ol aria-label="Surface components" className="flex flex-col gap-2">
+              {draft.surfaces.map((row, index) => {
+                const keyError = error(`cd.surface.${index}.key`), componentsError = error(`cd.surface.${index}.components`);
+                return (
+                  <li key={index} className="flex flex-col gap-1">
+                    <div className="grid grid-cols-[140px_minmax(0,1fr)_32px] items-center gap-3">
+                      <acorn-input class="block" size="sm"><input id={id(`cd.surface.${index}.key`)} type="text" className="bugspray-next-mono" aria-label={`Surface key ${index + 1}`} aria-invalid={keyError ? true : undefined} placeholder="wizard" maxLength={40} value={row.key} onChange={(event) => setSurface(index, { key: event.target.value })} /></acorn-input>
+                      <acorn-input class="block" size="sm"><input id={id(`cd.surface.${index}.components`)} type="text" className="bugspray-next-mono" aria-label={`Components for surface ${index + 1}`} aria-invalid={componentsError ? true : undefined} placeholder="Stepper, Wizard" value={row.components} onChange={(event) => setSurface(index, { components: event.target.value })} /></acorn-input>
+                      <AcornButton variant="ghost" size="icon-sm" label={`Remove surface ${index + 1}`} icon={<X className="h-3.5 w-3.5" />} onClick={() => onChange({ ...draft, surfaces: draft.surfaces.filter((_, i) => i !== index) })} />
+                    </div>
+                    {fieldError([keyError, componentsError].filter(Boolean).join(" ") || undefined)}
+                  </li>
+                );
+              })}
+            </ol>
+            {fieldError(error("cd.surfaces"))}
+            <div className="flex flex-wrap gap-2">
+              <AcornButton variant="ghost" disabled={draft.surfaces.length >= MAX_SURFACES} icon={<Plus className="h-3.5 w-3.5" />} onClick={() => onChange({ ...draft, surfaces: [...draft.surfaces, { key: "", components: "" }] })}>Add surface</AcornButton>
+              <AcornButton variant="ghost" onClick={() => onChange(withAcornRows({ ...draft, sources: [], surfaces: [] }))}>Reset to Acorn values</AcornButton>
+            </div>
+          </div>
+        </>
+      )}
+    </FormSection>
+  );
+}
+
 function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiReviewProject; ruleSets: RuleSetSummary[]; onClose: () => void; onSaved: (message: string) => void }) {
   const uid = useId();
   const submission = useSubmission(project ? "Could not save this project." : "Could not create this project.");
@@ -462,13 +683,17 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
   const [confidence, setConfidence] = useState(project?.clefMinConfidence == null ? "" : String(project.clefMinConfidence));
   const [expectedVersion, setExpectedVersion] = useState(project?.version);
   const [latest, setLatest] = useState<UiReviewProject | null>(null);
+  // Custom rows stay in the draft while another option is chosen, so switching back keeps them.
+  const [detection, setDetection] = useState(() => detectionDraft(project?.changeDetection));
 
   async function save() {
     const clefMinConfidence = parseConfidence(confidence);
-    const errors = schemaErrors(createUiReviewProjectSchema, { requestId: "validate", key, name, ruleSets: chosen, clefMinConfidence });
+    const changeDetection = detectionFrom(detection);
+    // changeDetection is validated by row below; through the project schema its errors would collapse into one key.
+    const errors = { ...schemaErrors(createUiReviewProjectSchema, { requestId: "validate", key, name, ruleSets: chosen, clefMinConfidence }), ...changeDetection.errors };
     if (Number.isNaN(clefMinConfidence)) errors.clefMinConfidence = ["Enter a number from 0.5 to 0.99, or leave it empty."];
     if (!check.accept(errors)) return;
-    const content = { name: name.trim(), ruleSets: chosen, clefMinConfidence };
+    const content = { name: name.trim(), ruleSets: chosen, clefMinConfidence, changeDetection: changeDetection.value };
     const saved = project
       ? await submission.submit({ ...content, expectedVersion }, (requestId) => uiReviewApi.updateProject(project.key, { ...content, expectedVersion, requestId }))
       : await submission.submit({ ...content, key }, (requestId) => uiReviewApi.createProject({ ...content, key, requestId }));
@@ -494,7 +719,7 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
     >
       {latest && (
         <SavedSnapshot label="Current saved project" heading={`Current saved version ${latest.version}`}>
-          <p>{latest.name} · {latest.ruleSets.map((ruleSet) => ruleSet.name).join(" → ")} · Clef {confidenceLabel(latest.clefMinConfidence)}</p>
+          <p>{latest.name} · {latest.ruleSets.map((ruleSet) => ruleSet.name).join(" → ")} · Clef {confidenceLabel(latest.clefMinConfidence)} · Change detection: {detectionSummary(latest.changeDetection)}</p>
         </SavedSnapshot>
       )}
       <div className="grid grid-cols-2 gap-4">
@@ -518,6 +743,10 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
         error={check.message("clefMinConfidence")}
         help={`Judge verdicts below this confidence stay unverified. From 0.5 to 0.99; leave empty for the default ${DEFAULT_CLEF_CONFIDENCE}.`}
       />
+      <ChangeDetectionFields uid={uid} draft={detection} error={check.message} onChange={(next, resolved) => {
+        setDetection(next);
+        for (const field of resolved ?? Object.keys(check.fields).filter((key) => key.startsWith("cd."))) check.clear(field);
+      }} />
     </ModalForm>
   );
 }

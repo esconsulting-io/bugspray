@@ -16,7 +16,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | History and bounded retrieval | `list_workflow_definitions`, `get_workflow_definition`, `resolve_current_workflows`, `resolve_workflow_definitions` |
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
-| Local UI review | `list_ui_review_projects`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
+| Local UI review | `list_ui_review_projects`, `get_ui_change_detection`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
 | UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
@@ -38,22 +38,29 @@ Until the workspace creates its first UI review project, Bugspray falls back to 
 
 The rules decide which of them apply, not the agent. Each rule's `appliesTo` names the files, design-system components and surfaces it covers; Bugspray matches that against a description of your change with plain code, the way CI picks tests from changed paths.
 
-Describe the change with the plugin script instead of by hand. It reads `git diff` against the merge base plus untracked files, the repository's [project link](/guides/ai-agents#connect-your-repo-to-ui-review) `.bugspray/ui-review.json`, and the `origin` remote. It prints `project`, `repository` (`owner/name`) and the `change` argument; pass all three unchanged:
+Describe the change with the plugin script instead of by hand. Find the project key in the repository's [project link](/guides/ai-agents#connect-your-repo-to-ui-review) `.bugspray/ui-review.json`, read that project's detection settings with `get_ui_change_detection`, and save the response to a file outside the repository, so it does not show up as an untracked changed file. The script reads `git diff` against the merge base plus untracked files, the project link, and the `origin` remote. It prints `project`, `repository` (`owner/name`) and the `change` argument; pass all three unchanged:
 
 ```bash
-node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main --screen /webhooks --screen-file src/views/Webhooks.vue
-# {"project":"acorn-app","repository":"example-org/acorn-app","change":{"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true,
-#  "screen":{"name":"/webhooks","file":"src/views/Webhooks.vue"},
-#  "detections":[{"kind":"component","name":"Button","file":"src/views/Webhooks.vue","line":7,"match":"<AcornButton>"}, ...]}}
+node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main --detection "$TMPDIR/detection.json" --screen /webhooks --screen-file src/views/Webhooks.vue
+# {"project":"acorn-app","repository":"example-org/acorn-app",
+#  "change":{"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true,
+#   "screen":{"name":"/webhooks","file":"src/views/Webhooks.vue"},
+#   "detections":[{"kind":"component","name":"Button","file":"src/views/Webhooks.vue","line":7,"match":"<AcornButton>"}, ...],
+#   "lintPackages":[{"name":"@esconsulting-io/acorn-ui-lint","version":"0.85.2","source":"lockfile"}],"packageManager":"pnpm",
+#   "detectionSource":{"source":"project","preset":"acorn"}}}
 ```
 
 A missing or invalid project link makes the script exit non-zero with instructions to create the file; call `list_ui_review_projects` for the available keys. The project link holds only `version: 1` and `project`. It is unrelated to a rule set's repository file, the optional `rules.json` snapshot an administrator imports a set from or exports it to.
 
-- `components`: Acorn components the changed files render (`<AcornButton>`, `<acorn-button>`) or import from an `@esconsulting-io/acorn-ui-*` package, without the `Acorn` prefix. Type-only imports do not count. The whole file counts, not just the changed lines.
-- `surfaces`: derived from components with the script's documented `SURFACES` map (for example `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`).
+`get_ui_change_detection` returns `{ project, configured, detection, lintPackages, notices }`. `detection` holds the resolved `componentSources` and `surfaces` map, or `null` when the project has none. `lintPackages` names the packages that the project's lint rules' `introducedIn` refer to. Pass the whole response, or `-` to read it from stdin. If the response's `project` differs from the project link's, the script notes it on stderr; call `get_ui_change_detection` again with the linked project.
+
+- `components`: the components the changed files render or import, per each component source. A source matches named imports from a package matching one of its `packages` patterns (`*` matches any characters), without its `namePrefix`. When `namePrefix` is set, imports without it are ignored; when it is null, every PascalCase named import counts. With a `tagPrefix`, the source also matches `<{Prefix}X>` and `<{prefix}-x>` tags. Type-only imports do not count. The whole file counts, not just the changed lines. With the Acorn preset, `<AcornButton>`, `<acorn-button>` and `AcornButton` from an `@esconsulting-io/acorn-ui-*` package are all `Button`.
+- `surfaces`: derived from components with the detection's surface map (Acorn: `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`, and so on).
 - `styleChanged`: a changed `.vue` or `.svelte` file's diff touches its `<style>` block.
 - `screen` (optional): `{ name, file? }` from `--screen` and `--screen-file`. `name` is a route path or page name of 1 to 200 characters, such as `/knowledge-base`. The script rejects URLs and localhost addresses; pass the route path instead. `file` is the screen's main file, repository-relative, and must be a changed file or exist in the repository. Rule traces are grouped by `screen.name`.
-- `detections` (optional): up to 200 `{ kind, name, via?, file, line, match }` entries saying where each component, surface and style change was found. `kind` is `component`, `surface` or `style`. `line` is 1-based and `match` is the matched snippet, at most 120 characters: `<AcornButton>`, `<acorn-confirmation-dialog>`, or the import specifier such as `import { AcornButton }`. The script keeps the first 3 locations per component in sorted file order. A surface points at the first location of the component that implied it, named in `via`. A style detection points at the first changed `<style>` line, or the `<style>` line of an untracked file. Detections only feed traces; selection still uses `components`, `surfaces` and `styleChanged`.
+- `detections` (optional): up to 200 `{ kind, name, via?, file, line, match }` entries saying where each component, surface and style change was found. `kind` is `component`, `surface` or `style`. `line` is 1-based and `match` is the matched snippet, at most 120 characters: `<AcornButton>`, `<acorn-confirmation-dialog>`, or the import specifier such as `import { AcornButton }`; other component sources use their own tag prefix. The script keeps the first 3 locations per component in sorted file order. A surface points at the first location of the component that implied it, named in `via`. A style detection points at the first changed `<style>` line, or the `<style>` line of an untracked file. Detections only feed traces; selection still uses `components`, `surfaces` and `styleChanged`.
+- `lintPackages`: each named lint package's installed version, read from the lockfile, then `node_modules`, then the lowest version a `package.json` range allows. A range without a version, such as `workspace:*`, is reported as written and treated as unknown. `version: null` with `source: "missing"` means the package is not declared.
+- `detectionSource`: how the components and surfaces were detected (`detections` says where). `source: "project"` when settings were passed. Without them, or when `detection` is `null`, the script uses the built-in Acorn preset, prints a warning naming the linked project and the `get_ui_change_detection` call to make, and reports `source: "default"` with that `warning`. `select_ui_rules` repeats it as a notice.
 
 `appliesTo` conditions are OR-ed: a rule applies when any listed path, component or surface matches, or when it sets `css` and a stylesheet or `<style>` block changed. A rule without conditions applies to every change.
 
@@ -71,10 +78,12 @@ The response groups the selected rules by tier and returns a `traceId` for the [
 
 | Tier | Instructions | Who checks |
 | --- | --- | --- |
-| `lint` | `tool`, `rule`, the matching changed `files`, and a `command` such as `pnpm exec stylelint src/app.css` | You, locally. Bugspray does not run lint. |
+| `lint` | `tool`, `rule`, the matching changed `files`, and a `command` such as `pnpm exec stylelint src/app.css`. `status: "upgrade_required"` adds `upgrade` (`package`, `installed`, `required`, `command`) | You, locally. Bugspray does not run lint. |
 | `probe` | `probeId`, `helperVersion`, the locators to `supply`, and the stamped `observations` the helper records | Bugspray's helper measures; `review_ui` decides |
 | `judge` | `criterion`, `requiredText` IDs, optional `requiredImages` and `appliesWhen` | Cloudflare Clef via `review_ui` |
 | `agent` | `check`: what to inspect in the rendered flow | You. Report it with evidence. |
+
+A lint rule is `upgrade_required` when its `lint.introducedIn` names a package that the change reports as missing or older. That package cannot report the rule, so `review_ui` reports it `unverified` rather than delegating it. Run `upgrade.command`, then describe the change and select again.
 
 `collect` lists every observation, text ID and image ID to gather. A probe ID without a Bugspray helper is reported as `canonical: false`, and `review_ui` marks that rule unverified.
 
@@ -118,7 +127,7 @@ await client.callTool({ name: "review_ui", arguments: {
 `review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
-- `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
+- `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, a lint rule whose package needs an upgrade, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
 - `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false.
 
 Clef receives only each rule's required text, as `state`. Element screenshots go to Clef only when a rule lists `requiredImages`. Use synthetic or shareable data for any text or image you submit. The review has no finding or PR side effects.
@@ -149,7 +158,7 @@ Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/worker
 
 ### Configure projects
 
-Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument; lowercase letters, digits, dots, underscores and hyphens, up to 80 characters), its rule sets in precedence order, and an optional `clefMinConfidence` (0.5 to 0.99). The project form shows the project link snippet to commit as `.bugspray/ui-review.json`.
+Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument; lowercase letters, digits, dots, underscores and hyphens, up to 80 characters), its rule sets in precedence order, an optional `clefMinConfidence` (0.5 to 0.99), and optional `changeDetection` settings. The project form shows the project link snippet to commit as `.bugspray/ui-review.json`.
 
 The `uiReviewProjects` tenant manifest is the fallback used only while the database has no project. Each fallback project has an `id`, an optional `clefMinConfidence`, and `manifests`, `rules`, or both:
 
@@ -194,13 +203,25 @@ Who may do what follows the caller's Bugspray role. A signed-in client acts as i
 
 | Action | Tools | Allowed for |
 | --- | --- | --- |
-| Read rules, revisions and projects | `list_design_rules`, `get_design_rule`, `list_rule_revisions`, `list_ui_review_projects` | Every role, including `read_only` |
+| Read rules, revisions and projects | `list_design_rules`, `get_design_rule`, `list_rule_revisions`, `list_ui_review_projects`, `get_ui_change_detection` | Every role, including `read_only` |
 | Edit rules | `create_design_rule`, `update_design_rule`, `delete_design_rule`, `restore_rule_revision` | `reviewer`, `admin` and `owner` |
-| Administer a project | `update_ui_review_project` (rename, reorder its `ruleSets`, set `clefMinConfidence`) | `admin` and `owner` |
+| Administer a project | `update_ui_review_project` (rename, reorder its `ruleSets`, set `clefMinConfidence` or `changeDetection`) | `admin` and `owner` |
 
 Unlike other administrator-only configuration, design rules and UI review projects can also be administered by an `mcp`-scoped service token, which has no member role; a local install can do both too. Anything else gets `forbidden`.
 
 Some changes stay in Bugspray Settings and have no MCP tool: creating and deleting UI review projects; creating rule sets and changing a set's name, owner or repository binding; and importing a set from, or exporting it to, a repository `rules.json`.
+
+### Use Bugspray with your own design system
+
+Rule selection is not tied to Acorn. Set the project's `changeDetection` in Settings → UI review, or with `update_ui_review_project`:
+
+```json
+{ "preset": "custom",
+  "componentSources": [{ "packages": ["@acme/ui", "@acme/ui-*"], "tagPrefix": "Acme", "namePrefix": null }],
+  "surfaces": { "grid": ["Grid", "DataGrid"], "modal": ["Modal"], "wizard": ["WizardStep"] } }
+```
+
+`{ "preset": "acorn" }` follows the built-in Acorn preset and its future updates. Surface keys are open (lowercase, up to 24 per project), so name the ones your design system has and use them, with component names, in rules' `appliesTo`. Set `lint.introducedIn` (`{ "package": "@acme/ui-lint", "version": "1.3.0" }`) on lint rules so an older lint package is flagged for upgrade instead of passing silently. A project without settings still works with the Acorn preset, but every description and selection carries a warning.
 
 ## Reporting resources
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { catalogRequestId, catalogVersion } from "./catalog.js";
 import type { DesignRule } from "./design-rules.js";
+import { uiChangeDetectionSettingsSchema, type UiChangeDetectionSettings } from "./ui-change-detection.js";
 
 /**
  * Workspace-owned design rule sets and the UI review projects that combine them (HTTP and MCP contract).
@@ -91,14 +92,17 @@ export const createUiReviewProjectSchema = z.strictObject({
   // Precedence order: the first set wins a duplicated rule ID. Put the core set first.
   ruleSets: z.array(z.string().min(1).max(64)).min(1, "Choose at least one rule set.").max(8)
     .refine(items => new Set(items).size === items.length, "Choose each rule set once."),
-  clefMinConfidence: z.number().min(0.5).max(0.99).nullable().optional()
+  clefMinConfidence: z.number().min(0.5).max(0.99).nullable().optional(),
+  // How describe-ui-change detects components and surfaces; null (or absent) means none configured.
+  changeDetection: uiChangeDetectionSettingsSchema.nullable().optional()
 });
 export const updateUiReviewProjectSchema = z.strictObject({
   requestId: catalogRequestId,
   expectedVersion: catalogVersion,
   name: createUiReviewProjectSchema.shape.name.optional(),
   ruleSets: createUiReviewProjectSchema.shape.ruleSets.optional(),
-  clefMinConfidence: z.number().min(0.5).max(0.99).nullable().optional()
+  clefMinConfidence: createUiReviewProjectSchema.shape.clefMinConfidence,
+  changeDetection: createUiReviewProjectSchema.shape.changeDetection
 });
 export const deleteUiReviewProjectSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion });
 /** Seeds rule sets and projects from the BUGSPRAY_UI_REVIEW_PROJECTS fallback by importing each manifest source. */
@@ -170,6 +174,8 @@ export type UiReviewProject = {
   // Precedence order; position 0 wins a duplicated rule ID.
   ruleSets: (RuleSetRef & { position: number })[];
   clefMinConfidence: number | null;
+  // Null until an admin configures change detection; describe-ui-change then falls back to the Acorn preset with a warning.
+  changeDetection: UiChangeDetectionSettings | null;
   // Repositories whose project link named this project in select_ui_rules or review_ui, most recently seen first.
   repositories: UiReviewProjectRepository[];
   version: number;

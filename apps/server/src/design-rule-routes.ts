@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type express from "express";
 import type { UiReviewProjectList } from "../../shared/design-rule-sets.js";
+import { resolveUiChangeDetection, type UiChangeDetectionResponse } from "../../shared/ui-change-detection.js";
 import { uiRuleTraceIdSchema } from "../../shared/ui-review.js";
 import { CatalogError } from "./catalog-common.js";
 import { catalogErrorBody } from "./catalog-routes.js";
@@ -20,7 +21,7 @@ type Service = { context: DesignRuleContext; rules: ReturnType<typeof createDesi
 type Handler = (service: Service, params: string[], query: Record<string, unknown>, body: unknown) => Promise<unknown>;
 type Route = { pattern: RegExp; methods: Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>; created?: "POST" };
 
-export const designRuleRoutePattern = /^\/api\/(?:ui-review\/(?:projects(?:\/[^/]+(?:\/rules)?)?|traces(?:\/[^/]+(?:\/rules\/[^/]+)?)?)|design-rule-sets(?:\/[^/]+(?:\/(?:export|export-status|rules(?:\/[^/]+)?|revisions(?:\/[^/]+(?:\/restore)?)?))?)?)$/;
+export const designRuleRoutePattern = /^\/api\/(?:ui-review\/(?:projects(?:\/[^/]+(?:\/(?:rules|change-detection))?)?|traces(?:\/[^/]+(?:\/rules\/[^/]+)?)?)|design-rule-sets(?:\/[^/]+(?:\/(?:export|export-status|rules(?:\/[^/]+)?|revisions(?:\/[^/]+(?:\/restore)?)?))?)?)$/;
 
 /** One service per request: the domain, rule traces, plus GitHub import/export for the same caller context. */
 export function createDesignRuleService(store: CatalogStore, context: DesignRuleContext, options: Omit<DesignRuleRouteOptions, "baseUrl">): Service {
@@ -54,6 +55,28 @@ async function listProjects({ rules, environment, context }: Service): Promise<U
     environment: { configured: env.configured, valid: env.valid, projects: env.projects },
     capabilities: { canAdminister: context.administer }
   };
+}
+
+const unconfiguredNotice = "This project has no change detection settings, so describe-ui-change falls back to the built-in Acorn preset and warns. An admin can configure them in Settings → UI review.";
+
+/** What describe-ui-change needs from a project: its detection settings and the lint packages its rules name. */
+async function changeDetection({ rules, environment }: Service, key: string): Promise<UiChangeDetectionResponse> {
+  if (await rules.countProjects() === 0) {
+    if (!describeEnvironmentProjects(environment).projects.some(project => project.key === key)) throw new CatalogError(404, "not_found", "UI review project not found.");
+    return { project: key, configured: false, detection: null, lintPackages: [], notices: [
+      "This project comes from the BUGSPRAY_UI_REVIEW_PROJECTS environment fallback, which has no change detection settings; describe-ui-change falls back to the built-in Acorn preset and warns. Create the project in Settings → UI review to configure them."] };
+  }
+  const { project, ruleSets } = await rules.loadProjectRuleSets(key);
+  // The first set wins a duplicated rule ID, as in selection, so hidden rules name no package.
+  const seen = new Set<string>(), packages = new Set<string>();
+  for (const set of ruleSets) for (const { rule } of set.rules) {
+    if (seen.has(rule.id)) continue;
+    seen.add(rule.id);
+    if (rule.enforcement === "lint" && rule.lint.introducedIn) packages.add(rule.lint.introducedIn.package);
+  }
+  return { project: project.key, configured: Boolean(project.changeDetection),
+    detection: project.changeDetection ? resolveUiChangeDetection(project.changeDetection) : null,
+    lintPackages: [...packages].sort(), notices: project.changeDetection ? [] : [unconfiguredNotice] };
 }
 
 // The action segments `import-environment` and `import` are also valid keys and names, so only POST reaches the action.
@@ -92,7 +115,9 @@ const routes: Route[] = [
       const parsed = traceRuleQuery.safeParse(query);
       if (!parsed.success) throw new CatalogError(400, "validation", "Supply only an optional ruleSet (the rule's set key) for a trace rule.");
       return s.traces.explain(traceId(id), ruleId, parsed.data.ruleSet);
-    }) } }
+    }) } },
+  // Appended: actions below address routes by index.
+  { pattern: /^ui-review\/projects\/([^/]+)\/change-detection$/, methods: { GET: fixed((s, [key]) => changeDetection(s, key)) } }
 ];
 const actions: Record<string, { route: RegExp; run: Handler }> = {
   "import-environment": { route: routes[1].pattern, run: write(async (s, _p, body) => {

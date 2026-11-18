@@ -149,6 +149,7 @@ class DesignRuleFake {
         const project: UiReviewProject = {
           id: `project-${this.projects.length + 1}`, key: String(body.key), name: String(body.name), version: 1, author, createdAt: now, updatedAt: now,
           clefMinConfidence: (body.clefMinConfidence as number | null) ?? null, repositories: [],
+          changeDetection: (body.changeDetection as UiReviewProject["changeDetection"]) ?? null,
           ruleSets: (body.ruleSets as string[]).map((id, position) => ({ ...this.ref(id), position }))
         };
         this.projects.push(project);
@@ -157,6 +158,16 @@ class DesignRuleFake {
       const project = this.projects.find((candidate) => candidate.key === second);
       if (!project) return missing();
       if (third === "rules") return reply(this.projectRules(project));
+      if (method === "PATCH") {
+        // Only the fields present change, as on the server: the rule editor's new-set path sends ruleSets alone.
+        if (body.expectedVersion !== project.version) return reply({ error: "This project changed since you opened it.", code: "version_conflict", conflict: { currentVersion: project.version } }, 409);
+        if ("name" in body) project.name = String(body.name);
+        if ("clefMinConfidence" in body) project.clefMinConfidence = body.clefMinConfidence as number | null;
+        if ("changeDetection" in body) project.changeDetection = body.changeDetection as UiReviewProject["changeDetection"];
+        if ("ruleSets" in body) project.ruleSets = (body.ruleSets as string[]).map((id, position) => ({ ...this.ref(id), position }));
+        project.version += 1;
+        return reply({ result: { projectId: project.id, key: project.key, revisionId: null, version: project.version }, replayed: false });
+      }
       return reply(project);
     }
 
@@ -199,7 +210,7 @@ class DesignRuleFake {
       .map((repository, index) => ({ repository, lastSeenAt: minutesAgo([5, 120, 60 * 26, 60 * 24 * 8, 60 * 24 * 40][index]) }));
     this.projects.push({
       id: `project-${this.projects.length + 1}`, key: "marketing", name: "Marketing site", version: 1, author, createdAt: now, updatedAt: now,
-      clefMinConfidence: null, repositories, ruleSets: [{ ...this.ref("rs-core"), position: 0 }]
+      clefMinConfidence: null, repositories, changeDetection: null, ruleSets: [{ ...this.ref("rs-core"), position: 0 }]
     });
   }
 
@@ -221,6 +232,8 @@ async function shoot(page: Page, name: string) {
 /** Chooses an option in an Acorn Select: its trigger is a combobox named by the label, its options a listbox. */
 async function choose(page: Page, scope: Page | Locator, name: string, option: string) {
   const trigger = scope.getByRole("combobox", { name, exact: true });
+  // Centred first: at the edge of a scrolling dialog body the popup hides itself with its clipped trigger.
+  await trigger.evaluate((element) => element.scrollIntoView({ block: "center" }));
   await trigger.click();
   // The trigger controls Acorn's listbox; the hidden native select has same-named options too.
   const listbox = page.locator(`[id="${await trigger.getAttribute("aria-controls")}"]`);
@@ -343,6 +356,7 @@ async function mockFlow(base: string, page: Page) {
   await expect(recent.locator("time").first()).toHaveAttribute("datetime", fake.projects[1].repositories[0].lastSeenAt);
   await expect(linkedRow).not.toContainText("example/email-templates");
   await shoot(page, "settings-projects");
+  await changeDetectionFlow(page, fake, created?.body);
 
   // The edit dialog shows the project link and every recorded repository with its last-seen time.
   await projectAction(page, "marketing", "Edit project");
@@ -402,7 +416,7 @@ async function mockFlow(base: string, page: Page) {
   await expect(editor.getByText(/Your draft is preserved/)).toBeVisible();
   await editor.getByRole("button", { name: "Save rule" }).click();
   await expect(editor).toHaveCount(0);
-  const saves = fake.requests.filter((request) => request.method === "PATCH");
+  const saves = fake.requests.filter((request) => request.method === "PATCH" && request.path.startsWith("design-rule-sets/"));
   assert.equal(saves.length, 2);
   assert.equal(saves[0].body.requestId, saves[1].body.requestId, "an ambiguous save retry reuses its request ID");
   await expect(page.getByText("Dialogs name their primary action with a verb.").first()).toBeVisible();
@@ -445,6 +459,8 @@ async function mockFlow(base: string, page: Page) {
   await expect(editor).toHaveCount(0);
   await expect(page.getByText("My preserved draft").first()).toBeVisible();
 
+  await lintVersionAndSurfaceFlow(base, page, fake);
+
   // Narrow viewport: the page never scrolls sideways; the rules table scrolls inside its card.
   await page.setViewportSize({ width: 390, height: 844 });
   // The new view's shell (fixed sidebar and header actions) is wider than 390px on every page; measure it on a
@@ -468,6 +484,154 @@ async function mockFlow(base: string, page: Page) {
   await expect(page.getByRole("dialog", { name: "Edit project" }).getByLabel("Contents of .bugspray/ui-review.json")).toBeVisible();
   await assertNoAddedOverflow(page, "Project dialog", shellOverflow);
   await shoot(page, "settings-narrow-project-dialog");
+}
+
+/** Captures a whole dialog: a tall viewport first, so its scrolling body is not cut off. */
+async function shootDialog(page: Page, dialog: Locator, name: string) {
+  const viewport = page.viewportSize()!;
+  // An Acorn select can stay open after a choice; an outside click closes it (Escape would close the dialog).
+  if (await page.locator("[role=listbox]:visible").count()) await dialog.getByRole("heading").first().click();
+  await expect(page.locator("[role=listbox]:visible")).toHaveCount(0);
+  await page.setViewportSize({ width: viewport.width, height: 2400 });
+  await dialog.screenshot({ animations: "disabled", path: path.join(screenshots, `${name}.png`) });
+  await page.setViewportSize(viewport);
+}
+
+async function openProjectEditor(page: Page, key: string) {
+  await page.getByRole("button", { name: `Actions for project ${key}` }).click();
+  await page.getByRole("menuitem", { name: "Edit project" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit project" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** Project dialog: each change detection choice and the payload it sends; invalid custom input is never sent. */
+async function changeDetectionFlow(page: Page, fake: DesignRuleFake, created: Record<string, unknown> | undefined) {
+  assert.equal(created?.changeDetection, null, "a project created without a choice sends changeDetection: null");
+  const row = page.getByRole("table", { name: "UI review projects" }).getByRole("row").filter({ hasText: "Web app" });
+  await expect(row).toContainText("Not configured");
+  const patches = () => fake.requests.filter((request) => request.method === "PATCH" && request.path === "ui-review/projects/web-app");
+
+  // Acorn shows what the preset detects and saves only the preset name.
+  let dialog = await openProjectEditor(page, "web-app");
+  await expect(dialog.getByRole("combobox", { name: "Detection" })).toBeVisible();
+  await expect(dialog.getByText(/falls back to the Acorn preset and warns/)).toBeVisible();
+  await choose(page, dialog, "Detection", "Acorn (built-in preset)");
+  const preset = dialog.getByRole("region", { name: "Acorn preset values" });
+  await expect(preset).toContainText("@esconsulting-io/acorn-ui-*");
+  await expect(preset).toContainText("Table, DataTable");
+  await expect(dialog.getByRole("textbox", { name: /Package patterns/ })).toHaveCount(0);
+  await shootDialog(page, dialog, "project-detection-acorn");
+  await dialog.getByRole("button", { name: "Save project" }).click();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(patches().at(-1)?.body.changeDetection, { preset: "acorn" });
+  await expect(row).toContainText("Acorn preset");
+
+  // Custom starts from the Acorn values; an empty source and a lowercase component name stay in the dialog.
+  dialog = await openProjectEditor(page, "web-app");
+  await expect(dialog.getByRole("combobox", { name: "Detection" })).toContainText("Acorn (built-in preset)");
+  await choose(page, dialog, "Detection", "Custom");
+  const packages = dialog.getByRole("textbox", { name: "Package patterns (source 1)" });
+  await expect(packages).toHaveValue("@esconsulting-io/acorn-ui-*");
+  await expect(dialog.getByRole("textbox", { name: "Surface key 1" })).toHaveValue("table");
+  await packages.fill("");
+  await dialog.getByRole("textbox", { name: "Tag prefix (optional) (source 1)" }).fill("");
+  const tableComponents = dialog.getByRole("textbox", { name: "Components for surface 1" });
+  await tableComponents.fill("Table, dataTable");
+  const sent = patches().length;
+  await dialog.getByRole("button", { name: "Save project" }).click();
+  await expect(dialog.getByText("Add a package pattern or a tag prefix.")).toBeVisible();
+  await expect(dialog.getByText(/dataTable: Use a PascalCase component name/)).toBeVisible();
+  await expect(packages).toBeFocused();
+  await expect(packages).toHaveAttribute("aria-invalid", "true");
+  await expect(tableComponents).toHaveAttribute("aria-invalid", "true");
+  assert.equal(patches().length, sent, "invalid change detection is not sent");
+  await shootDialog(page, dialog, "project-detection-custom-invalid");
+
+  // Fix it, keep one Acorn surface, add a custom surface and a tag-only source.
+  await packages.fill("@acme/ui-*, @acme/forms");
+  await dialog.getByRole("textbox", { name: "Tag prefix (optional) (source 1)" }).fill("Acme");
+  await dialog.getByRole("textbox", { name: "Name prefix to strip (optional) (source 1)" }).fill("Acme");
+  await tableComponents.fill("Table, DataTable");
+  while (await dialog.getByRole("button", { name: "Remove surface 2" }).count()) await dialog.getByRole("button", { name: "Remove surface 2" }).click();
+  await dialog.getByRole("button", { name: "Add surface" }).click();
+  await dialog.getByRole("textbox", { name: "Surface key 2" }).fill("wizard");
+  await dialog.getByRole("textbox", { name: "Components for surface 2" }).fill("Stepper, Wizard");
+  await dialog.getByRole("button", { name: "Add source" }).click();
+  await dialog.getByRole("textbox", { name: "Tag prefix (optional) (source 2)" }).fill("Legacy");
+  await shootDialog(page, dialog, "project-detection-custom");
+  await dialog.getByRole("button", { name: "Save project" }).click();
+  await expect(dialog).toHaveCount(0);
+  assert.deepEqual(patches().at(-1)?.body.changeDetection, {
+    preset: "custom",
+    componentSources: [{ packages: ["@acme/ui-*", "@acme/forms"], tagPrefix: "Acme", namePrefix: "Acme" }, { packages: [], tagPrefix: "Legacy", namePrefix: null }],
+    surfaces: { table: ["Table", "DataTable"], wizard: ["Stepper", "Wizard"] }
+  });
+  await expect(row).toContainText("Custom · 2 sources, 2 surfaces");
+
+  // The saved custom values come back into the dialog; Not configured clears them to null.
+  dialog = await openProjectEditor(page, "web-app");
+  await expect(dialog.getByRole("textbox", { name: "Package patterns (source 1)" })).toHaveValue("@acme/ui-*, @acme/forms");
+  await expect(dialog.getByRole("textbox", { name: "Surface key 2" })).toHaveValue("wizard");
+  await choose(page, dialog, "Detection", "Not configured");
+  await expect(dialog.getByRole("textbox", { name: /Package patterns/ })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Save project" }).click();
+  await expect(dialog).toHaveCount(0);
+  assert.equal(patches().at(-1)?.body.changeDetection, null);
+  await expect(row).toContainText("Not configured");
+}
+
+/** Rule editor: a lint rule's introducedIn and a custom surface key save, show in the detail, and round-trip. */
+async function lintVersionAndSurfaceFlow(base: string, page: Page, fake: DesignRuleFake) {
+  const ruleId = "color/no-raw-hex";
+  await page.goto(`${base}/next/rules?${new URLSearchParams({ project: "web-app", set: "rs-core", rule: ruleId })}`);
+  await expect(page.getByRole("heading", { name: ruleId, level: 1 })).toBeVisible();
+  const content = page.getByRole("region", { name: "Rule content" });
+  await expect(content).toContainText(/Introduced in\s*Not recorded/);
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  let editor = page.getByRole("dialog", { name: "Edit rule" });
+  const lintPackage = editor.getByRole("textbox", { name: "Lint package (optional)" });
+  const version = editor.getByRole("textbox", { name: "Introduced in version (optional)" });
+  const otherSurfaces = editor.getByRole("textbox", { name: "Other surfaces (optional)" });
+  await lintPackage.fill("@acme/ui-lint");
+  await otherSurfaces.fill("wizard, Bad Key");
+  const saves = () => fake.requests.filter((request) => request.method === "PATCH" && request.path === `design-rule-sets/rs-core/rules/${ruleId}`);
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByText("Enter both the package and the version, or leave both empty.")).toBeVisible();
+  await expect(version).toHaveAttribute("aria-invalid", "true");
+  await expect(otherSurfaces).toHaveAttribute("aria-invalid", "true");
+  assert.equal(saves().length, 0, "an incomplete introducedIn is not sent");
+  await shootDialog(page, editor, "rule-lint-introduced-in-invalid");
+  await version.fill("0.85.0");
+  await otherSurfaces.fill("wizard");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  const saved = saves().at(-1)?.body.rule as Extract<DesignRule, { enforcement: "lint" }>;
+  assert.deepEqual(saved.lint.introducedIn, { package: "@acme/ui-lint", version: "0.85.0" });
+  assert.deepEqual(saved.appliesTo, { surfaces: ["wizard"], css: true });
+  await expect(content).toContainText("@acme/ui-lint 0.85.0");
+  await expect(content).toContainText(/Surfaces\s*wizard/);
+
+  // Reopening keeps both; an unrelated edit sends them unchanged.
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  editor = page.getByRole("dialog", { name: "Edit rule" });
+  await expect(editor.getByRole("textbox", { name: "Lint package (optional)" })).toHaveValue("@acme/ui-lint");
+  await expect(editor.getByRole("textbox", { name: "Introduced in version (optional)" })).toHaveValue("0.85.0");
+  await expect(editor.getByRole("textbox", { name: "Other surfaces (optional)" })).toHaveValue("wizard");
+  await editor.getByRole("textbox", { name: "Summary" }).fill("Use color tokens, never raw hex values.");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  const resaved = saves().at(-1)?.body.rule as Extract<DesignRule, { enforcement: "lint" }>;
+  assert.deepEqual(resaved.lint.introducedIn, { package: "@acme/ui-lint", version: "0.85.0" });
+  assert.deepEqual(resaved.appliesTo?.surfaces, ["wizard"]);
+
+  // The surface filter lists keys found in the rules, not only the built-in six.
+  await page.goto(`${base}/next/rules?project=web-app`);
+  await choose(page, page, "Surface", "wizard");
+  const table = page.getByRole("table", { name: "Design rules for Web app" });
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(table).toContainText("wizard surface");
+  await page.getByRole("button", { name: "Clear filters" }).click();
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -537,7 +701,16 @@ async function realFlow(base: string, page: Page) {
   assert.deepEqual(project.repositories, [], "a new project has no recorded repositories");
   await expect(page.getByRole("table", { name: "UI review projects" }).getByRole("row").filter({ hasText: "Web app" })).toContainText("None yet");
   assert.deepEqual([...project.ruleSets].sort((a, b) => a.position - b.position).map((ruleSet) => ruleSet.id), [ids.core, ids.app]);
+  assert.equal(project.changeDetection, null, "a new project has no change detection");
   await shoot(page, "real-settings-projects");
+
+  // Change detection persists through the project routes.
+  const projectDialog = await openProjectEditor(page, "web-app");
+  await choose(page, projectDialog, "Detection", "Acorn (built-in preset)");
+  await projectDialog.getByRole("button", { name: "Save project" }).click();
+  await expect(projectDialog).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "UI review projects" })).toContainText("Acorn preset");
+  assert.deepEqual((await call<UiReviewProject>(base, "GET", "ui-review/projects/web-app")).changeDetection, { preset: "acorn" });
 
   // Every rule, the duplicate hidden by core, and a filter kept in the URL.
   await page.goto(`${base}/next/rules`);

@@ -4,7 +4,7 @@
 //
 // Labelled set: the Codex "Acorn product-design" grade of the standalone app's Knowledge Bases screens
 // plus Andy's Agents-catalog finding. Each finding lists the manifest rules that should catch it; the eval
-// describes each change the way the plugin script does (components from the files, surfaces from the
+// describes each change with the plugin script's Acorn preset (components from the files, surfaces from the
 // components) and reports which tier, if any, each expected rule lands in. Not part of `pnpm test`: it
 // needs both consumer checkouts.
 import { readFileSync, readdirSync } from "node:fs";
@@ -12,7 +12,7 @@ import path from "node:path";
 import { designRuleManifestSchema, ruleSelectionChangeSchema } from "../apps/shared/design-rules.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { componentsIn, SURFACES } from "../plugins/bugspray/scripts/describe-ui-change.mjs";
+import { ACORN_DETECTION, describeSources } from "../plugins/bugspray/scripts/describe-ui-change.mjs";
 
 const acorn = path.resolve(process.env.ACORN_CHECKOUT ?? "../agentflow-ui-neutral");
 const app = path.resolve(process.env.APP_CHECKOUT ?? "../agentflow-standalone-app");
@@ -24,9 +24,8 @@ const manifests = [
 ];
 
 const describe = (files: string[]) => {
-  const components = new Set<string>(files.flatMap(file => [...componentsIn(readFileSync(path.join(app, file), "utf8")) as Set<string>]));
-  const surfaces = Object.entries(SURFACES as Record<string, string[]>).filter(([, names]) => names.some(name => components.has(name))).map(([surface]) => surface);
-  return ruleSelectionChangeSchema.parse({ changedFiles: files, components: [...components].sort(), surfaces });
+  const { components, surfaces } = describeSources(files.map(file => readFileSync(path.join(app, file), "utf8")), ACORN_DETECTION) as { components: string[]; surfaces: string[] };
+  return ruleSelectionChangeSchema.parse({ changedFiles: files, components, surfaces });
 };
 const kbDirectory = "src/components/knowledge-bases";
 const changes = {

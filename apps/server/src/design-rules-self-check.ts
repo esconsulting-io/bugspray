@@ -242,6 +242,35 @@ export async function checkDesignRules(store: CatalogStore) {
   await assert.rejects(broken.createRule(coreId, { requestId: "rollback", rule: judge("forms/rollback") }));
   assert.deepEqual(await snapshot(), state, "a failed statement rolls back the whole mutation");
   assert.equal(await count("design_rule_sets"), 3);
+
+  // lint.introducedIn survives create, update, revision diffs, export and re-import.
+  await admin.createRuleSet({ requestId: "set-lint", name: "lint-ui" });
+  const versioned = (version: string): DesignRule => ({ id: "css/tokens", summary: "Tokens only.", source: "css.md", priority: "P2", appliesTo: undefined, enforcement: "lint", lint: { tool: "stylelint", rule: "acme/tokens", introducedIn: { package: "@acme/ui-lint", version } } });
+  const lintCreated = await editor.createRule("lint-ui", { requestId: "lint-create", rule: versioned("1.2.0") });
+  const lintOf = (rule: DesignRule) => rule.enforcement === "lint" ? rule.lint : null;
+  assert.deepEqual(lintOf((await reader.getRule("lint-ui", "css/tokens")).rule), lintOf(versioned("1.2.0")));
+  const lintUpdated = await editor.updateRule("lint-ui", "css/tokens", { requestId: "lint-update", expectedRevisionId: lintCreated.result.revisionId, rule: versioned("1.3.0") });
+  assert.deepEqual((await reader.getRevision("lint-ui", lintUpdated.result.revisionId!)).changes[0].diff, [{ path: "lint.introducedIn.version", before: "1.2.0", after: "1.3.0" }]);
+  const lintExport = await admin.exportDocument("lint-ui");
+  const exportedRules = designRuleManifestSchema.parse(JSON.parse(lintExport.content)).rules;
+  assert.deepEqual(exportedRules.map(lintOf), [lintOf(versioned("1.3.0"))]);
+  assert.equal((await admin.importRules("lint-ui", { owner: "lint-ui", rules: exportedRules }, source, "lint-reimport")).result.revisionId, null, "an exported introducedIn re-imports unchanged");
+
+  // Project change detection: stored on create, replaced or cleared by update, left alone when absent.
+  const custom = { preset: "custom" as const, componentSources: [{ packages: ["@acme/ui-*"], tagPrefix: "Acme", namePrefix: null }], surfaces: { table: ["DataGrid"], wizard: ["Stepper"] } };
+  await admin.createProject({ requestId: "cd-create", key: "detect", name: "Detect", ruleSets: ["lint-ui"], changeDetection: custom });
+  assert.deepEqual((await reader.getProject("detect")).changeDetection, custom);
+  await rejects(admin.createProject({ requestId: "cd-create", key: "detect", name: "Detect", ruleSets: ["lint-ui"], changeDetection: { preset: "acorn" } }), "request_conflict", 409);
+  await rejects(admin.updateProject("detect", { requestId: "cd-bad", expectedVersion: 1, changeDetection: { preset: "custom", componentSources: [], surfaces: {} } }), "validation", 400);
+  await admin.updateProject("detect", { requestId: "cd-name", expectedVersion: 1, name: "Detection" });
+  assert.deepEqual((await reader.getProject("detect")).changeDetection, custom, "an absent changeDetection is unchanged");
+  await admin.updateProject("detect", { requestId: "cd-acorn", expectedVersion: 2, changeDetection: { preset: "acorn" } });
+  assert.deepEqual((await reader.loadProjectRuleSets("detect")).project.changeDetection, { preset: "acorn" });
+  await rejects(admin.updateProject("detect", { requestId: "cd-acorn", expectedVersion: 2, changeDetection: null }), "request_conflict", 409);
+  await admin.updateProject("detect", { requestId: "cd-clear", expectedVersion: 3, changeDetection: null });
+  assert.equal((await reader.getProject("detect")).changeDetection, null);
+  assert.equal((await admin.createProject({ requestId: "cd-none", key: "plain", name: "Plain", ruleSets: ["lint-ui"] })).result.version, 1);
+  assert.equal((await reader.getProject("plain")).changeDetection, null);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
