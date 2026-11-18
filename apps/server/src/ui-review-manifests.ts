@@ -1,5 +1,6 @@
-import { designRuleManifestSchema, type DesignRuleManifest, type ManifestRequest } from "../../shared/design-rules.js";
-import type { UiReviewManifestSource, UiReviewProject } from "../../shared/ui-review.js";
+import { designRuleManifestSchema, type DesignRuleManifest } from "../../shared/design-rules.js";
+import type { UiReviewManifestRequest, UiReviewManifestSource, UiReviewProject } from "../../shared/ui-review.js";
+import type { ProjectRuleSets } from "./design-rule-types.js";
 import type { GitHubManifestBlob } from "./github-app.js";
 import type { LoadedManifest } from "./design-rule-selection.js";
 
@@ -12,17 +13,21 @@ export class UiReviewManifestError extends Error {}
 const cache = new Map<string, DesignRuleManifest>();
 const CACHE_LIMIT = 32;
 
-export async function loadProjectManifests(project: UiReviewProject, requests: ManifestRequest[] = [], reader?: ManifestReader) {
+/** Environment-configured projects (BUGSPRAY_UI_REVIEW_PROJECTS): manifests are read at a pinned or supplied commit. */
+export async function loadProjectManifests(project: UiReviewProject, requests: UiReviewManifestRequest[] = [], reader?: ManifestReader) {
   const sources = project.manifests ?? [];
   for (const request of requests) {
-    if (!sources.some(source => sameRepository(source, request.repository))) {
+    if (!request.repository) {
+      throw new UiReviewManifestError(`Project ${project.id} is configured by the BUGSPRAY_UI_REVIEW_PROJECTS fallback, which has no rule sets; name manifests[].repository instead of ruleSet.`);
+    }
+    if (!sources.some(source => sameRepository(source, request.repository!))) {
       throw new UiReviewManifestError(`${request.repository} is not a configured rule source for project ${project.id}. Configured: ${sources.map(source => source.repository).join(", ") || "none"}.`);
     }
   }
   const notices: string[] = [];
   const manifests: LoadedManifest[] = [];
   for (const source of sources) {
-    const request = requests.find(item => sameRepository(source, item.repository));
+    const request = requests.find(item => item.repository && sameRepository(source, item.repository));
     if (request?.content !== undefined) {
       manifests.push({ repository: source.repository, path: source.path, commit: request.commit, provenance: "submitted",
         manifest: parseManifest(request.content, `${source.repository}:${source.path} (submitted)`) });
@@ -42,7 +47,75 @@ export async function loadProjectManifests(project: UiReviewProject, requests: M
   return { manifests, notices };
 }
 
-async function readPinned(source: UiReviewManifestSource, commit: string, reader: ManifestReader) {
+type DatabaseRuleSet = ProjectRuleSets["ruleSets"][number];
+
+/**
+ * Database projects: each rule set in precedence order, with every rule's revision. A manifests[] entry replaces one
+ * set for this request (a local experiment) when it names the set or the repository the set is bound to.
+ */
+export async function loadDatabaseManifests(loaded: ProjectRuleSets, requests: UiReviewManifestRequest[] = [], reader?: ManifestReader) {
+  const { project, ruleSets } = loaded;
+  const replacements = new Map<string, UiReviewManifestRequest>();
+  for (const request of requests) {
+    const ruleSet = matchRuleSet(project.key, ruleSets, request);
+    if (replacements.has(ruleSet.id)) throw new UiReviewManifestError(`Two manifests[] entries replace rule set ${ruleSet.name}; list each rule set once.`);
+    replacements.set(ruleSet.id, request);
+  }
+  const notices: string[] = [];
+  const manifests: LoadedManifest[] = [];
+  for (const ruleSet of ruleSets) {
+    const identity = { id: ruleSet.id, name: ruleSet.name };
+    const bound = ruleSet.repository;
+    const base = { repository: bound?.repository ?? null, path: bound?.path ?? null, ruleSet: identity, headRevisionId: ruleSet.headRevisionId };
+    const request = replacements.get(ruleSet.id);
+    if (!request) {
+      manifests.push({ ...base, ...(bound?.branch ? { branch: bound.branch } : {}), provenance: "database",
+        revisionIds: Object.fromEntries(ruleSet.rules.map(({ rule, revisionId }) => [rule.id, revisionId])),
+        manifest: { version: 1, owner: ruleSet.owner, rules: ruleSet.rules.map(({ rule }) => rule) } });
+      continue;
+    }
+    if (request.content !== undefined) {
+      manifests.push({ ...base, repository: base.repository ?? request.repository ?? null, commit: request.commit, provenance: "submitted",
+        manifest: parseManifest(request.content, `Rule set ${ruleSet.name} (submitted)`) });
+      notices.push(`Rule set ${ruleSet.name} was replaced for this request by submitted rules, which are not verified against GitHub or the workspace.`);
+      continue;
+    }
+    if (!bound) {
+      throw new UiReviewManifestError(`Rule set ${ruleSet.name} is not bound to a repository, so Bugspray cannot read it at a commit. Submit the manifest content instead.`);
+    }
+    if (!reader) {
+      throw new UiReviewManifestError(`This workspace has no GitHub App connection to read ${bound.repository}. Submit the manifest content instead.`);
+    }
+    manifests.push({ ...base, commit: request.commit!, provenance: "github", manifest: await readPinned(bound, request.commit!, reader) });
+    notices.push(`Rule set ${ruleSet.name} was replaced for this request by ${bound.repository}:${bound.path} at ${request.commit}.`);
+  }
+  return { manifests, notices };
+}
+
+function matchRuleSet(projectKey: string, ruleSets: DatabaseRuleSet[], request: UiReviewManifestRequest): DatabaseRuleSet {
+  if (request.ruleSet) {
+    const named = ruleSets.find(ruleSet => ruleSet.name === request.ruleSet);
+    if (!named) {
+      throw new UiReviewManifestError(`${request.ruleSet} is not a rule set of project ${projectKey}. Rule sets: ${ruleSets.map(ruleSet => ruleSet.name).join(", ") || "none"}.`);
+    }
+    if (request.repository && !(named.repository && sameRepository(named.repository, request.repository))) {
+      throw new UiReviewManifestError(`Rule set ${named.name} is ${named.repository ? `bound to ${named.repository.repository}` : "not bound to a repository"}, not ${request.repository}. Omit repository or name the matching one.`);
+    }
+    return named;
+  }
+  const repository = request.repository!;
+  const bound = ruleSets.filter(ruleSet => ruleSet.repository && sameRepository(ruleSet.repository, repository));
+  if (bound.length > 1) {
+    throw new UiReviewManifestError(`${repository} is bound to several rule sets of project ${projectKey} (${bound.map(ruleSet => ruleSet.name).join(", ")}); name the one to replace with ruleSet.`);
+  }
+  if (!bound.length) {
+    const repositories = ruleSets.flatMap(ruleSet => ruleSet.repository ? [`${ruleSet.repository.repository} (${ruleSet.name})`] : []);
+    throw new UiReviewManifestError(`${repository} is not bound to a rule set of project ${projectKey}. Bound repositories: ${repositories.join(", ") || "none"}. Name an unbound set with ruleSet.`);
+  }
+  return bound[0];
+}
+
+async function readPinned(source: Pick<UiReviewManifestSource, "repository" | "repositoryId" | "path">, commit: string, reader: ManifestReader) {
   const key = `${source.repositoryId}@${commit}:${source.path}`;
   const hit = cache.get(key);
   if (hit) return hit;
@@ -67,4 +140,4 @@ function parseManifest(text: string, label: string): DesignRuleManifest {
   return parsed.data;
 }
 
-const sameRepository = (source: UiReviewManifestSource, repository: string) => source.repository.toLowerCase() === repository.toLowerCase();
+const sameRepository = (source: { repository: string }, repository: string) => source.repository.toLowerCase() === repository.toLowerCase();

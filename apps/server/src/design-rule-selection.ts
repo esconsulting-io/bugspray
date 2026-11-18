@@ -2,13 +2,25 @@ import {
   canonicalProbes, isCanonicalProbe, probeObservationId,
   type DesignRule, type DesignRuleManifest, type RuleSelectionChange
 } from "../../shared/design-rules.js";
+import type { RuleSetRef } from "../../shared/design-rule-sets.js";
 
-/** A validated manifest plus where it came from. `github` was read at `commit`; `submitted` is agent-supplied text. */
+/**
+ * Rules plus where they came from. `database` is a workspace rule set (each rule carries the revision that last
+ * changed it); `github` was read at `commit`; `submitted` is agent-supplied text. A github or submitted manifest
+ * that replaces a database set for one request keeps that set's `ruleSet` identity but has no revisions.
+ */
 export type LoadedManifest = {
-  repository: string;
-  path: string;
+  // Null for a database rule set that is not bound to a repository.
+  repository: string | null;
+  path: string | null;
   commit?: string;
-  provenance: "github" | "submitted";
+  // Database sets bound to a repository: relative prose links resolve against this branch (default branch when unset).
+  branch?: string;
+  provenance: "github" | "submitted" | "database";
+  ruleSet?: RuleSetRef | null;
+  headRevisionId?: string | null;
+  // Rule ID to the revision that last changed it; database provenance only.
+  revisionIds?: Readonly<Record<string, string>>;
   manifest: DesignRuleManifest;
 };
 
@@ -18,6 +30,8 @@ export type SelectedRule = {
   summary: string;
   priority: DesignRule["priority"];
   enforcement: DesignRule["enforcement"];
+  ruleSet: RuleSetRef | null;
+  revisionId: string | null;
   source: RuleSource;
   matchedBy: string[];
   instructions: Record<string, unknown>;
@@ -48,6 +62,8 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
         summary: rule.summary,
         priority: rule.priority,
         enforcement: rule.enforcement,
+        ruleSet: loaded.ruleSet ?? null,
+        revisionId: loaded.revisionIds?.[rule.id] ?? null,
         source: ruleSource(loaded, rule.source),
         matchedBy: match.reasons,
         instructions: instructionsFor(rule, match.files)
@@ -92,17 +108,19 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): { reas
 }
 
 function ruleSource(loaded: LoadedManifest, source: string): RuleSource {
-  if (source.startsWith("https://")) {
-    return { url: source, revision: "external", provenance: loaded.provenance, manifest: `${loaded.repository}:${loaded.path}` };
-  }
+  const manifest = loaded.repository && loaded.path ? `${loaded.repository}:${loaded.path}` : `rule-set:${loaded.ruleSet?.name ?? loaded.manifest.owner}`;
+  if (source.startsWith("https://")) return { url: source, revision: "external", provenance: loaded.provenance, manifest };
   const [file, anchor] = source.split("#");
-  const directory = loaded.path.split("/").slice(0, -1);
+  const directory = (loaded.path ?? "").split("/").slice(0, -1);
   const relative = [...directory, ...file.split("/")].filter(part => part && part !== ".").join("/");
+  // Database sets follow their bound branch (HEAD is GitHub's default branch); other sources are pinned to a commit.
+  const revision = loaded.commit ?? (loaded.provenance === "database" ? (loaded.repository ? loaded.branch ?? "HEAD" : "unbound") : "uncommitted");
+  const linkable = loaded.repository && (loaded.commit || loaded.provenance === "database");
   return {
-    url: loaded.commit ? `https://github.com/${loaded.repository}/blob/${loaded.commit}/${relative}${anchor ? `#${anchor}` : ""}` : null,
-    revision: loaded.commit ?? "uncommitted",
+    url: linkable ? `https://github.com/${loaded.repository}/blob/${revision}/${relative}${anchor ? `#${anchor}` : ""}` : null,
+    revision,
     provenance: loaded.provenance,
-    manifest: `${loaded.repository}:${loaded.path}`
+    manifest
   };
 }
 

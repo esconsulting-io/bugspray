@@ -4,10 +4,12 @@ import {
   type DesignRule, type ProbeExpectation
 } from "../../shared/design-rules.js";
 import type {
-  SelectUiRulesInput, UiReviewEvidence, UiReviewInput, UiReviewObservation, UiReviewProject, UiReviewProjects, UiReviewRule
+  SelectUiRulesInput, UiReviewEvidence, UiReviewInput, UiReviewManifestRequest, UiReviewObservation, UiReviewProjects, UiReviewRule
 } from "../../shared/ui-review.js";
+import { CatalogError } from "./catalog-common.js";
 import { matchRule, selectDesignRules, type LoadedManifest, type SelectedRule } from "./design-rule-selection.js";
-import { loadProjectManifests, type ManifestReader } from "./ui-review-manifests.js";
+import type { DesignRules } from "./design-rule-types.js";
+import { loadDatabaseManifests, loadProjectManifests, type ManifestReader } from "./ui-review-manifests.js";
 
 export const CLEF_MODEL = "@cf/cloudflare/clef";
 export const DEFAULT_CLEF_MIN_CONFIDENCE = 0.7;
@@ -26,6 +28,27 @@ type ClefRequest = {
 };
 export type ClefInvoker = (model: typeof CLEF_MODEL, input: ClefRequest, signal: AbortSignal) => Promise<unknown>;
 export type UiReviewDependencies = { invoke?: ClefInvoker; readManifest?: ManifestReader };
+
+/** What UI review reads from the workspace's rule sets (DesignRules, or a fake in self-checks). */
+export type UiRuleSource = Pick<DesignRules, "countProjects" | "loadProjectRuleSets">;
+/**
+ * Where projects come from. Once the database holds any UI review project it is the only source; until then the
+ * BUGSPRAY_UI_REVIEW_PROJECTS fallback (`environment`, parsed lazily so a database workspace ignores it) applies.
+ */
+export type UiReviewConfiguration = { rules?: UiRuleSource; environment?: () => UiReviewProjects | undefined };
+
+export const ENVIRONMENT_FALLBACK_NOTICE = "Using the BUGSPRAY_UI_REVIEW_PROJECTS environment fallback until a UI review project is created in Bugspray Settings.";
+
+type ResolvedProject = {
+  id: string;
+  configurationSource: "database" | "environment";
+  clefMinConfidence: number | null | undefined;
+  // Legacy hand-copied rules (environment only).
+  rules?: UiReviewRule[];
+  hasRuleSources: boolean;
+  notices: string[];
+  load(requests: UiReviewManifestRequest[] | undefined, reader: ManifestReader | undefined): Promise<{ manifests: LoadedManifest[]; notices: string[] }>;
+};
 
 const clefResponse = z.object({
   model: z.string().min(1).max(120),
@@ -53,10 +76,10 @@ const factFailures: Record<string, string> = {
 
 type JudgeSpec = { criterion: string; requiredText: string[]; requiredImages?: string[]; appliesWhen?: string };
 
-export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects, deps: UiReviewDependencies = {}) {
-  const project = findProject(projects, input.project);
+export async function reviewUi(input: UiReviewInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
+  const project = await resolveProject(configuration, input.project);
   const { evidence } = input;
-  const notices: string[] = [];
+  const notices = [...project.notices];
   const minConfidence = project.clefMinConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE;
   const judge = (spec: JudgeSpec) => evaluateJudge(spec, evidence, minConfidence, deps.invoke);
 
@@ -69,10 +92,12 @@ export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects,
       ? inScope.filter(rule => [rule.id, ...(rule.topics ?? [])].some(topic => topic.toLowerCase() === focus))
       : inScope;
     const selected = focused.length ? focused : inScope;
-    if (!inScope.length && !project.manifests) notices.push("No configured rules apply to the submitted evidence scope.");
+    if (!inScope.length && !project.hasRuleSources) notices.push("No configured rules apply to the submitted evidence scope.");
     else if (inScope.length && !focused.length) notices.push("Focus did not match a configured topic or rule. Reviewed the submitted scope.");
     configured = await Promise.all(selected.map(async rule => ({
       id: rule.id,
+      ruleSet: null,
+      revisionId: null,
       criterion: rule.criterion,
       source: rule.source,
       method: rule.method,
@@ -84,8 +109,8 @@ export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects,
   let manifestResults: Record<string, unknown>[] = [];
   let delegated: { lint: SelectedRule[]; agent: SelectedRule[] } | undefined;
   let ruleSources: ReturnType<typeof describeSources> = [];
-  if (project.manifests && (input.change || input.ruleIds)) {
-    const loaded = await loadProjectManifests(project, input.manifests, deps.readManifest);
+  if (project.hasRuleSources && (input.change || input.ruleIds)) {
+    const loaded = await project.load(input.manifests, deps.readManifest);
     notices.push(...loaded.notices);
     ruleSources = describeSources(loaded.manifests);
     const chosen = input.ruleIds
@@ -101,14 +126,15 @@ export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects,
         : rule.enforcement === "judge" ? await judge(rule.judge) : { verdict: "unverified", reason: "Not evaluable.", evidence: [] };
       return { ...summary, ...outcome };
     }));
-  } else if (project.manifests) {
-    notices.push("Pass change (changed files, components, surfaces) or ruleIds to evaluate this project's manifest rules.");
+  } else if (project.hasRuleSources) {
+    notices.push("Pass change (changed files, components, surfaces) or ruleIds to evaluate this project's design rules.");
   } else if (input.change || input.ruleIds || input.manifests) {
     notices.push("This project has no rule manifests configured; change, ruleIds and manifests were ignored.");
   }
 
   return {
     project: project.id,
+    configurationSource: project.configurationSource,
     screen: evidence.screen,
     scope: evidence.scope,
     viewport: evidence.viewport,
@@ -122,13 +148,13 @@ export async function reviewUi(input: UiReviewInput, projects: UiReviewProjects,
   };
 }
 
-/** List the manifest rules a change touches, grouped by tier, with what to run or collect for each. */
-export async function selectUiRules(input: SelectUiRulesInput, projects: UiReviewProjects, deps: UiReviewDependencies = {}) {
-  const project = findProject(projects, input.project);
-  if (!project.manifests) {
+/** List the design rules a change touches, grouped by tier, with what to run or collect for each. */
+export async function selectUiRules(input: SelectUiRulesInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
+  const project = await resolveProject(configuration, input.project);
+  if (!project.hasRuleSources) {
     throw new Error(`Project ${project.id} has no rule manifests configured. Call review_ui with an empty evidence bundle to list its configured rules.`);
   }
-  const loaded = await loadProjectManifests(project, input.manifests, deps.readManifest);
+  const loaded = await project.load(input.manifests, deps.readManifest);
   const selection = selectDesignRules(loaded.manifests, input.change);
   const collect = { observations: new Set<string>(), text: new Set<string>(), images: new Set<string>() };
   for (const rule of selection.probe) for (const id of (rule.instructions.observations as string[] | undefined) ?? []) collect.observations.add(id);
@@ -138,25 +164,59 @@ export async function selectUiRules(input: SelectUiRulesInput, projects: UiRevie
   }
   return {
     project: project.id,
+    configurationSource: project.configurationSource,
     ruleSources: describeSources(loaded.manifests),
-    notices: loaded.notices,
+    notices: [...project.notices, ...loaded.notices],
     considered: selection.considered,
     skipped: selection.skipped,
     tiers: { lint: selection.lint, probe: selection.probe, judge: selection.judge, agent: selection.agent },
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images] },
-    next: "Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project, change and manifests plus the evidence bundle. Report agent-tier checks yourself."
+    next: "Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any) plus the evidence bundle. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId."
   };
 }
 
-function findProject(projects: UiReviewProjects, id: string): UiReviewProject {
-  const project = projects.find(project => project.id === id);
+async function resolveProject(configuration: UiReviewConfiguration, key: string): Promise<ResolvedProject> {
+  const { rules } = configuration;
+  if (rules && await rules.countProjects() > 0) {
+    let loaded: Awaited<ReturnType<UiRuleSource["loadProjectRuleSets"]>>;
+    try {
+      loaded = await rules.loadProjectRuleSets(key);
+    } catch (error) {
+      if (error instanceof CatalogError && error.status === 404) {
+        throw new Error(`No UI review project ${key} exists in this workspace. Check the key or create the project in Bugspray Settings.`);
+      }
+      throw error;
+    }
+    return {
+      id: loaded.project.key,
+      configurationSource: "database",
+      clefMinConfidence: loaded.project.clefMinConfidence,
+      hasRuleSources: true,
+      notices: [],
+      load: (requests, reader) => loadDatabaseManifests(loaded, requests, reader)
+    };
+  }
+  const projects = configuration.environment?.();
+  if (!projects) {
+    throw new Error("No UI review projects are configured for this workspace. Create a UI review project and its rule sets in Bugspray Settings.");
+  }
+  const project = projects.find(project => project.id === key);
   if (!project) throw new Error("UI review guidance is unavailable for that project in this workspace.");
-  return project;
+  return {
+    id: project.id,
+    configurationSource: "environment",
+    clefMinConfidence: project.clefMinConfidence,
+    rules: project.rules,
+    hasRuleSources: Boolean(project.manifests),
+    notices: [ENVIRONMENT_FALLBACK_NOTICE],
+    load: (requests, reader) => loadProjectManifests(project, requests, reader)
+  };
 }
 
 function describeSources(manifests: LoadedManifest[]) {
-  return manifests.map(({ repository, path, commit, provenance, manifest }) => ({
-    repository, path, commit: commit ?? null, provenance, owner: manifest.owner, rules: manifest.rules.length
+  return manifests.map(({ repository, path, commit, branch, provenance, ruleSet, headRevisionId, manifest }) => ({
+    ruleSet: ruleSet ?? null, headRevisionId: headRevisionId ?? null,
+    repository, path, ...(branch ? { branch } : {}), commit: commit ?? null, provenance, owner: manifest.owner, rules: manifest.rules.length
   }));
 }
 

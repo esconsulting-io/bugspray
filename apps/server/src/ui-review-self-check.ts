@@ -154,10 +154,10 @@ async function runSelfCheck() {
     const manifestReads: string[] = [];
     const review = createHostedUiReview({
       AI: live?.ai ?? fakeAi, BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify([...config, ...uiReviewFixtureManifestProjects])
-    }, async (repository, commit, path) => {
+    }, { readManifest: async (repository, commit, path) => {
       manifestReads.push(`${repository.fullName}@${commit}:${path}`);
       return { status: "found", text: JSON.stringify(uiReviewFixtureManifest) };
-    });
+    } });
     assert(review);
 
     let endpointUrl: URL;
@@ -176,9 +176,12 @@ async function runSelfCheck() {
     const call = async (project: string, evidence: UiReviewEvidence, focus?: string) => {
       const result = await client!.callTool({ name: "review_ui", arguments: { project, evidence, focus } });
       assert(!result.isError, JSON.stringify(result.content));
-      return result.structuredContent as { notices: string[]; results: {
-        id: string; verdict: string; reason?: string; source: { revision: string }; judge?: { confidence: number; model: string }
+      const content = result.structuredContent as { configurationSource: string; notices: string[]; results: {
+        id: string; verdict: string; reason?: string; ruleSet: unknown; revisionId: unknown; source: { revision: string }; judge?: { confidence: number; model: string }
       }[] };
+      assert.equal(content.configurationSource, "environment");
+      assert(content.results.every(rule => rule.ruleSet === null && rule.revisionId === null), "legacy rules carry no rule set identity");
+      return content;
     };
     const statuses = (result: Awaited<ReturnType<typeof call>>) => result.results.map(rule => rule.verdict);
     assert.deepEqual(statuses(await call("service-catalog", table.working)), ["pass", "pass", "unverified"]);
@@ -187,7 +190,9 @@ async function runSelfCheck() {
     assert.equal(brokenTable.results[0].source.revision, spaRevision);
     assert.deepEqual(statuses(await call("service-catalog", { ...table.broken, observations: [nameLink!] })), Array(3).fill("unverified"));
     assert.deepEqual(statuses(await call("service-catalog", table.broken, "row activation")), ["fail"]);
-    assert.equal((await call("service-catalog", table.broken, "unknown topic")).notices.length, 1);
+    const unknownTopic = await call("service-catalog", table.broken, "unknown topic");
+    assert.deepEqual(unknownTopic.notices.slice(1), ["Focus did not match a configured topic or rule. Reviewed the submitted scope."]);
+    assert.match(unknownTopic.notices[0], /environment fallback/);
     assert.equal((await call("service-catalog", form.working)).results.length, 0);
 
     const workingForm = await call("delivery-settings", form.working);
