@@ -100,6 +100,7 @@ const surfaceCoverageStateMigration = await readFile(
 const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/0062_design_rule_sets.sql"), "utf8");
 const projectRepositoriesMigration = await readFile(path.join(rootDir, "migrations/0063_ui_review_project_repositories.sql"), "utf8");
 const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_ui_rule_traces.sql"), "utf8");
+const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0065_ui_review_change_detection.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -617,7 +618,6 @@ assert.ok(
   database.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'design_rule_revision_changes_rule'").get(),
   "rule history reads are indexed by rule set, rule and sequence"
 );
-
 // Project repositories are keyed by project and repository, re-run safely, and go with their project.
 database.exec(projectRepositoriesMigration);
 database.exec(projectRepositoriesMigration);
@@ -652,6 +652,14 @@ assert.throws(() => database.prepare(`INSERT INTO ui_rule_trace_events (id, trac
   VALUES ('evt_dup', 'trc_schema01', 'layout/x', 'set_core', 2, 'verdict', '{}', ?)`).run(timestamp), "event sequences are unique per trace");
 database.prepare("DELETE FROM ui_rule_traces WHERE id = 'trc_schema01'").run();
 assert.equal(database.prepare("SELECT (SELECT COUNT(*) FROM ui_rule_trace_rules) + (SELECT COUNT(*) FROM ui_rule_trace_events) AS count").get()?.count, 0, "trace rows cascade");
+
+// 0065 adds a project's change detection settings: JSON or null, never other text.
+database.exec(changeDetectionMigration);
+const insertProject = database.prepare(`INSERT INTO ui_review_projects (id, key, name, change_detection, version, author, created_at, updated_at)
+  VALUES (?, ?, 'Project', ?, 1, 'admin', ?, ?)`);
+insertProject.run("prj_none", "none", null, timestamp, timestamp);
+insertProject.run("prj_acorn", "acorn", "{\"preset\":\"acorn\"}", timestamp, timestamp);
+assert.throws(() => insertProject.run("prj_bad", "bad", "not json", timestamp, timestamp), "change detection settings are valid JSON");
 
 database.close();
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import express from "express";
 import type { UiReviewProjectList } from "../../shared/design-rule-sets.js";
+import { ACORN_DETECTION } from "../../shared/ui-change-detection.js";
 import { createAccessControl } from "./access.js";
 import { createSqliteCatalogStore } from "./catalog-sqlite.js";
 import { agentRule, designRuleDatabase, fakeRuleRepositoryAccess, ruleManifest } from "./design-rule-repository-self-check.js";
@@ -55,6 +56,11 @@ try {
   assert.equal(list.source, "environment");
   assert.deepEqual(list.environment.projects[0], { key: "acme.web", manifests: [{ repository: "acme/design", repositoryId: 456, path: "design/rules.json", commit: pinned }], legacyRuleCount: 1, clefMinConfidence: 0.8 });
   assert.equal(list.environment.projects[1].manifests[0].commit, null);
+  // Change detection for an environment project: nothing configured, nothing to report, a notice saying so.
+  const envDetection = await call("read_only", "GET", "/ui-review/projects/acme.web/change-detection");
+  assert.deepEqual([envDetection.status, envDetection.body.detection, envDetection.body.lintPackages, envDetection.body.configured], [200, null, [], false]);
+  assert.match(envDetection.body.notices[0], /environment fallback.*Acorn preset/);
+  assert.equal((await call("read_only", "GET", "/ui-review/projects/acme.missing/change-detection")).status, 404);
 
   // import-environment: admins only; imports each manifest source once, creates the projects, reports skipped legacy rules.
   assert.equal((await call("reviewer", "POST", "/ui-review/projects/import-environment", { requestId: "seed" })).status, 403);
@@ -118,9 +124,21 @@ try {
   assert.equal(project.status, 201, JSON.stringify(project.body));
   const merged = await call("read_only", "GET", "/ui-review/projects/acme.forms/rules");
   assert.deepEqual(merged.body.items.map((item: { rule: { id: string } }) => item.rule.id).sort(), ["css/units", "forms/label"]);
-  assert.equal((await call("reviewer", "PATCH", "/ui-review/projects/acme.forms", { requestId: "p-edit", expectedVersion: 1, name: "Renamed" })).status, 403);
+  // Change detection: lint packages come from visible lint rules only; settings resolve through the preset.
+  const lintRule = (id: string, pkg: string) => ({ ...agentRule(id), enforcement: "lint", agent: undefined, lint: { tool: "eslint", rule: "acme/x", introducedIn: { package: pkg, version: "2.0.0" } } });
+  for (const [set, rule] of [["forms-ui", lintRule("lint/tokens", "@acme/ui-lint")], ["acorn-ui", lintRule("lint/tokens", "@hidden/lint")], ["acorn-ui", lintRule("lint/extra", "@acme/a-lint")]] as const) {
+    assert.equal((await call("reviewer", "POST", `/design-rule-sets/${set}/rules`, { requestId: `lint-${set}-${rule.id}`, rule })).status, 201);
+  }
+  const unconfigured = (await call("read_only", "GET", "/ui-review/projects/acme.forms/change-detection")).body;
+  assert.deepEqual([unconfigured.project, unconfigured.configured, unconfigured.detection, unconfigured.lintPackages], ["acme.forms", false, null, ["@acme/a-lint", "@acme/ui-lint"]]);
+  assert.match(unconfigured.notices[0], /falls back to the built-in Acorn preset.*Settings → UI review/);
+
   assert.equal((await call("admin", "PATCH", "/ui-review/projects/acme.forms", { requestId: "p-edit", expectedVersion: 1, name: "Renamed" })).body.result.key, "acme.forms");
   assert.equal((await call("read_only", "GET", "/ui-review/projects/acme.forms")).body.name, "Renamed");
+  assert.equal((await call("admin", "PATCH", "/ui-review/projects/acme.forms", { requestId: "p-detect", expectedVersion: 2, changeDetection: { preset: "acorn" } })).status, 200);
+  const acorn = (await call("read_only", "GET", "/ui-review/projects/acme.forms/change-detection")).body;
+  assert.deepEqual([acorn.configured, acorn.detection, acorn.notices], [true, ACORN_DETECTION, []]);
+  assert.deepEqual((await call("read_only", "GET", "/ui-review/projects/acme.forms")).body.changeDetection, { preset: "acorn" });
   // Repositories recorded by the UI review tools (as the Worker's read-only source) are listed on each project.
   const tools = createDesignRules(store, { principal: "service:mcp", canWrite: false, administer: false, baseUrl: "https://bugspray.example" });
   await tools.recordProjectRepository("acme.forms", "Acme/Forms");
@@ -128,7 +146,7 @@ try {
   assert.deepEqual(listed.find(item => item.key === "acme.forms")?.repositories.map(item => item.repository), ["acme/forms"]);
   assert.deepEqual(listed.find(item => item.key === "acme.web")?.repositories, []);
   assert.deepEqual((await call("read_only", "GET", "/ui-review/projects/acme.forms")).body.repositories.map((item: { repository: string }) => item.repository), ["acme/forms"]);
-  assert.equal((await call("admin", "DELETE", "/ui-review/projects/acme.forms", { requestId: "p-delete", expectedVersion: 2 })).status, 200);
+  assert.equal((await call("admin", "DELETE", "/ui-review/projects/acme.forms", { requestId: "p-delete", expectedVersion: 3 })).status, 200);
   assert.equal((await call("read_only", "GET", "/ui-review/projects/acme.forms")).status, 404);
 
   // Import, export and drift over HTTP.
@@ -153,7 +171,8 @@ try {
     ["POST", "/design-rule-sets/forms-ui/export-status", "GET, HEAD"],
     ["PATCH", "/design-rule-sets/import", "GET, HEAD, PATCH, POST"],
     ["PUT", "/ui-review/projects/import-environment", "GET, HEAD, PATCH, DELETE, POST"],
-    ["POST", "/ui-review/projects/acme.web", "GET, HEAD, PATCH, DELETE"]
+    ["POST", "/ui-review/projects/acme.web", "GET, HEAD, PATCH, DELETE"],
+    ["POST", "/ui-review/projects/acme.web/change-detection", "GET, HEAD"]
   ] as const) {
     const response = await call("owner", method, path, method === "GET" ? undefined : { requestId: "method" });
     if (method === "PATCH" && path === "/design-rule-sets/import") { assert.notEqual(response.status, 405, "PATCH reaches the rule set named import"); continue; }

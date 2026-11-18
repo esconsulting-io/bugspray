@@ -3,6 +3,7 @@ import {
   type DesignRule, type DesignRuleManifest, type RuleSelectionChange
 } from "../../shared/design-rules.js";
 import type { RuleSetRef } from "../../shared/design-rule-sets.js";
+import { compareVersions, upgradeCommand } from "../../shared/ui-change-detection.js";
 import type { ConditionCheck, RuleExplanation, TraceRuleRef } from "../../shared/ui-rule-traces.js";
 
 /**
@@ -35,6 +36,8 @@ export type SelectedRule = {
   revisionId: string | null;
   source: RuleSource;
   matchedBy: string[];
+  // Only set when the installed lint package is older than the rule's introducedIn (or missing): it cannot report the rule.
+  status?: "upgrade_required";
   instructions: Record<string, unknown>;
 };
 /**
@@ -47,6 +50,7 @@ export type RuleConsideration = TraceRuleRef & Pick<DesignRule, "enforcement" | 
 };
 export type RuleSelection = Record<DesignRule["enforcement"], SelectedRule[]> & { considered: number; skipped: number; considerations: RuleConsideration[] };
 export type RuleMatch = RuleExplanation & { outcome: "recommended" | "no_match"; reasons: string[]; files: string[] };
+export type LintUpgrade = { package: string; installed: string | null; required: string; command: string };
 
 const STYLE_FILE = /\.(?:css|scss|sass|less|pcss|styl)$/i;
 const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
@@ -82,7 +86,10 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
         selection.considerations.push({ ...consideration, explanation });
         continue;
       }
-      const instructions = instructionsFor(rule, files);
+      const base = instructionsFor(rule, files);
+      // A lint rule with no changed file to lint has nothing to run, so its package version does not matter.
+      const upgrade = base.command === null ? undefined : lintUpgrade(rule, change);
+      const instructions = { ...base, ...upgrade?.instructions };
       selection.considerations.push({ ...consideration, explanation, instructions });
       selection[rule.enforcement].push({
         id: rule.id,
@@ -92,6 +99,7 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
         ...ref,
         source: ruleSource(loaded, rule.source, manifest),
         matchedBy: reasons,
+        ...(upgrade?.status ? { status: upgrade.status } : {}),
         instructions
       });
     }
@@ -176,6 +184,26 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMa
 
 const manifestIdentity = (loaded: LoadedManifest) =>
   loaded.repository && loaded.path ? `${loaded.repository}:${loaded.path}` : `rule-set:${loaded.ruleSet?.name ?? loaded.manifest.owner}`;
+
+/**
+ * Compares a lint rule's introducedIn with the installed version the agent reported. A missing or older install is
+ * upgrade_required; no reported entry (an older describe-ui-change) or an unparseable version (workspace:*, a git URL)
+ * is unknown, never upgrade_required.
+ */
+function lintUpgrade(rule: DesignRule, change: RuleSelectionChange) {
+  if (rule.enforcement !== "lint" || !rule.lint.introducedIn) return undefined;
+  const { package: name, version: required } = rule.lint.introducedIn;
+  const installed = change.lintPackages?.find(entry => entry.name === name);
+  const comparison = installed?.version ? compareVersions(installed.version, required) : null;
+  if (installed && (installed.version === null || (comparison !== null && comparison < 0))) {
+    const upgrade: LintUpgrade = { package: name, installed: installed.version, required, command: upgradeCommand(change.packageManager, name, required) };
+    return { status: "upgrade_required" as const, instructions: { upgrade,
+      check: `${installed.version === null ? `${name} is not installed` : `The installed ${name} ${installed.version} is older than ${required}`}, so it cannot report ${[rule.lint.rule].flat().join(", ")}. Run \`${upgrade.command}\` first; the lint result is unverified until then.` } };
+  }
+  if (installed && comparison !== null) return undefined;
+  return { instructions: { versionCheck: "unknown",
+    check: `${installed ? `Could not compare the installed ${name} ${installed.version}` : `No installed version of ${name} was reported`}; confirm it is ${required} or newer, which introduced ${[rule.lint.rule].flat().join(", ")}, then run the lint command and confirm it reports nothing. Bugspray does not run lint.` } };
+}
 
 function ruleSource(loaded: LoadedManifest, source: string, manifest: string): RuleSource {
   if (source.startsWith("https://")) return { url: source, revision: "external", provenance: loaded.provenance, manifest };

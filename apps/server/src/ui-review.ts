@@ -9,7 +9,9 @@ import type {
 } from "../../shared/ui-review.js";
 import { traceRuleKey } from "../../shared/ui-rule-traces.js";
 import { CatalogError } from "./catalog-common.js";
-import { matchRule, selectDesignRules, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule } from "./design-rule-selection.js";
+import {
+  matchRule, selectDesignRules, type LintUpgrade, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule
+} from "./design-rule-selection.js";
 import type { DesignRules } from "./design-rule-types.js";
 import { writeStructuredError } from "./observability.js";
 import type { TraceEventInput, TraceReviewInput, UiRuleTraces } from "./ui-rule-traces.js";
@@ -126,12 +128,23 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     const chosen = input.ruleIds
       ? pickRules(loaded.manifests, input.ruleIds, input.change, notices)
       : selectDesignRules(loaded.manifests, input.change!);
-    delegated = { lint: chosen.lint, agent: chosen.agent };
-    const rules = indexRules(loaded.manifests);
+    // A lint package too old to report a rule is never delegated as if it could pass: the rule is unverified until upgraded.
+    delegated = { lint: chosen.lint.filter(rule => rule.status !== "upgrade_required"), agent: chosen.agent };
+    const upgradeRequired = chosen.lint.filter(rule => rule.status === "upgrade_required");
     const graded: TraceReviewInput = [];
     const considered = new Map(chosen.considerations.filter(rule => rule.explanation.outcome !== "duplicate").map(rule => [traceRuleKey(rule), rule]));
     const consideration = (selected: SelectedRule) => considered.get(traceRuleKey({ ruleId: selected.id, ruleSet: selected.ruleSet, source: selected.source.manifest }))!;
-    manifestResults = await Promise.all([...chosen.probe, ...chosen.judge].map(async selected => {
+    manifestResults = upgradeRequired.map(selected => {
+      const { instructions, ...summary } = selected;
+      const upgrade = instructions.upgrade as LintUpgrade;
+      const outcome = { verdict: "unverified" as const, evidence: [], upgrade,
+        reason: `${upgrade.package} ${upgrade.installed === null ? "is not installed" : `${upgrade.installed} is installed`} but ${upgrade.required} or newer is required to report this rule. Run \`${upgrade.command}\`, then lint again.` };
+      // Recorded like any other unverified verdict, never as delegated: the installed lint package cannot report it.
+      graded.push({ consideration: consideration(selected), verdict: outcome.verdict, events: [traceVerdict(outcome, selected.revisionId)] });
+      return { ...summary, ...outcome };
+    });
+    const rules = indexRules(loaded.manifests);
+    manifestResults.push(...await Promise.all([...chosen.probe, ...chosen.judge].map(async selected => {
       const rule = rules.get(selected.id)!;
       const { instructions: _instructions, ...summary } = selected;
       const outcome: Record<string, unknown> = rule.enforcement === "probe"
@@ -140,9 +153,9 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       graded.push({ consideration: consideration(selected), verdict: outcome.verdict as Verdict,
         events: [...rule.enforcement === "probe" || rule.enforcement === "judge" ? [traceEvidence(rule, evidence, selected.revisionId)] : [], traceVerdict(outcome, selected.revisionId)] });
       return { ...summary, ...outcome };
-    }));
+    })));
     if (deps.traces) {
-      for (const selected of [...chosen.lint, ...chosen.agent]) {
+      for (const selected of [...delegated.lint, ...delegated.agent]) {
         graded.push({ consideration: consideration(selected), events: [{ kind: "delegated", tier: selected.enforcement as "lint" | "agent" }] });
       }
       traceId ??= await deps.traces.create({ project: project.id, origin: "review", screen: input.change?.screen ?? { name: evidence.screen },
@@ -194,12 +207,12 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     ...identify(project, input.repository),
     ...(traceId ? { traceId } : {}),
     ruleSources: describeSources(loaded.manifests),
-    notices: [...project.notices, ...recorded, ...loaded.notices],
+    notices: [...project.notices, ...recorded, ...loaded.notices, ...selectionNotices(input.change, selection.lint)],
     considered: selection.considered,
     skipped: selection.skipped,
     tiers: { lint: selection.lint, probe: selection.probe, judge: selection.judge, agent: selection.agent },
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images] },
-    next: `Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any) plus the evidence bundle${traceId ? ` and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+    next: `${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any) plus the evidence bundle${traceId ? ` and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
   };
 }
 
@@ -226,6 +239,22 @@ const identify = (project: ResolvedProject, repository: string | undefined) =>
 const unknownProject = (key: string, keys: string[]) => new Error(`No UI review project ${JSON.stringify(key)} exists in this workspace. `
   + `Check "project" in ${UI_REVIEW_PROJECT_LINK_PATH} (the repository's project link). Available projects: ${keys.length ? keys.join(", ") : "none"}. `
   + "Call list_ui_review_projects to see them.");
+
+/** How the change was detected and which lint rules the installed packages cannot report. */
+function selectionNotices(change: SelectUiRulesInput["change"], lint: SelectedRule[]) {
+  const notices: string[] = [];
+  if (change.detectionSource?.source !== "project") {
+    notices.push(`Components and surfaces were detected with the built-in Acorn preset because no project change detection settings were passed. Call get_ui_change_detection and pass its result to describe-ui-change.mjs --detection so detection follows this project's design system.${change.detectionSource?.warning ? ` describe-ui-change warned: ${change.detectionSource.warning}` : ""}`);
+  }
+  const upgrades = lint.filter(rule => rule.status === "upgrade_required");
+  if (upgrades.length) {
+    notices.push(`Upgrade required before linting: ${upgrades.map(rule => {
+      const upgrade = rule.instructions.upgrade as LintUpgrade;
+      return `${rule.id} needs ${upgrade.package} ${upgrade.required} (installed: ${upgrade.installed ?? "none"})`;
+    }).join("; ")}. review_ui reports these rules unverified until the package is upgraded.`);
+  }
+  return notices;
+}
 
 async function resolveProject(configuration: UiReviewConfiguration, key: string): Promise<ResolvedProject> {
   const { rules } = configuration;

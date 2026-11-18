@@ -1,18 +1,76 @@
+// describe-ui-change.mjs: the project link and origin repository it prints next to `change` (and the errors that
+// tell an agent exactly how to create the project link), project detection settings, the Acorn fallback (pinned to
+// the pre-settings golden output), lint package versions, and that its output selects the right rules.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-// @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { parseRepositoryUrl, projectLinkProblem } from "../plugins/bugspray/scripts/describe-ui-change.mjs";
+import { fileURLToPath } from "node:url";
 import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSchema, uiReviewProjectLinkSnippet } from "../apps/shared/design-rule-sets.js";
+import { designRuleManifestSchema, ruleSelectionChangeSchema, type DesignRule, type RuleSelectionChange } from "../apps/shared/design-rules.js";
+import { ACORN_DETECTION as SHARED_ACORN_DETECTION, ACORN_LINT_PACKAGE, resolveUiChangeDetection, type UiChangeDetectionResponse } from "../apps/shared/ui-change-detection.js";
 import { selectUiRulesInputSchema } from "../apps/shared/ui-review.js";
+import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
+// @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
+import { ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/scripts/describe-ui-change.mjs";
 
-// describe-ui-change.mjs: the project link and origin repository it prints next to `change`, and the errors that
-// tell an agent exactly how to create the project link.
-const script = path.resolve(import.meta.dirname, "../plugins/bugspray/scripts/describe-ui-change.mjs");
-const vue = (body: string) => `<script setup lang="ts">\nimport { AcornButton } from '@esconsulting-io/acorn-ui-vue'\n</script>\n<template>\n  ${body}\n</template>\n`;
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const script = path.join(root, "plugins/bugspray/scripts/describe-ui-change.mjs");
+const golden = JSON.parse(readFileSync(path.join(root, "scripts/fixtures/describe-ui-change-acorn.json"), "utf8")) as {
+  base: Record<string, string>; head: Record<string, string>;
+  expected: { change: Record<string, unknown>; perFile: Record<string, string[]> };
+};
 const directories: string[] = [];
+const linkFiles = (value: unknown) => ({ [UI_REVIEW_PROJECT_LINK_PATH]: typeof value === "string" ? value : JSON.stringify(value) });
+const scratch = () => { const directory = mkdtempSync(path.join(tmpdir(), "describe-ui-change-")); directories.push(directory); return directory; };
+const write = (directory: string, files: Record<string, string>) => {
+  for (const [file, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+    writeFileSync(path.join(directory, file), text);
+  }
+};
+/** A repository linked to `project` with a GitHub origin, `base` committed and `head` written on top, uncommitted. */
+const repo = (base: Record<string, string>, head: Record<string, string>, project = "web") => {
+  const directory = scratch();
+  base = { ...linkFiles({ version: 1, project }), ...base };
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=x", "-c", "user.email=x@x", "-c", "commit.gpgsign=false", ...args], { cwd: directory, stdio: "ignore" });
+  git("init", "-q");
+  write(directory, base);
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  git("remote", "add", "origin", `git@github.com:example/${project}.git`);
+  write(directory, head);
+  return directory;
+};
+const describe = (cwd: string, detection?: unknown) => {
+  const args = [script, "--base", "HEAD", "--cwd", cwd];
+  if (detection !== undefined) {
+    const file = path.join(scratch(), "detection.json");
+    writeFileSync(file, JSON.stringify(detection));
+    args.push("--detection", file);
+  }
+  const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  const output = JSON.parse(result.stdout) as { project: string; repository: string; change: RuleSelectionChange };
+  const change = output.change;
+  assert.deepEqual(Object.keys(output), ["project", "repository", "change"]);
+  // e. Every output is a valid select_ui_rules change, and with the linked project a valid select_ui_rules input.
+  assert.deepEqual(ruleSelectionChangeSchema.parse(change), change);
+  selectUiRulesInputSchema.parse(output);
+  return { project: output.project, change, stderr: result.stderr };
+};
+const pick = (change: Record<string, unknown>) => ({ changedFiles: change.changedFiles, components: change.components, surfaces: change.surfaces, styleChanged: change.styleChanged });
+const manifest = (rules: unknown[]): LoadedManifest => ({ repository: null, path: null, provenance: "submitted", manifest: designRuleManifestSchema.parse({ version: 1, owner: "fixture", rules }) });
+const rule = (id: string, appliesTo: DesignRule["appliesTo"], extra: Record<string, unknown> = { enforcement: "agent", agent: { check: "Inspect it." } }) =>
+  ({ id, summary: id, source: "rules.md", priority: "P2", appliesTo, ...extra });
+const selectedIds = (manifests: LoadedManifest[], change: RuleSelectionChange) => {
+  const selection = selectDesignRules(manifests, change);
+  return (["lint", "probe", "judge", "agent"] as const).flatMap(tier => selection[tier].map(item => item.id)).sort();
+};
+
+// The project link and the origin repository.
+const vue = (body: string) => `<script setup lang="ts">\nimport { AcornButton } from '@esconsulting-io/acorn-ui-vue'\n</script>\n<template>\n  ${body}\n</template>\n`;
 
 /** A scratch repository on main with `files` committed, then src/views/Webhooks.vue edited in the working tree. */
 function repository({ files = {}, origin }: { files?: Record<string, string>; origin?: string }) {
@@ -37,35 +95,41 @@ function run(cwd: string) {
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
-const link = (value: unknown) => ({ [UI_REVIEW_PROJECT_LINK_PATH]: typeof value === "string" ? value : JSON.stringify(value) });
-
 try {
   // Found from a subdirectory: the git toplevel decides, not the cwd. Project and origin repository sit next to change.
-  const linked = repository({ files: link(JSON.parse(uiReviewProjectLinkSnippet("web-app"))), origin: "git@github.com:esconsulting-io/syncly-next.git" });
+  // Without --detection the Acorn fallback warning names the linked project and the get_ui_change_detection call to make.
+  const linked = repository({ files: linkFiles(JSON.parse(uiReviewProjectLinkSnippet("web-app"))), origin: "git@github.com:esconsulting-io/syncly-next.git" });
   const ok = run(path.join(linked, "src/views"));
   assert.equal(ok.status, 0, ok.stderr);
   const output = JSON.parse(ok.stdout);
   assert.deepEqual(output, {
     project: "web-app",
     repository: "esconsulting-io/syncly-next",
-    change: { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"], detections: [
-      { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
-      { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
-      { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
-    ] }
+    change: {
+      changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"],
+      detections: [
+        { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
+        { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
+        { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
+      ],
+      lintPackages: [{ name: ACORN_LINT_PACKAGE, version: null, source: "missing" }],
+      detectionSource: { source: "default", preset: "acorn", warning: defaultWarning("web-app", { passed: false }) }
+    }
   });
+  assert.match(output.change.detectionSource.warning, /^No UI change detection settings were passed for project web-app, .* Call get_ui_change_detection with project "web-app" and pass its response with --detection;/);
+  assert.ok(ok.stderr.includes(output.change.detectionSource.warning), ok.stderr);
   assert.deepEqual(Object.keys(output), ["project", "repository", "change"]);
   selectUiRulesInputSchema.parse(output);
 
   // No origin: repository is omitted with a note, and the output still parses.
-  const unlinkedOrigin = run(repository({ files: link({ version: 1, project: "web-app" }) }));
+  const unlinkedOrigin = run(repository({ files: linkFiles({ version: 1, project: "web-app" }) }));
   assert.equal(unlinkedOrigin.status, 0, unlinkedOrigin.stderr);
   assert.equal(JSON.parse(unlinkedOrigin.stdout).repository, undefined);
   assert.match(unlinkedOrigin.stderr, /no origin remote; omitting repository/);
   selectUiRulesInputSchema.parse(JSON.parse(unlinkedOrigin.stdout));
 
   // An unparseable origin with credentials: omitted, and the credentials never reach stderr.
-  const secret = run(repository({ files: link({ version: 1, project: "web-app" }), origin: "https://user:s3cret@gitlab.example.com/group/sub/app.git" }));
+  const secret = run(repository({ files: linkFiles({ version: 1, project: "web-app" }), origin: "https://user:s3cret@gitlab.example.com/group/sub/app.git" }));
   assert.equal(secret.status, 0, secret.stderr);
   assert.equal(JSON.parse(secret.stdout).repository, undefined);
   assert.match(secret.stderr, /origin https:\/\/gitlab\.example\.com\/group\/sub\/app\.git is not a GitHub owner\/name URL/);
@@ -87,7 +151,7 @@ try {
     ["invalid key", { version: 1, project: "Web App" }, /invalid project key "Web App"\. A project key is 1-80 characters: a lowercase letter or digit, then lowercase letters, digits, dots, underscores or hyphens/]
   ];
   for (const [name, value, problem] of invalid) {
-    const result = run(repository({ files: link(value) }));
+    const result = run(repository({ files: linkFiles(value) }));
     assert.notEqual(result.status, 0, name);
     assert.equal(result.stdout, "", name);
     assert.match(result.stderr, problem, `${name}: ${result.stderr}`);
@@ -131,7 +195,164 @@ try {
   }
   assert.match(projectLinkProblem({ version: 2, project: "Web App", rules: [] }), /unexpected key "rules"/, "Unexpected keys are reported first");
 
-  console.log("describe-ui-change self-check passed");
+
+  // b. The script's preset is the shared one, and SURFACES stays the Acorn surface map.
+  assert.deepEqual(ACORN_DETECTION, SHARED_ACORN_DETECTION);
+  assert.equal(SCRIPT_LINT_PACKAGE, ACORN_LINT_PACKAGE);
+  assert.deepEqual(SURFACES, SHARED_ACORN_DETECTION.surfaces);
+  assert.deepEqual(resolveUiChangeDetection({ preset: "acorn" }), ACORN_DETECTION);
+
+  // b. Acorn parity with the pre-settings script: per file, with no settings, with {preset: "acorn"}, and with the resolved preset.
+  for (const [file, expected] of Object.entries(golden.expected.perFile)) {
+    assert.deepEqual([...componentsIn(golden.head[file]) as Set<string>].sort(), expected, file);
+    assert.deepEqual([...componentsIn(golden.head[file], ACORN_DETECTION) as Set<string>].sort(), expected, file);
+  }
+  const acornRepo = repo(golden.base, golden.head);
+  const fallback = describe(acornRepo);
+  assert.deepEqual(pick(fallback.change), golden.expected.change);
+  for (const settings of [{ preset: "acorn" }, ACORN_DETECTION, { project: "web", configured: true, detection: ACORN_DETECTION, lintPackages: [], notices: [] }]) {
+    const { change, stderr } = describe(acornRepo, settings);
+    assert.deepEqual(pick(change), golden.expected.change);
+    assert.deepEqual(change.detectionSource, { source: "project", preset: "acorn" });
+    assert.equal(stderr, "");
+  }
+
+  // c. Missing settings never pass silently: a warning in the JSON and on stderr, for no flag and for detection: null.
+  assert.equal(fallback.change.detectionSource?.source, "default");
+  assert.equal(fallback.change.detectionSource?.preset, "acorn");
+  assert.equal(fallback.change.detectionSource?.warning, defaultWarning("web", { passed: false }));
+  assert.match(fallback.change.detectionSource?.warning ?? "", /were passed for project web, .*Call get_ui_change_detection with project "web"/);
+  assert(fallback.stderr.includes(fallback.change.detectionSource!.warning!));
+  // Called as a library without a linked project, the warning cannot name one.
+  assert.match(resolveDetection(undefined).meta.warning, /^No UI change detection settings for this project, /);
+  // The longest project key still fits detectionSource.warning (500 characters) in either form.
+  for (const passed of [false, true]) ruleSelectionChangeSchema.parse({ changedFiles: ["a.vue"], detectionSource: { source: "default", preset: "acorn", warning: defaultWarning("a".repeat(80), { passed }) } });
+  // Without settings the preset's lint package is reported (missing here); no lockfile, no package manager.
+  assert.deepEqual(fallback.change.lintPackages, [{ name: ACORN_LINT_PACKAGE, version: null, source: "missing" }]);
+  assert.equal(fallback.change.packageManager, undefined);
+  const unconfigured: UiChangeDetectionResponse = { project: "web", configured: false, detection: null, lintPackages: [], notices: ["Project web has no change detection settings."] };
+  const nullDetection = describe(acornRepo, unconfigured);
+  assert.deepEqual(pick(nullDetection.change), golden.expected.change);
+  assert.equal(nullDetection.change.detectionSource?.source, "default");
+  assert.equal(nullDetection.change.detectionSource?.warning, defaultWarning("web"));
+  assert.match(nullDetection.change.detectionSource?.warning ?? "", /for project web, .*Configure component sources and surfaces in Bugspray Settings/);
+  assert(nullDetection.stderr.includes(nullDetection.change.detectionSource!.warning!));
+  assert(nullDetection.stderr.includes("Project web has no change detection settings."));
+  assert.equal(nullDetection.change.lintPackages, undefined, "the response's (empty) lintPackages wins");
+
+  // a. A non-Acorn design system: tag prefix, kebab tags, unprefixed named imports, subpath imports, custom surfaces.
+  const acme = {
+    preset: null,
+    componentSources: [{ packages: ["@acme/ui"], tagPrefix: "Acme", namePrefix: null }],
+    surfaces: { grid: ["Grid"], modal: ["Modal"], wizard: ["WizardStep"], "date-picker": ["DatePicker"], table: ["Table"] }
+  };
+  const acmeRepo = repo({ "package.json": JSON.stringify({ name: "acme-app", packageManager: "pnpm@9.12.0" }) }, {
+    "src/Orders.tsx": [
+      `import { Grid, Modal, type GridColumn, useTheme } from "@acme/ui";`,
+      `import type { ModalProps } from "@acme/ui";`,
+      `import { WizardStep as Step } from "@acme/ui/wizard";`,
+      `import { Table } from "@acme/ui-legacy";`,
+      `import { AcornDataTable } from "@esconsulting-io/acorn-ui-vue";`,
+      `export const Orders = () => <AcmeGrid><acme-date-picker value="now"></acme-date-picker><AcornTable /></AcmeGrid>;`
+    ].join("\n"),
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n\npackages:\n\n  '@acme/ui-lint@1.2.0':\n    resolution: {integrity: sha512-x}\n\nsnapshots:\n\n  '@acme/ui-lint@1.2.0(eslint@9.0.0)': {}\n  typescript-eslint@8.0.0: {}\n"
+  }, "acme");
+  const response: UiChangeDetectionResponse = { project: "acme", configured: true, detection: acme, lintPackages: ["@acme/ui-lint", "@acme/missing-lint"], notices: [] };
+  const custom = describe(acmeRepo, response);
+  assert.equal(custom.project, "acme");
+  assert.deepEqual(custom.change.components, ["DatePicker", "Grid", "Modal", "WizardStep"]);
+  assert.deepEqual(custom.change.surfaces, ["grid", "modal", "wizard", "date-picker"]);
+  assert.deepEqual(custom.change.detectionSource, { source: "project", preset: null });
+  assert.equal(custom.stderr, "");
+  // Detections cite the custom source's own tags and imports, and each surface points at its implying component.
+  assert.deepEqual(custom.change.detections, [
+    { kind: "component", name: "DatePicker", file: "src/Orders.tsx", line: 6, match: "<acme-date-picker>" },
+    { kind: "component", name: "Grid", file: "src/Orders.tsx", line: 1, match: "import { Grid }" },
+    { kind: "component", name: "Grid", file: "src/Orders.tsx", line: 6, match: "<AcmeGrid>" },
+    { kind: "component", name: "Modal", file: "src/Orders.tsx", line: 1, match: "import { Modal }" },
+    { kind: "component", name: "WizardStep", file: "src/Orders.tsx", line: 3, match: "import { WizardStep as Step }" },
+    { kind: "surface", name: "grid", via: "Grid", file: "src/Orders.tsx", line: 1, match: "import { Grid }" },
+    { kind: "surface", name: "modal", via: "Modal", file: "src/Orders.tsx", line: 1, match: "import { Modal }" },
+    { kind: "surface", name: "wizard", via: "WizardStep", file: "src/Orders.tsx", line: 3, match: "import { WizardStep as Step }" },
+    { kind: "surface", name: "date-picker", via: "DatePicker", file: "src/Orders.tsx", line: 6, match: "<acme-date-picker>" }
+  ]);
+  // The bare detection object describes the same components; it names no lint packages.
+  const bare = describe(acmeRepo, acme);
+  assert.deepEqual(pick(bare.change), pick(custom.change));
+  assert.equal(bare.change.lintPackages, undefined);
+  // A namePrefix drops imports without it.
+  assert.deepEqual([...componentsIn(`import { AcmeGrid, Modal } from "@acme/ui";`, { ...acme, componentSources: [{ packages: ["@acme/*"], tagPrefix: null, namePrefix: "Acme" }] }) as Set<string>], ["Grid"]);
+
+  const acmeRules = manifest([
+    rule("acme/grid-rows-open-records", { components: ["Grid"] }),
+    rule("acme/modal-traps-focus", { surfaces: ["modal"] }),
+    rule("acme/wizard-keeps-progress", { surfaces: ["wizard"] }),
+    rule("acorn/table-rows-open-records", { surfaces: ["table"] }),
+    rule("acorn/dialog-confirms", { components: ["ConfirmationDialog"], surfaces: ["dialog"] }),
+    rule("acme/grid-lint", { components: ["Grid"] }, { enforcement: "lint", lint: { tool: "eslint", rule: "acme/grid-headers", introducedIn: { package: "@acme/ui-lint", version: "1.3.0" } } }),
+    rule("acme/modal-lint", { surfaces: ["modal"] }, { enforcement: "lint", lint: { tool: "eslint", rule: "acme/modal-title", introducedIn: { package: "@acme/missing-lint", version: "0.1.0" } } }),
+    rule("acme/current-lint", { components: ["Grid"] }, { enforcement: "lint", lint: { tool: "eslint", rule: "acme/grid-keys", introducedIn: { package: "@acme/ui-lint", version: "1.2.0" } } })
+  ]);
+  assert.deepEqual(selectedIds([acmeRules], custom.change),
+    ["acme/current-lint", "acme/grid-lint", "acme/grid-rows-open-records", "acme/modal-lint", "acme/modal-traps-focus", "acme/wizard-keeps-progress"]);
+  // The same repository on the Acorn fallback sees only the stray Acorn usage, not the Acme screen.
+  assert.deepEqual(describe(acmeRepo).change.components, ["DataTable", "Table"]);
+
+  // d. Lint versions: the lockfile's older version, a missing package, and select_ui_rules marking both upgrade_required.
+  assert.deepEqual(custom.change.lintPackages, [
+    { name: "@acme/ui-lint", version: "1.2.0", source: "lockfile" },
+    { name: "@acme/missing-lint", version: null, source: "missing" }
+  ]);
+  assert.equal(custom.change.packageManager, "pnpm");
+  const lint = selectDesignRules([acmeRules], custom.change).lint;
+  const byId = Object.fromEntries(lint.map(item => [item.id, item]));
+  assert.equal(byId["acme/grid-lint"].status, "upgrade_required");
+  assert.deepEqual((byId["acme/grid-lint"].instructions as { upgrade: unknown }).upgrade,
+    { package: "@acme/ui-lint", installed: "1.2.0", required: "1.3.0", command: "pnpm add --save-dev @acme/ui-lint@^1.3.0" });
+  assert.equal(byId["acme/modal-lint"].status, "upgrade_required");
+  assert.equal((byId["acme/modal-lint"].instructions as { upgrade: { installed: unknown } }).upgrade.installed, null);
+  assert.equal(byId["acme/current-lint"].status, undefined);
+  // A range without a version (a workspace link) is unknown to Bugspray, not missing: never upgrade_required.
+  const workspaceLinked = { ...custom.change, lintPackages: [{ name: "@acme/ui-lint", version: "workspace:*", source: "package.json" as const }] };
+  assert.deepEqual(ruleSelectionChangeSchema.parse(workspaceLinked), workspaceLinked);
+  assert.equal(selectDesignRules([acmeRules], workspaceLinked).lint.find(item => item.id === "acme/grid-lint")?.status, undefined);
+
+  // Lockfile formats, node_modules and declared ranges, read without dependencies.
+  const lockfiles: [Record<string, string>, unknown][] = [
+    [{ "pnpm-lock.yaml": "packages:\n  /@acme/ui-lint/1.0.4:\n    resolution: {}\n  /@acme/ui-lint-extra/0.1.0:\n    resolution: {}\n" }, { version: "1.0.4", source: "lockfile" }],
+    [{ "pnpm-lock.yaml": "packages:\n  /@acme/ui-lint@1.1.0:\n    resolution: {}\n  /@acme/ui-lint@1.0.9(eslint@9.0.0):\n    resolution: {}\n" }, { version: "1.0.9", source: "lockfile" }],
+    [{ "package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/@acme/ui-lint": { version: "2.0.0" }, "apps/web/node_modules/@acme/ui-lint": { version: "1.9.0" } } }) }, { version: "1.9.0", source: "lockfile" }],
+    [{ "package-lock.json": JSON.stringify({ lockfileVersion: 1, dependencies: { "@acme/ui-lint": { version: "1.4.0" } } }) }, { version: "1.4.0", source: "lockfile" }],
+    [{ "yarn.lock": `# yarn lockfile v1\n\n"@acme/ui-lint-extra@^3.0.0":\n  version "3.0.0"\n\n"@acme/ui-lint@^1.5.0", "@acme/ui-lint@^1.5.1":\n  version "1.5.2"\n  resolved "x"\n` }, { version: "1.5.2", source: "lockfile" }],
+    [{ "yarn.lock": `__metadata:\n  version: 8\n\n"@acme/ui-lint@npm:^1.6.0":\n  version: 1.6.3\n  resolution: "@acme/ui-lint@npm:1.6.3"\n` }, { version: "1.6.3", source: "lockfile" }],
+    [{ "bun.lock": `{\n  "lockfileVersion": 1,\n  "packages": {\n    "@acme/ui-lint": ["@acme/ui-lint@1.7.1", "", {}, "sha512-x"],\n  },\n}\n` }, { version: "1.7.1", source: "lockfile" }],
+    [{ "node_modules/@acme/ui-lint/package.json": JSON.stringify({ version: "1.8.0" }) }, { version: "1.8.0", source: "node_modules" }],
+    [{ "package.json": JSON.stringify({ workspaces: ["packages/*"], devDependencies: { "@acme/ui-lint": "^1.9" } }), "packages/web/package.json": JSON.stringify({ devDependencies: { "@acme/ui-lint": "~1.8.5 || ^2" } }) }, { version: "1.8.5", source: "package.json" }],
+    [{ "package.json": "{}", "pnpm-workspace.yaml": "packages:\n  - 'apps/*'\nonlyBuiltDependencies:\n  - esbuild\n", "apps/web/package.json": JSON.stringify({ dependencies: { "@acme/ui-lint": ">=1.2.3 <2" } }) }, { version: "1.2.3", source: "package.json" }],
+    [{ "package.json": JSON.stringify({ devDependencies: { "@acme/ui-lint": "workspace:*" } }) }, { version: "workspace:*", source: "package.json" }],
+    [{ "package.json": JSON.stringify({ workspaces: { packages: ["packages/lint"] } }), "packages/lint/package.json": JSON.stringify({ name: "@acme/ui-lint", version: "1.3.1" }) }, { version: "1.3.1", source: "package.json" }],
+    [{ "package.json": JSON.stringify({ devDependencies: { eslint: "^9" } }) }, { version: null, source: "missing" }]
+  ];
+  for (const [files, expected] of lockfiles) {
+    const directory = scratch();
+    write(directory, files);
+    assert.deepEqual(installedVersion(directory, "@acme/ui-lint"), expected, Object.keys(files).join(", "));
+  }
+  assert.deepEqual(["^0.85.2", "1", "1.2.x", ">=2.0.0-beta.1", "latest", "*"].map(range => minimumOf(range)), ["0.85.2", "1.0.0", "1.2.0", "2.0.0-beta.1", null, null]);
+
+  // Malformed settings fail with a descriptive error instead of falling back.
+  const bad = spawnSync(process.execPath, [script, "--base", "HEAD", "--cwd", acornRepo, "--detection", "-"], { encoding: "utf8", input: JSON.stringify({ componentSources: [{ packages: [], tagPrefix: null, namePrefix: null }], surfaces: {} }) });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /componentSources\[0\] needs a package pattern or a tag prefix/);
+  const stdin = spawnSync(process.execPath, [script, "--base", "HEAD", "--cwd", acmeRepo, "--detection", "-"], { encoding: "utf8", input: JSON.stringify(response) });
+  assert.equal(stdin.status, 0, stdin.stderr);
+  assert.deepEqual(JSON.parse(stdin.stdout).change, custom.change);
+
+  // Settings read for a different project than the link still apply, with a note naming the linked project.
+  const mismatched = describe(acornRepo, response);
+  assert.deepEqual(mismatched.change.detectionSource, { source: "project", preset: null });
+  assert.match(mismatched.stderr, /--detection is get_ui_change_detection's response for project acme, but \.bugspray\/ui-review\.json links project web\. Call get_ui_change_detection with project "web"\./);
 } finally {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 }
+console.log("describe-ui-change self-check passed");

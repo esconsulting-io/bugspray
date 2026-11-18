@@ -8,7 +8,7 @@ import { uiRuleTraceIdSchema } from "../../shared/ui-review.js";
 import { catalogMcpCall } from "./catalog-mcp-call.js";
 
 const ruleSet = z.string().min(1).max(64).describe("Rule set ID or name, such as acorn-ui.");
-const ruleShape = "rule is one design rule object: id (<area>/<kebab-slug>), summary, source (manifest-relative .md#anchor or https GitHub link), priority P0–P3, optional appliesTo {components, surfaces, paths, css}, and enforcement with its matching block: lint {tool: eslint|stylelint, rule} only records which linter rule applies (the rule itself ships in a lint package), probe {id, steps, expect?}, judge {criterion, requiredText, appliesWhen?, requiredImages?} or agent {check}. Field errors come back per field.";
+const ruleShape = "rule is one design rule object: id (<area>/<kebab-slug>), summary, source (manifest-relative .md#anchor or https GitHub link), priority P0–P3, optional appliesTo {components, surfaces, paths, css} (surfaces are open lowercase keys named by the project's change detection settings; Acorn uses table, dialog, form, settings, collection, detail), and enforcement with its matching block: lint {tool: eslint|stylelint, rule, introducedIn?: {package, version}} only records which linter rule applies (the rule itself ships in a lint package; introducedIn is the package release that added it, so older installs are reported upgrade_required), probe {id, steps, expect?}, judge {criterion, requiredText, appliesWhen?, requiredImages?} or agent {check}. Field errors come back per field.";
 const instant = "Edits take effect immediately for select_ui_rules and review_ui and append an immutable revision; nothing is committed to GitHub until an admin exports the set.";
 const retry = "Reuse requestId when retrying the same change.";
 const page = { limit: z.number().int().min(1).max(200).optional(), cursor: z.string().min(1).max(4096).optional() };
@@ -30,10 +30,14 @@ export function registerDesignRuleTools(server: McpServer, api: (path: string, i
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true }
   }, async () => send("GET", "/ui-review/projects"));
   server.registerTool("update_ui_review_project", {
-    description: `Edit an existing UI review project by key using its last-read expectedVersion: rename it, replace its ordered ruleSets (IDs or names; the first set wins a duplicated rule ID) or set clefMinConfidence (null clears it). Projects are created and deleted by admins in the Bugspray UI. Admin role required. ${retry} A version_conflict means re-read with list_ui_review_projects.`,
+    description: `Edit an existing UI review project by key using its last-read expectedVersion: rename it, replace its ordered ruleSets (IDs or names; the first set wins a duplicated rule ID) set clefMinConfidence (null clears it) or set changeDetection, how describe-ui-change finds components and surfaces: {preset: "acorn"} follows the built-in Acorn preset, {preset: "custom", componentSources: [{packages: ["@acme/ui-*"], tagPrefix: "Acme" | null, namePrefix: "Acme" | null}], surfaces: {table: ["DataTable"], ...}} holds your own, and null clears it. Projects are created and deleted by admins in the Bugspray UI. Admin role required. ${retry} A version_conflict means re-read with list_ui_review_projects.`,
     inputSchema: updateUiReviewProjectSchema.safeExtend({ key: uiReviewProjectKeySchema })
   }, async ({ key, ...input }) => send("PATCH", `/ui-review/projects/${segment(key)}`, input));
 
+  server.registerTool("get_ui_change_detection", {
+    description: "Read how a UI review project detects design-system components and surfaces in changed files, plus the lint packages its rules' introducedIn name. Save the result to a file and pass it to describe-ui-change.mjs --detection <file> (or pipe it with --detection -) so the change you send to select_ui_rules and review_ui uses the project's settings and reports installed lint package versions. detection is null when the project has none configured; the script then falls back to the built-in Acorn preset and warns.",
+    inputSchema: z.strictObject({ project: uiReviewProjectKeySchema }), annotations: { readOnlyHint: true }
+  }, async ({ project }) => send("GET", `/ui-review/projects/${segment(project)}/change-detection`));
   server.registerTool("list_design_rules", {
     description: "List design rules either for a project (every rule of its sets in precedence order; hiddenBy names the higher-precedence set whose rule with the same ID wins, so hidden rows are not applied) or for one rule set (current rules with a bounded cursor). Each rule carries the revisionId that last changed it; pass it as expectedRevisionId when editing.",
     inputSchema: z.strictObject({ project: uiReviewProjectKeySchema.optional(), ruleSet: ruleSet.optional(), ...page })

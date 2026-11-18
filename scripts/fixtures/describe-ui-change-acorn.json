@@ -1,0 +1,72 @@
+{
+  "note": "Golden output of describe-ui-change.mjs before project detection settings (origin/main 2026-11). Regenerate only if Acorn behaviour is meant to change.",
+  "base": {
+    "src/views/Catalog.vue": "<template>\n  <AcornDataTable :rows=\"rows\" />\n</template>\n\n<script setup lang=\"ts\">\nimport { AcornDataTable } from \"@esconsulting-io/acorn-ui-vue\";\n</script>\n\n<style scoped>\n.catalog { color: red; }\n</style>\n",
+    "src/views/Profile.vue": "<template>\n  <AcornInformationList :items=\"items\" />\n</template>\n",
+    "README.md": "# Fixture\n"
+  },
+  "head": {
+    "src/views/Catalog.vue": "<template>\n  <AcornDataTable :rows=\"rows\" />\n  <acorn-confirmation-dialog open>\n    <AcornButton>Delete</AcornButton>\n  </acorn-confirmation-dialog>\n  <AcornSwitch/>\n  <Acornish></Acornish>\n</template>\n\n<script setup lang=\"ts\">\nimport { AcornDataTable, AcornButton as DeleteButton, type AcornTableColumn } from \"@esconsulting-io/acorn-ui-vue\";\nimport type { AcornDialogProps } from \"@esconsulting-io/acorn-ui-vue\";\nimport { Modal } from \"other-lib\";\nimport { AcornFake } from \"@acme/ui\";\n</script>\n\n<style scoped>\n.catalog { color: blue; }\n</style>\n",
+    "src/components/Filters.tsx": "import { AcornFilterBar, AcornSelect } from '@esconsulting-io/acorn-ui-elements';\nimport {\n  AcornRadioGroup,\n  useAcornTheme,\n} from \"@esconsulting-io/acorn-ui-vue\";\n\nexport const Filters = () => (\n  <AcornSplitLayout>\n    <acorn-filter-set name=\"status\"></acorn-filter-set>\n    <AcornFilterBar />\n  </AcornSplitLayout>\n);\n",
+    "src/util.ts": "import { useToast } from \"@esconsulting-io/acorn-ui-vue\";\nimport { AcornDrawer } from \"@esconsulting-io/acorn-ui-tokens\";\nimport { Table } from \"@tanstack/table\";\nexport const toast = useToast;\n",
+    "src/views/Profile.vue": "<template>\n  <AcornInformationList :items=\"items\" />\n  <acorn-text-area></acorn-text-area>\n</template>\n",
+    "README.md": "# Fixture\n\nUpdated.\n"
+  },
+  "expected": {
+    "change": {
+      "changedFiles": [
+        "README.md",
+        "src/components/Filters.tsx",
+        "src/util.ts",
+        "src/views/Catalog.vue",
+        "src/views/Profile.vue"
+      ],
+      "components": [
+        "Button",
+        "ConfirmationDialog",
+        "DataTable",
+        "Drawer",
+        "FilterBar",
+        "FilterSet",
+        "InformationList",
+        "RadioGroup",
+        "Select",
+        "SplitLayout",
+        "Switch",
+        "TextArea"
+      ],
+      "surfaces": [
+        "table",
+        "collection",
+        "dialog",
+        "form",
+        "settings",
+        "detail"
+      ],
+      "styleChanged": true
+    },
+    "perFile": {
+      "src/views/Catalog.vue": [
+        "Button",
+        "ConfirmationDialog",
+        "DataTable",
+        "Switch"
+      ],
+      "src/components/Filters.tsx": [
+        "FilterBar",
+        "FilterSet",
+        "RadioGroup",
+        "Select",
+        "SplitLayout"
+      ],
+      "src/util.ts": [
+        "Drawer"
+      ],
+      "src/views/Profile.vue": [
+        "InformationList",
+        "TextArea"
+      ],
+      "README.md": []
+    }
+  }
+}

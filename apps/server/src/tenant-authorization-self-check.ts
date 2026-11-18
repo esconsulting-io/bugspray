@@ -71,6 +71,7 @@ const designRuleRoles: [method: string, path: string, minimum: "read_only" | "re
   ["GET", "/api/ui-review/projects/acme.web", "read_only"],
   ["GET", "/api/ui-review/projects/import-environment", "read_only"],
   ["GET", "/api/ui-review/projects/acme.web/rules", "read_only"],
+  ["GET", "/api/ui-review/projects/acme.web/change-detection", "read_only"],
   ["GET", "/api/design-rule-sets", "read_only"],
   ["GET", "/api/design-rule-sets/import", "read_only"],
   ["GET", "/api/design-rule-sets/acorn-ui/export-status", "read_only"],

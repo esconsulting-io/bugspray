@@ -1,7 +1,8 @@
 /**
  * End to end, the way a coding agent in a consuming repository runs the pre-PR UI review:
  *
- *   1. describe the change with the plugin script (git diff -> changedFiles, components, surfaces, styleChanged)
+ *   1. describe the change with the plugin script (git diff -> changedFiles, components, surfaces, styleChanged), given the
+ *      project's get_ui_change_detection response with --detection
  *   2. select_ui_rules through the real MCP handler, with the manifest submitted as content
  *   3. run every selected canonical probe with the plugin's probe module against the served fixture app
  *   4. collect the visible text and images the selected judge rules ask for
@@ -22,6 +23,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSnippet } from "../../shared/design-rule-sets.js";
 import { ruleSelectionChangeSchema } from "../../shared/design-rules.js";
+import { ACORN_DETECTION, ACORN_LINT_PACKAGE, type UiChangeDetectionResponse } from "../../shared/ui-change-detection.js";
 import type { UiRuleTrace } from "../../shared/ui-rule-traces.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
 import { initializeDesignRules } from "./design-rules-sqlite.js";
@@ -79,7 +81,10 @@ assert.deepEqual(change, {
     { kind: "component", name: "ConfirmationDialog", file: webhooksView, line: 8, match: "<AcornConfirmationDialog>" },
     { kind: "surface", name: "dialog", via: "ConfirmationDialog", file: webhooksView, line: 2, match: "import { AcornConfirmationDialog }" },
     { kind: "style", name: "style", file: webhooksView, line: 12, match: ".records { display: grid; gap: var(--acorn-space-md); }" }
-  ]
+  ],
+  lintPackages: [{ name: ACORN_LINT_PACKAGE, version: "0.80.0", source: "package.json" }],
+  packageManager: "pnpm",
+  detectionSource: { source: "project", preset: "acorn" }
 }, "type-only imports (AcornTableProps) are not components; ConfirmationDialog implies the dialog surface; every detection cites file and line");
 
 const app = await listenSelfCheckApp(uiReviewFixtureApp);
@@ -283,31 +288,40 @@ async function describeInScratchRepository() {
     await mkdir(path.join(directory, "src/views"), { recursive: true });
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), before);
     await writeFile(path.join(directory, "README.md"), "fixture\n");
+    await writeFile(path.join(directory, "package.json"), JSON.stringify({ packageManager: "pnpm@9.15.0", devDependencies: { [ACORN_LINT_PACKAGE]: "^0.80.0" } }));
     // The project link names the env-configured project this e2e reviews against.
     await mkdir(path.join(directory, ".bugspray"));
     await writeFile(path.join(directory, UI_REVIEW_PROJECT_LINK_PATH), uiReviewProjectLinkSnippet("acorn-app"));
     git("add", ".");
     git("commit", "--quiet", "-m", "base");
     git("remote", "add", "origin", "https://github.com/acme/webhooks.git");
-    const describe = (base = "main", extra: string[] = []) => JSON.parse(execFileSync(process.execPath, [describeScript, "--base", base, "--cwd", directory, ...extra], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as
-      { project: string; repository?: string; change: unknown };
+    // What get_ui_change_detection returns for a project configured with the Acorn preset, piped in as the agent does.
+    const response: UiChangeDetectionResponse = { project: "acorn-app", configured: true, detection: ACORN_DETECTION, lintPackages: [ACORN_LINT_PACKAGE], notices: [] };
+    const describe = (extra: string[] = [], detection?: UiChangeDetectionResponse) => JSON.parse(execFileSync(process.execPath,
+      [describeScript, "--base", "main", "--cwd", directory, ...extra, ...(detection ? ["--detection", "-"] : [])],
+      { encoding: "utf8", input: detection ? JSON.stringify(detection) : "", stdio: ["pipe", "pipe", "pipe"] })) as
+      { project: string; repository?: string; change: { detectionSource: { source: string; preset: string | null; warning?: string }; [key: string]: unknown } };
 
-    // Template-only edit (uncommitted): components and surfaces, no styleChanged.
+    // Template-only edit (uncommitted): components and surfaces, no styleChanged. Without --detection the Acorn preset applies, with a warning.
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), before.replace("<h1>Webhooks</h1>", "<h1>Webhooks</h1><AcornTable />"));
-    assert.deepEqual(describe().change, { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"], detections: [
+    const { detectionSource: fallback, ...detected } = describe().change;
+    assert.deepEqual(detected, { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"], detections: [
       { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
       { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
       { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
-    ] });
+    ], lintPackages: [{ name: ACORN_LINT_PACKAGE, version: "0.80.0", source: "package.json" }], packageManager: "pnpm" });
+    assert.deepEqual([fallback.source, fallback.preset], ["default", "acorn"]);
+    assert.match(fallback.warning ?? "", /No UI change detection settings.*--detection/);
+    assert.equal(describe([], { ...response, configured: false, detection: null }).change.detectionSource.source, "default", "an unconfigured project's response falls back too");
 
     // The real change: committed on a branch, plus an untracked helper file.
     git("switch", "--quiet", "-c", "feature");
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), after);
     git("commit", "--quiet", "-am", "Add delete");
     await writeFile(path.join(directory, "src/views/webhooks.ts"), "export const deleteLabel = 'Delete webhook';\n");
-    const printed = describe("main", ["--screen", "/webhooks", "--screen-file", "src/views/Webhooks.vue"]);
+    const printed = describe(["--screen", "/webhooks", "--screen-file", "src/views/Webhooks.vue"], response);
     const described = { project: printed.project, repository: printed.repository, change: ruleSelectionChangeSchema.parse(printed.change) };
-    assert.throws(() => describe("main", ["--screen", "http://localhost:5173/webhooks"]), /Pass --screen \/webhooks/, "a localhost URL is never a screen name");
+    assert.throws(() => describe(["--screen", "http://localhost:5173/webhooks"], response), /Pass --screen \/webhooks/, "a localhost URL is never a screen name");
 
     // No changes is an error, not an empty change.
     git("add", ".");

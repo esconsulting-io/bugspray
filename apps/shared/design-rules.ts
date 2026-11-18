@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { componentNameSchema, packageNameSchema, releaseVersionSchema, surfaceKeySchema } from "./ui-change-detection.js";
 
 /**
  * Repository-owned design rule manifest (contract version 1). Parsing is lenient about unknown optional
@@ -20,8 +21,9 @@ export const expectedTransition = { before: z.boolean(), after: z.boolean() };
 export const probeExpectationSchema = z.object({ observation: evidenceId, state: z.string().regex(/^[a-z][a-z-]{0,31}$/), ...expectedTransition });
 
 const appliesToSchema = z.object({
-  components: z.array(z.string().regex(/^[A-Z][A-Za-z0-9]{0,63}$/)).max(24).optional(),
-  surfaces: z.array(z.enum(["table", "dialog", "form", "settings", "collection", "detail"])).max(6).optional(),
+  components: z.array(componentNameSchema).max(24).optional(),
+  // Open keys: a project's change detection settings name its own surfaces (Acorn uses table, dialog, form, settings, collection, detail).
+  surfaces: z.array(surfaceKeySchema).max(6).optional(),
   paths: z.array(z.string().trim().min(1).max(200)).max(12).optional(),
   css: z.boolean().optional()
 });
@@ -41,7 +43,12 @@ const base = {
 };
 
 export const designRuleSchema = z.discriminatedUnion("enforcement", [
-  z.object({ ...base, enforcement: z.literal("lint"), lint: z.object({ tool: z.enum(["eslint", "stylelint"]), rule: z.union([z.string().trim().min(1).max(120), z.array(z.string().trim().min(1).max(120)).min(1).max(12)]) }) }),
+  z.object({ ...base, enforcement: z.literal("lint"), lint: z.object({
+    tool: z.enum(["eslint", "stylelint"]),
+    rule: z.union([z.string().trim().min(1).max(120), z.array(z.string().trim().min(1).max(120)).min(1).max(12)]),
+    // Extension: the lint package release that introduced the rule. Older or missing installs cannot report it.
+    introducedIn: z.object({ package: packageNameSchema, version: releaseVersionSchema }).optional()
+  }) }),
   z.object({ ...base, enforcement: z.literal("probe"), probe: z.object({
     id: evidenceId,
     steps: longText,
@@ -78,8 +85,8 @@ const changedFile = z.string().trim().min(1).max(300)
 /** What the agent detected about its change. Bugspray never reads the uncommitted diff itself. */
 export const ruleSelectionChangeSchema = z.strictObject({
   changedFiles: z.array(changedFile).min(1).max(300),
-  components: z.array(z.string().regex(/^[A-Z][A-Za-z0-9]{0,63}$/)).max(48).optional(),
-  surfaces: z.array(z.enum(["table", "dialog", "form", "settings", "collection", "detail"])).max(6).optional(),
+  components: z.array(componentNameSchema).max(48).optional(),
+  surfaces: z.array(surfaceKeySchema).max(24).optional(),
   // Set when a Vue/Svelte single-file component's <style> block changed; stylesheet files are detected by extension.
   styleChanged: z.boolean().optional(),
   // The screen the agent is working on: a route or page name, plus its main file. Rule traces are grouped by it.
@@ -88,14 +95,29 @@ export const ruleSelectionChangeSchema = z.strictObject({
     file: changedFile.optional()
   }).optional(),
   // Where describe-ui-change found each component, surface and style change, so a trace can cite file and line.
+  // Surface names are open keys (a project's change detection settings name its own, e.g. data-grid).
   detections: z.array(z.strictObject({
     kind: z.enum(["component", "surface", "style"]),
-    name: z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/),
-    via: z.string().regex(/^[A-Z][A-Za-z0-9]{0,63}$/).optional(),
+    name: z.union([componentNameSchema, surfaceKeySchema]),
+    via: componentNameSchema.optional(),
     file: changedFile,
     line: z.number().int().positive(),
     match: z.string().max(120)
-  })).max(200).optional()
+  })).max(200).optional(),
+  // Installed versions of the lint packages that lint rules' introducedIn name; version null means not installed.
+  lintPackages: z.array(z.strictObject({
+    name: packageNameSchema,
+    version: z.string().trim().min(1).max(64).nullable(),
+    source: z.enum(["lockfile", "node_modules", "package.json", "missing"])
+  })).max(16).optional(),
+  packageManager: z.enum(["pnpm", "npm", "yarn", "bun"]).optional(),
+  // How components and surfaces were detected (not where: that is detections): the project's settings, or the
+  // built-in Acorn preset as a fallback.
+  detectionSource: z.strictObject({
+    source: z.enum(["project", "default"]),
+    preset: z.enum(["acorn"]).nullable(),
+    warning: z.string().max(500).optional()
+  }).optional()
 });
 
 /** A manifest source for one request: the commit to read, or the manifest text itself (unverified provenance). */

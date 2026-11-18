@@ -20,6 +20,7 @@ export const expectedRemoteMcpToolNames = [
   "get_product_area",
   "get_product_workflow",
   "get_reporting_guide",
+  "get_ui_change_detection",
   "get_ui_rule_trace",
   "get_workflow_definition",
   "get_workflow_video_download",

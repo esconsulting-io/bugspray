@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Describe a UI change for Bugspray's select_ui_rules, deterministically, from git.
 //
-//   node describe-ui-change.mjs [--base origin/main] [--cwd <repo>] [--screen <route or page name>] [--screen-file <path>]
+//   node describe-ui-change.mjs [--base origin/main] [--cwd <repo>] [--detection <file>|-] [--screen <route or page name>] [--screen-file <path>]
 //
 // Prints { "project": "<key>", "repository": "owner/name", "change": { ... } } as JSON on stdout. Pass
 // project, repository and change unchanged to select_ui_rules and review_ui; do not add or remove
@@ -14,37 +14,76 @@
 // - repository: owner/name parsed from the GitHub `origin` remote. Omitted (with a note on stderr) when
 //   there is no origin or it is not a GitHub owner/name URL. Credentials in the URL are never printed.
 //
+// --detection reads the project's settings: get_ui_change_detection's whole response, or its resolved
+// `detection` object, from a file or stdin (`-`). Without settings (no flag, or `detection: null`) the script
+// uses the built-in Acorn preset, warns on stderr and says so in `detectionSource.warning`, naming the linked project
+// and the get_ui_change_detection call to make. A response for a different project than the link is noted on stderr.
+//
 // `change` (RuleSelectionChange):
 // - changedFiles: files that differ between the merge base with --base and the working tree, plus
 //   untracked files (git's exclude rules apply). Repository-relative, sorted, at most 300.
-// - components: design-system components that changed .vue/.ts/.tsx/.js files render or import, named
-//   without the `Acorn` prefix to match manifest `appliesTo.components` (AcornButton -> Button,
-//   <acorn-confirmation-dialog> -> ConfirmationDialog). The whole file counts, not just the changed lines:
+// - components: design-system components that changed .vue/.ts/.tsx/.js files render or import, per the
+//   detection's component sources. A source matches named imports from a package matching one of its
+//   `packages` (`*` matches any characters, subpath imports included), named without `namePrefix`
+//   (when set, imports without it are ignored; when null, every PascalCase named import counts), and,
+//   with `tagPrefix`, tags `<{Prefix}X` and `<{prefix}-x`. Acorn: AcornButton -> Button,
+//   <acorn-confirmation-dialog> -> ConfirmationDialog. The whole file counts, not just the changed lines:
 //   a rule about a table applies to any edit of the screen that renders the table.
-// - surfaces: derived from components with SURFACES below. Edit that map, not the output.
+// - surfaces: derived from components with the detection's surface map (Acorn: SURFACES below).
 // - styleChanged: true when a changed .vue/.svelte file's diff touches its <style> block.
 // - screen: the screen you are working on, from --screen (a route path such as /knowledge-base, or a page
 //   name; never a URL) and optionally --screen-file (its main file, repository-relative). Rule traces are
 //   grouped by it.
 // - detections: where each of the above was found, so a rule trace can cite file and line. Per component,
 //   the first 3 locations in sorted file order (`<AcornButton>`, `<acorn-confirmation-dialog>`, or
-//   `import { AcornButton }`); per surface, the first location of the component that implied it (`via`);
-//   for styleChanged, the first changed line of the <style> block (the <style> line for an untracked file).
-//   Components, then surfaces, then style; at most 48 * 3 + 6 + 1 entries.
+//   `import { AcornButton }`, with the component source's own prefixes for other design systems); per surface,
+//   the first location of the component that implied it (`via`); for styleChanged, the first changed line of
+//   the <style> block (the <style> line for an untracked file). Components, then surfaces, then style; at most
+//   48 * 3 + 24 + 1 entries.
+// - lintPackages: installed version of each lint package the project's rules name (Acorn preset without
+//   settings: @esconsulting-io/acorn-ui-lint), from the repository root's lockfile (pnpm, npm, yarn v1 and
+//   berry, bun.lock; the lowest when several are locked), then node_modules, then the lowest version the
+//   root or workspace package.json ranges allow (a range without one, such as workspace:*, is reported as
+//   written; the workspace package itself reports its version). `version: null, source: "missing"` when undeclared.
+// - packageManager: from package.json `packageManager`, else the lockfile.
+// - detectionSource: how components and surfaces were detected (detections says where). `source: "project"`
+//   with settings, `"default"` (plus `warning`) on the Acorn fallback.
 //
 // Dependency-free so it runs from the installed plugin directory in any repository.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-/** Surface implied by each component. A component may imply none. */
-export const SURFACES = {
-  table: ["Table", "DataTable"],
-  collection: ["Collection", "List", "ListItem", "ReorderableList", "FilterBar", "FilterSet"],
-  dialog: ["Dialog", "ConfirmationDialog", "Drawer"],
-  form: ["Form", "ConfigurationForm", "FormField", "Input", "TextArea", "Select", "Combobox", "Checkbox", "Radio", "RadioGroup", "FileUpload"],
-  settings: ["Switch", "ConfigurationForm"],
-  detail: ["InformationList", "SplitLayout", "MembershipLayout"]
+/** Today's Acorn behaviour; equal to ACORN_DETECTION in apps/shared/ui-change-detection.ts. */
+export const ACORN_DETECTION = {
+  preset: "acorn",
+  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
+  surfaces: {
+    table: ["Table", "DataTable"],
+    collection: ["Collection", "List", "ListItem", "ReorderableList", "FilterBar", "FilterSet"],
+    dialog: ["Dialog", "ConfirmationDialog", "Drawer"],
+    form: ["Form", "ConfigurationForm", "FormField", "Input", "TextArea", "Select", "Combobox", "Checkbox", "Radio", "RadioGroup", "FileUpload"],
+    settings: ["Switch", "ConfigurationForm"],
+    detail: ["InformationList", "SplitLayout", "MembershipLayout"]
+  }
+};
+/** Surface implied by each Acorn component. A component may imply none. */
+export const SURFACES = ACORN_DETECTION.surfaces;
+export const ACORN_LINT_PACKAGE = "@esconsulting-io/acorn-ui-lint";
+/**
+ * The Acorn fallback warning. `passed` is true when get_ui_change_detection's response was passed and the project has
+ * no settings; otherwise none were passed, and the warning names the call to make for the linked project.
+ */
+export const defaultWarning = (project, { passed = true } = {}) => {
+  const named = typeof project === "string";
+  const detected = "so only Acorn components and surfaces were detected (the built-in preset).";
+  if (named && !passed) {
+    return `No UI change detection settings were passed for project ${project}, ${detected} Call get_ui_change_detection with project "${project}" ` +
+      "and pass its response with --detection; if the project has none, configure component sources and surfaces in Bugspray Settings → UI review.";
+  }
+  return `No UI change detection settings for ${named ? `project ${project}` : "this project"}, ${detected} ` +
+    "Configure component sources and surfaces in Bugspray Settings → UI review, then pass get_ui_change_detection's response with --detection.";
 };
 
 const MAX_FILES = 300;
@@ -55,9 +94,11 @@ const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]{0,63}$/;
 const LOCATIONS_PER_COMPONENT = 3;
 const MAX_MATCH = 120;
 
-export function describeUiChange({ base = "origin/main", cwd = process.cwd(), screen, screenFile } = {}) {
+export function describeUiChange({ base = "origin/main", cwd = process.cwd(), detection: input, project, screen, screenFile } = {}) {
   const screenName = validScreenName(screen, screenFile);
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  const settings = resolveDetection(input, project);
+  if (settings.meta.warning) process.stderr.write(`describe-ui-change: ${settings.meta.warning}\n`);
   const root = git("rev-parse", "--show-toplevel").trim();
   const mergeBase = git("merge-base", base, "HEAD").trim();
   const lines = output => output.split("\n").map(line => line.trim()).filter(Boolean);
@@ -72,7 +113,7 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), sc
   }
   const screenPath = screenFile === undefined ? undefined : validScreenFile(screenFile, root, changedFiles);
 
-  const components = new Set();
+  const sources = new Map();
   /** Component name -> its first locations, in sorted file order then source order. */
   const locations = new Map();
   let styleChanged = false;
@@ -81,8 +122,8 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), sc
     const absolute = path.join(root, file);
     if (!SOURCE_FILE.test(file) || !existsSync(absolute)) continue;
     const source = readFileSync(absolute, "utf8");
-    for (const name of componentsIn(source)) components.add(name);
-    for (const { name, line, match } of componentLocations(source)) {
+    sources.set(file, source);
+    for (const { name, line, match } of componentLocations(source, settings.detection)) {
       const found = locations.get(name) ?? [];
       if (found.length < LOCATIONS_PER_COMPONENT && !found.some(item => item.file === file && item.line === line && item.match === match)) {
         found.push({ file, line, match });
@@ -99,26 +140,30 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), sc
     }
   }
 
-  const componentList = [...components].filter(name => COMPONENT_NAME.test(name)).sort().slice(0, MAX_COMPONENTS);
-  const surfaces = Object.entries(SURFACES).filter(([, names]) => names.some(name => components.has(name))).map(([surface]) => surface);
+  const { components, surfaces } = describeSources(sources.values(), settings.detection);
   const detections = [
-    ...componentList.flatMap(name => (locations.get(name) ?? []).map(location => ({ kind: "component", name, ...location }))),
+    ...components.flatMap(name => (locations.get(name) ?? []).map(location => ({ kind: "component", name, ...location }))),
     ...surfaces.flatMap(surface => {
       // The implying component whose first location comes first (file, then line, then name).
-      const first = SURFACES[surface].filter(name => componentList.includes(name) && locations.has(name))
+      const first = settings.detection.surfaces[surface].filter(name => components.includes(name) && locations.has(name))
         .map(name => ({ name, ...locations.get(name)[0] }))
         .sort((a, b) => compare(a.file, b.file) || a.line - b.line || compare(a.name, b.name))[0];
       return first ? [{ kind: "surface", name: surface, via: first.name, file: first.file, line: first.line, match: first.match }] : [];
     }),
     ...(styleLocation ? [{ kind: "style", name: "style", ...styleLocation }] : [])
   ];
+  const lintPackages = settings.lintPackages.map(name => ({ name, ...installedVersion(root, name) }));
+  const packageManager = detectPackageManager(root);
   return {
     changedFiles,
-    ...(componentList.length ? { components: componentList } : {}),
+    ...(components.length ? { components } : {}),
     ...(surfaces.length ? { surfaces } : {}),
     ...(styleChanged ? { styleChanged } : {}),
     ...(screenName ? { screen: { name: screenName, ...(screenPath ? { file: screenPath } : {}) } } : {}),
-    ...(detections.length ? { detections } : {})
+    ...(detections.length ? { detections } : {}),
+    ...(lintPackages.length ? { lintPackages } : {}),
+    ...(packageManager ? { packageManager } : {}),
+    detectionSource: settings.meta
   };
 }
 
@@ -154,16 +199,25 @@ function validScreenFile(screenFile, root, changedFiles) {
   return file;
 }
 
-/** Acorn components a file renders (`<AcornX`, `<acorn-x`) or imports from an Acorn package. */
-export function componentsIn(source) {
-  return new Set(componentMatches(source).map(item => item.name));
+/** Components (sorted, capped) and the surfaces they imply, over file sources. */
+export function describeSources(sources, detection = ACORN_DETECTION) {
+  const found = new Set();
+  for (const source of sources) for (const name of componentsIn(source, detection)) found.add(name);
+  const components = [...found].filter(name => COMPONENT_NAME.test(name)).sort().slice(0, MAX_COMPONENTS);
+  const surfaces = Object.entries(detection.surfaces).filter(([, names]) => names.some(name => found.has(name))).map(([surface]) => surface);
+  return { components, surfaces };
+}
+
+/** Design-system components a file renders or imports, per the detection's component sources. */
+export function componentsIn(source, detection = ACORN_DETECTION) {
+  return new Set(componentMatches(source, detection).map(item => item.name));
 }
 
 /**
  * Every place componentsIn finds a component, in source order: `{ name, line, match }` with a 1-based line and
  * the matched snippet (`<AcornButton>`, `<acorn-confirmation-dialog>`, `import { AcornButton }`).
  */
-export function componentLocations(source) {
+export function componentLocations(source, detection = ACORN_DETECTION) {
   const starts = [0];
   for (let index = source.indexOf("\n"); index !== -1; index = source.indexOf("\n", index + 1)) starts.push(index + 1);
   const lineAt = offset => {
@@ -175,26 +229,34 @@ export function componentLocations(source) {
     }
     return low + 1;
   };
-  return componentMatches(source)
+  return componentMatches(source, detection)
     .sort((a, b) => a.index - b.index)
     .map(({ name, index, match }) => ({ name, line: lineAt(index), match: match.slice(0, MAX_MATCH) }));
 }
 
-/** Matches in the order componentsIn has always added names: tags, kebab-case tags, then imports. */
-function componentMatches(source) {
+/** Matches per component source, in the order componentsIn adds names: tags, kebab-case tags, then imports. */
+function componentMatches(source, detection) {
   const found = [];
-  for (const match of source.matchAll(/<Acorn([A-Z][A-Za-z0-9]*)(?=[\s/>])/g)) found.push({ name: match[1], index: match.index, match: `<Acorn${match[1]}>` });
-  for (const match of source.matchAll(/<acorn-([a-z][a-z0-9-]*)(?=[\s/>])/g)) found.push({ name: pascal(match[1]), index: match.index, match: `<acorn-${match[1]}>` });
-  for (const match of source.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s*from\s*["']@esconsulting-io\/acorn-ui-[a-z-]+["']/g)) {
-    if (match[1]) continue;
-    let offset = match.index + match[0].indexOf("{") + 1;
-    for (const part of match[2].split(",")) {
-      const specifier = part.trim();
-      const index = offset + part.indexOf(specifier);
-      offset += part.length + 1;
-      if (!specifier || /^type\s/.test(specifier)) continue;
-      const name = specifier.split(/\s+as\s+/)[0].match(/^Acorn([A-Z][A-Za-z0-9]*)$/)?.[1];
-      if (name) found.push({ name, index, match: `import { ${specifier.replace(/\s+/g, " ")} }` });
+  for (const { packages, tagPrefix, namePrefix } of detection.componentSources) {
+    if (tagPrefix) {
+      const kebabPrefix = kebab(tagPrefix);
+      for (const match of source.matchAll(new RegExp(`<${tagPrefix}([A-Z][A-Za-z0-9]*)(?=[\\s/>])`, "g"))) found.push({ name: match[1], index: match.index, match: `<${tagPrefix}${match[1]}>` });
+      for (const match of source.matchAll(new RegExp(`<${kebabPrefix}-([a-z][a-z0-9-]*)(?=[\\s/>])`, "g"))) found.push({ name: pascal(match[1]), index: match.index, match: `<${kebabPrefix}-${match[1]}>` });
+    }
+    if (!packages.length) continue;
+    const fromPackage = new RegExp(`^(?:${packages.map(glob).join("|")})(?:/.*)?$`);
+    const named = new RegExp(`^${namePrefix ?? ""}([A-Z][A-Za-z0-9]*)$`);
+    for (const match of source.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s*from\s*["']([^"']+)["']/g)) {
+      if (match[1] || !fromPackage.test(match[3])) continue;
+      let offset = match.index + match[0].indexOf("{") + 1;
+      for (const part of match[2].split(",")) {
+        const specifier = part.trim();
+        const index = offset + part.indexOf(specifier);
+        offset += part.length + 1;
+        if (!specifier || /^type\s/.test(specifier)) continue;
+        const name = specifier.split(/\s+as\s+/)[0].match(named)?.[1];
+        if (name) found.push({ name, index, match: `import { ${specifier.replace(/\s+/g, " ")} }` });
+      }
     }
   }
   return found;
@@ -301,7 +363,153 @@ export function originRepository(cwd = process.cwd()) {
   return repository;
 }
 
-const pascal = kebab => kebab.split("-").map(part => part[0].toUpperCase() + part.slice(1)).join("");
+const glob = pattern => pattern.split("*").map(part => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*");
+const kebab = pascalName => pascalName.replace(/(?<!^)([A-Z])/g, "-$1").toLowerCase();
+const pascal = kebabName => kebabName.split("-").map(part => part[0].toUpperCase() + part.slice(1)).join("");
+
+/**
+ * Settings from --detection: get_ui_change_detection's response, a resolved detection, or stored settings
+ * (`{preset: "acorn"}`, `{preset: "custom", ...}`). Undefined, or a response with `detection: null`, falls back
+ * to the Acorn preset with a warning naming the response's project, else `project` (the repository's linked project).
+ */
+export function resolveDetection(input, project) {
+  const response = input && typeof input === "object" && "detection" in input ? input : null;
+  const value = response ? response.detection : input;
+  const lintPackages = response ? stringList(response.lintPackages ?? [], "lintPackages") : null;
+  if (value == null) {
+    const meta = { source: "default", preset: "acorn", warning: defaultWarning(response?.project ?? project, { passed: Boolean(response) }) };
+    return { detection: ACORN_DETECTION, lintPackages: lintPackages ?? [ACORN_LINT_PACKAGE], meta };
+  }
+  const detection = value.preset === "acorn" && !value.componentSources ? ACORN_DETECTION : checkDetection(value);
+  return { detection, lintPackages: lintPackages ?? (detection.preset === "acorn" ? [ACORN_LINT_PACKAGE] : []), meta: { source: "project", preset: detection.preset } };
+}
+
+function checkDetection(value) {
+  const fail = message => { throw new Error(`--detection: ${message}`); };
+  if (typeof value !== "object" || !Array.isArray(value.componentSources) || !value.componentSources.length) fail("expected get_ui_change_detection's response or a detection with componentSources and surfaces.");
+  const componentSources = value.componentSources.map((source, index) => {
+    const prefixOf = key => {
+      const prefix = source?.[key] ?? null;
+      if (prefix !== null && !/^[A-Z][A-Za-z0-9]{0,31}$/.test(prefix)) fail(`componentSources[${index}].${key} must be a PascalCase prefix or null.`);
+      return prefix;
+    };
+    const packages = stringList(source?.packages, `componentSources[${index}].packages`);
+    const tagPrefix = prefixOf("tagPrefix");
+    if (!packages.length && !tagPrefix) fail(`componentSources[${index}] needs a package pattern or a tag prefix.`);
+    return { packages, tagPrefix, namePrefix: prefixOf("namePrefix") };
+  });
+  if (!value.surfaces || typeof value.surfaces !== "object" || Array.isArray(value.surfaces)) fail("surfaces must map surface keys to component names.");
+  const surfaces = Object.fromEntries(Object.entries(value.surfaces).map(([key, names]) => [key, stringList(names, `surfaces.${key}`)]));
+  return { preset: value.preset === "acorn" ? "acorn" : null, componentSources, surfaces };
+}
+
+function stringList(value, label) {
+  if (!Array.isArray(value) || value.some(item => typeof item !== "string")) throw new Error(`--detection: ${label} must be a list of strings.`);
+  return value;
+}
+
+/** Installed version of a package: lockfile, then node_modules, then the lowest version package.json allows. */
+export function installedVersion(root, name) {
+  const read = file => { try { return readFileSync(path.join(root, file), "utf8"); } catch { return null; } };
+  const locked = lockedVersions(read, name);
+  if (locked.length) return { version: lowest(locked), source: "lockfile" };
+  const installed = read(`node_modules/${name}/package.json`);
+  if (installed) {
+    const version = parseJson(installed)?.version;
+    if (typeof version === "string") return { version, source: "node_modules" };
+  }
+  const workspace = manifests(root, read);
+  // The design system's own repository: the workspace package is the installed one.
+  const own = workspace.find(manifest => manifest.name === name && typeof manifest.version === "string");
+  if (own) return { version: own.version, source: "package.json" };
+  const ranges = workspace.flatMap(manifest => ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]
+    .map(field => manifest[field]?.[name]).filter(range => typeof range === "string" && range.trim()));
+  if (!ranges.length) return { version: null, source: "missing" };
+  // Ranges without a version (workspace:*, a git URL, latest) are reported raw; Bugspray treats them as unknown, not missing.
+  const minimums = ranges.map(minimumOf).filter(Boolean);
+  return { version: minimums.length ? lowest(minimums) : ranges[0].trim().slice(0, 64), source: "package.json" };
+}
+
+function lockedVersions(read, name) {
+  const escaped = name.replace(/[.+?^${}()|[\]\\/]/g, "\\$&");
+  const versions = [];
+  const pnpm = read("pnpm-lock.yaml");
+  if (pnpm) {
+    // v6+ `'name@1.2.3(peer@x)':` and `/name@1.2.3:` keys, v5 `/name/1.2.3:` keys.
+    for (const match of pnpm.matchAll(new RegExp(`^\\s+['"]?/?${escaped}[@/](\\d[^:'"(\\s]*)`, "gm"))) versions.push(match[1]);
+  }
+  const npm = parseJson(read("package-lock.json"));
+  if (npm) {
+    for (const [key, entry] of Object.entries(npm.packages ?? {})) if (key === `node_modules/${name}` || key.endsWith(`/node_modules/${name}`)) versions.push(entry?.version);
+    if (!npm.packages) versions.push(npm.dependencies?.[name]?.version);
+  }
+  const yarn = read("yarn.lock");
+  if (yarn) {
+    for (const block of yarn.split(/\n\s*\n/)) {
+      const [header, ...body] = block.split("\n").filter(line => line.trim() && !line.startsWith("#"));
+      if (!header || /^\s/.test(header)) continue;
+      const descriptors = header.replace(/:$/, "").split(",").map(item => item.trim().replace(/^"|"$/g, ""));
+      if (descriptors.some(item => item.startsWith(`${name}@`))) versions.push(body.join("\n").match(/^\s+version:?\s+"?([^"\s]+)"?/m)?.[1]);
+    }
+  }
+  const bun = read("bun.lock");
+  if (bun) for (const match of bun.matchAll(new RegExp(`\\[\\s*"${escaped}@(\\d[^"]*)"`, "g"))) versions.push(match[1]);
+  return versions.filter(version => typeof version === "string" && /^\d/.test(version));
+}
+
+/** Root package.json plus workspace package.json files (`dir`, `dir/*` and `dir/**` patterns). */
+function manifests(root, read) {
+  const rootManifest = parseJson(read("package.json"));
+  const workspaces = rootManifest?.workspaces;
+  const pnpmPackages = (read("pnpm-workspace.yaml") ?? "").match(/^packages:\s*\n((?:[ \t]+.*\n?|\s*\n)*)/m)?.[1] ?? "";
+  const patterns = [...(Array.isArray(workspaces) ? workspaces : workspaces?.packages ?? []),
+    ...[...pnpmPackages.matchAll(/^\s+-\s+['"]?([^'"#\n]+?)['"]?\s*$/gm)].map(match => match[1])];
+  const directories = patterns.filter(pattern => typeof pattern === "string" && !pattern.startsWith("!")).flatMap(pattern => {
+    const directory = pattern.replace(/\/\*\*?$/, "");
+    if (directory === pattern) return [directory];
+    try { return readdirSync(path.join(root, directory), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => `${directory}/${entry.name}`); }
+    catch { return []; }
+  });
+  return [rootManifest, ...directories.map(directory => parseJson(read(`${directory}/package.json`)))].filter(manifest => manifest && typeof manifest === "object");
+}
+
+/** Lowest version a range allows (`^1.2` -> 1.2.0, `>=1 || ~0.9.1` -> 0.9.1); null for tags, URLs and workspace ranges. */
+export function minimumOf(range) {
+  if (/^(?:workspace|file|link|git|https?|github):|^\*$|^latest$/.test(range.trim())) return null;
+  const versions = [...range.matchAll(/(?<![\w.])(\d+)(?:\.(\d+))?(?:\.(\d+))?(-[0-9A-Za-z.-]+)?/g)]
+    .map(([, major, minor = "0", patch = "0", pre = ""]) => `${major}.${minor}.${patch}${pre}`);
+  return versions.length ? lowest(versions) : null;
+}
+
+const lowest = versions => versions.reduce((low, version) => compareVersions(version, low) < 0 ? version : low);
+
+/** Same ordering as compareVersions in apps/shared/ui-change-detection.ts; unparseable versions sort last. */
+function compareVersions(a, b) {
+  const parse = value => value.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
+  const left = parse(a), right = parse(b);
+  if (!left || !right) return left ? -1 : right ? 1 : 0;
+  for (let index = 1; index <= 3; index++) {
+    const difference = Number(left[index]) - Number(right[index]);
+    if (difference) return Math.sign(difference);
+  }
+  if (left[4] === right[4]) return 0;
+  if (!left[4]) return 1;
+  if (!right[4]) return -1;
+  return left[4] < right[4] ? -1 : 1;
+}
+
+export function detectPackageManager(root) {
+  const declared = parseJson((() => { try { return readFileSync(path.join(root, "package.json"), "utf8"); } catch { return null; } })())?.packageManager;
+  const named = typeof declared === "string" ? declared.match(/^(pnpm|npm|yarn|bun)@/)?.[1] : undefined;
+  if (named) return named;
+  const lockfiles = [["pnpm-lock.yaml", "pnpm"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["yarn.lock", "yarn"], ["package-lock.json", "npm"]];
+  return lockfiles.find(([file]) => existsSync(path.join(root, file)))?.[1];
+}
+
+function parseJson(text) {
+  if (!text) return null;
+  try { return JSON.parse(text); } catch { return null; }
+}
 
 /** 1-based inclusive line ranges of top-level <style> blocks in a single-file component. */
 export function styleRanges(source) {
@@ -361,8 +569,7 @@ export function styleOpeningLocation(source) {
 /** A trimmed source line for `match`, without URLs or local addresses, at most 120 characters. */
 const snippet = line => line.trim().replace(URL_LIKE, "[url]").replace(LOCAL_HOST, "[url]").slice(0, MAX_MATCH);
 
-const USAGE = "Usage: node describe-ui-change.mjs [--base origin/main] [--cwd <repo>] [--screen <route or page name>] [--screen-file <path>]\n";
-const OPTIONS = { "--base": "base", "--cwd": "cwd", "--screen": "screen", "--screen-file": "screenFile" };
+const OPTIONS = { "--base": "base", "--cwd": "cwd", "--detection": "detection", "--screen": "screen", "--screen-file": "screenFile" };
 
 function parseArgs(argv) {
   const options = {};
@@ -378,7 +585,23 @@ function parseArgs(argv) {
   return options;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) {
+function readDetection(file) {
+  const text = file === "-" ? readFileSync(0, "utf8") : readFileSync(path.resolve(file), "utf8");
+  try { return JSON.parse(text); } catch (error) { throw new Error(`--detection ${file} is not JSON: ${error instanceof Error ? error.message : error}`); }
+}
+
+const USAGE = `Usage: node describe-ui-change.mjs [--base origin/main] [--cwd <repo>] [--detection <file>|-] [--screen <route or page name>] [--screen-file <path>]
+
+  --base         Branch or commit to diff against (merge base with HEAD). Default origin/main.
+  --cwd          Repository to describe. Default the current directory.
+  --detection    get_ui_change_detection's response (or its detection object) as JSON; - reads stdin.
+                 Without it, the built-in Acorn preset is used and a warning is printed.
+  --screen       The screen you are working on: a route path such as /knowledge-base, or a page name. Never a URL.
+  --screen-file  The screen's main file, repository-relative. Needs --screen.
+`;
+
+// realpath: ESM resolves symlinks in import.meta.url, so a symlinked plugin directory would otherwise never run.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const options = parseArgs(process.argv.slice(2));
     if (options.help) {
@@ -386,7 +609,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     } else {
       const cwd = options.cwd ?? process.cwd();
       const { project } = readProjectLink(cwd);
-      const change = describeUiChange({ ...options, cwd });
+      const input = options.detection === undefined ? undefined : readDetection(options.detection);
+      for (const notice of Array.isArray(input?.notices) ? input.notices : []) process.stderr.write(`describe-ui-change: ${notice}\n`);
+      if (typeof input?.project === "string" && input.project !== project) {
+        process.stderr.write(`describe-ui-change: --detection is get_ui_change_detection's response for project ${input.project}, but ${PROJECT_LINK_PATH} links project ${project}. Call get_ui_change_detection with project "${project}".\n`);
+      }
+      const change = describeUiChange({ base: options.base, cwd, detection: input, project, screen: options.screen, screenFile: options.screenFile });
       const repository = originRepository(cwd);
       process.stdout.write(`${JSON.stringify({ project, ...(repository ? { repository } : {}), change }, null, 2)}\n`);
     }

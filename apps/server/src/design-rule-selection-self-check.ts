@@ -56,6 +56,35 @@ assert.equal(sfc.lint[1].instructions.command, "pnpm exec stylelint 'src/My Pane
 const docs = selectDesignRules([loaded], { changedFiles: ["docs/readme.md"] });
 assert.deepEqual([docs.lint.length, docs.probe.length, docs.judge.length, docs.agent.length], [0, 0, 0, 1]);
 
+// Lint version check: introducedIn against the installed versions describe-ui-change reported.
+const tokensRule: DesignRule = { id: "css/tokens", summary: "Tokens only.", source: "css.md", priority: "P1", appliesTo: undefined, enforcement: "lint",
+  lint: { tool: "eslint", rule: "acme/tokens", introducedIn: { package: "@acme/ui-lint", version: "1.4.0" } } };
+const versioned: LoadedManifest = { ...loaded, manifest: { ...loaded.manifest, rules: [tokensRule] } };
+const lintFor = (change: Partial<Parameters<typeof selectDesignRules>[1]>) => selectDesignRules([versioned], { changedFiles: ["src/App.vue"], ...change }).lint[0];
+const installed = (version: string | null) => ({ lintPackages: [{ name: "@acme/ui-lint", version, source: version ? "lockfile" as const : "missing" as const }] });
+const old = lintFor({ ...installed("1.3.9"), packageManager: "npm" });
+assert.equal(old.status, "upgrade_required");
+assert.deepEqual(old.instructions.upgrade, { package: "@acme/ui-lint", installed: "1.3.9", required: "1.4.0", command: "npm install --save-dev @acme/ui-lint@^1.4.0" });
+assert.equal(old.instructions.command, "pnpm exec eslint src/App.vue", "the lint command stays");
+assert.match(String(old.instructions.check), /1\.3\.9 is older than 1\.4\.0.*cannot report acme\/tokens.*unverified until then/);
+assert.equal((lintFor({ ...installed("1.4.0-rc.1"), packageManager: "yarn" }).instructions.upgrade as { command: string }).command, "yarn add --dev @acme/ui-lint@^1.4.0");
+assert.equal((lintFor(installed("0.9.0")).instructions.upgrade as { command: string }).command, "pnpm add --save-dev @acme/ui-lint@^1.4.0", "pnpm by default");
+const missing = lintFor({ ...installed(null), packageManager: "bun" });
+assert.deepEqual([missing.status, (missing.instructions.upgrade as { installed: null; command: string }).installed, (missing.instructions.upgrade as { command: string }).command],
+  ["upgrade_required", null, "bun add --dev @acme/ui-lint@^1.4.0"]);
+assert.match(String(missing.instructions.check), /is not installed/);
+for (const version of ["1.4.0", "1.10.2", "v2.0.0"]) {
+  const current = lintFor(installed(version));
+  assert.deepEqual([current.status, current.instructions.upgrade, current.instructions.versionCheck], [undefined, undefined, undefined], version);
+  assert.match(String(current.instructions.check), /^Run locally/);
+}
+for (const change of [{}, { lintPackages: [{ name: "@other/lint", version: "1.0.0", source: "lockfile" as const }] }, installed("workspace:*"), installed("github:acme/lint#main")]) {
+  const unknown = lintFor(change);
+  assert.deepEqual([unknown.status, unknown.instructions.upgrade, unknown.instructions.versionCheck], [undefined, undefined, "unknown"], JSON.stringify(change));
+  assert.match(String(unknown.instructions.check), /confirm it is 1\.4\.0 or newer/);
+}
+assert.equal(selectDesignRules([versioned], { changedFiles: ["README.md"], ...installed("1.0.0") }).lint[0].status, undefined, "nothing to lint, nothing to upgrade");
+
 // Duplicate IDs: the first manifest listed wins.
 const shadow: LoadedManifest = { ...loaded, repository: "o/app", path: "rules.json", provenance: "submitted", commit: undefined };
 const both = selectDesignRules([loaded, shadow], { changedFiles: ["x.ts"] });
