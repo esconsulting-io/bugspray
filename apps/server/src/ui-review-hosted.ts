@@ -1,6 +1,7 @@
 import { uiReviewProjectsSchema, type SelectUiRulesInput, type UiReviewInput } from "../../shared/ui-review.js";
 import { reviewUi, selectUiRules, type ClefInvoker, type UiReviewConfiguration, type UiRuleSource } from "./ui-review.js";
 import type { ManifestReader } from "./ui-review-manifests.js";
+import type { UiRuleTraces } from "./ui-rule-traces.js";
 
 type UiReviewBindings = {
   BUGSPRAY_UI_REVIEW_PROJECTS?: string;
@@ -18,15 +19,17 @@ export type HostedUiReview = {
  * Projects and their rule sets come from the workspace database (`rules`). While the database has no UI review
  * project, the BUGSPRAY_UI_REVIEW_PROJECTS env var is the fallback. Submitted or GitHub-read manifests (through
  * `readManifest`, the tenant's GitHub App installation) replace a set for one request. The tools are available
- * whenever a rule source exists, so a workspace can configure projects in Settings without the env var.
+ * whenever a rule source exists, so a workspace can configure projects in Settings without the env var. `traces`
+ * records each selection and review as a rule trace.
  */
-export function createHostedUiReview(env: UiReviewBindings, sources: { rules?: UiRuleSource; readManifest?: ManifestReader } = {}): HostedUiReview | undefined {
+export function createHostedUiReview(env: UiReviewBindings, sources: { rules?: UiRuleSource; readManifest?: ManifestReader; traces?: UiRuleTraces } = {}): HostedUiReview | undefined {
   const config = env.BUGSPRAY_UI_REVIEW_PROJECTS;
   if (!config && !sources.rules) return undefined;
   const ai = env.AI;
   const deps = {
     invoke: ai && ((model, body, signal) => ai.run(model, body, { signal })) as ClefInvoker | undefined,
-    readManifest: sources.readManifest
+    readManifest: sources.readManifest,
+    traces: sources.traces
   };
   const configuration: UiReviewConfiguration = {
     rules: sources.rules,

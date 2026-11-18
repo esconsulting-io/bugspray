@@ -89,7 +89,12 @@ const designRuleRoles: [method: string, path: string, minimum: "read_only" | "re
   ["PATCH", "/api/ui-review/projects/acme.web", "admin"],
   ["DELETE", "/api/ui-review/projects/acme.web", "admin"],
   ["DELETE", "/api/design-rule-sets/acorn-ui", "owner"],
-  ["PATCH", "/api/design-rule-sets/acorn-ui/revisions/r1", "owner"]
+  ["PATCH", "/api/design-rule-sets/acorn-ui/revisions/r1", "owner"],
+  ["GET", "/api/ui-review/traces", "read_only"],
+  ["HEAD", "/api/ui-review/traces/trc_abcdefgh", "read_only"],
+  ["GET", "/api/ui-review/traces/trc_abcdefgh/rules/forms%2Fprimary-button", "read_only"],
+  ["POST", "/api/ui-review/traces", "owner"],
+  ["DELETE", "/api/ui-review/traces/trc_abcdefgh", "owner"]
 ];
 const roleOrder = ["read_only", "reviewer", "admin", "owner"] as const;
 for (const [method, path, minimum] of designRuleRoles) for (const role of roleOrder) {

@@ -59,12 +59,12 @@ function requiredRole(method: string, pathname: string): TenantRole {
 }
 
 /**
- * Design rules: reading is open to every member, editing rules (and restoring revisions) is reviewer work, and
+ * Design rules and rule traces: reading is open to every member (traces are only read over HTTP), editing rules (and restoring revisions) is reviewer work, and
  * changing rule sets or projects, importing and exporting is admin work. Action segments match by method, so a
  * GET of a project keyed `import-environment` or a set named `import` stays a read.
  */
 function designRuleRole(method: string, routePath: string): TenantRole | null {
-  if (!/^\/api\/(?:ui-review\/projects|design-rule-sets)(?:\/|$)/.test(routePath)) return null;
+  if (!/^\/api\/(?:ui-review\/(?:projects|traces)|design-rule-sets)(?:\/|$)/.test(routePath)) return null;
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return "read_only";
   if (/^\/api\/design-rule-sets\/[^/]+\/rules(?:\/[^/]+)?$/.test(routePath) && ["POST", "PATCH", "DELETE"].includes(method)) return "reviewer";
   if (method === "POST" && /^\/api\/design-rule-sets\/[^/]+\/revisions\/[^/]+\/restore$/.test(routePath)) return "reviewer";

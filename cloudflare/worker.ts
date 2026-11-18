@@ -34,6 +34,7 @@ import {
 } from "../apps/server/src/worker-app.js";
 import { createDesignRules } from "../apps/server/src/design-rules.js";
 import { createHostedUiReview } from "../apps/server/src/ui-review-hosted.js";
+import { createUiRuleTraces } from "../apps/server/src/ui-rule-traces.js";
 import { workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
@@ -553,10 +554,10 @@ async function handleMcpRequest(
 
 function hostedUiReviewTools(requestBindings: WorkerBindings, principal: string) {
   // UI review selects from the workspace's rule sets and never edits them; it only records the repository it was called
-  // for on the project, which needs no write role.
-  const rules = createDesignRules(createD1CatalogStore(requestBindings.DB),
-    { principal, canWrite: false, administer: false, baseUrl: requestBindings.QA_SUITE_PUBLIC_URL });
-  const uiReview = createHostedUiReview(requestBindings, { rules, readManifest: workerUiRuleManifestReader(requestBindings) });
+  // for on the project, which needs no write role. Traces are an audit record written straight to the store.
+  const store = createD1CatalogStore(requestBindings.DB);
+  const rules = createDesignRules(store, { principal, canWrite: false, administer: false, baseUrl: requestBindings.QA_SUITE_PUBLIC_URL });
+  const uiReview = createHostedUiReview(requestBindings, { rules, readManifest: workerUiRuleManifestReader(requestBindings), traces: createUiRuleTraces(store, { principal }) });
   return uiReview ? { reviewUi: uiReview.review, selectUiRules: uiReview.select } : {};
 }
 
