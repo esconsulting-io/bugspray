@@ -26,6 +26,7 @@ import { registerSuitePlanningTool } from "./suite-planning-mcp.js";
 import { selectUiRulesInputSchema, uiReviewInputSchema, type SelectUiRulesInput, type UiReviewInput } from "../../shared/ui-review.js";
 import { catalogMcpCall } from "./catalog-mcp-call.js";
 import { registerCatalogTools } from "./catalog-mcp.js";
+import { registerDesignRuleTools } from "./design-rule-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
@@ -545,18 +546,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const reviewUi = options.reviewUi;
   if (reviewUi) server.registerTool("review_ui", {
     title: "Review a local UI flow against project guidance",
-    description: "Apply the workspace project's revisioned UI guidance to evidence captured by the coding agent's local browser. For manifest-backed projects pass change (changed files, components, surfaces) or ruleIds, and manifests with the pushed commit to read rules at; canonical probe rules accept only observations stamped by Bugspray's probe helpers. Judge rules go to Cloudflare Clef with the required visible text (and element images when a rule asks); decisions below the confidence threshold are unverified. Configured rules still match evidence scope and optional focus. Each rule returns pass, fail, unverified or not_applicable with evidence. An empty bundle lists required observations. The app URL stays local.",
+    description: "Apply the workspace project's design rules to evidence captured by the coding agent's local browser. Rules come from the rule sets the project combines in Bugspray Settings (first set wins a duplicated rule ID); pass change (changed files, components, surfaces) or ruleIds. Every result carries ruleSet { id, name } and revisionId, the rule revision it was judged against. manifests are only for local experiments: an entry replaces one rule set for this request (name it with ruleSet, or its bound repository) with submitted content or a pushed commit, and its rules carry revisionId null. Canonical probe rules accept only observations stamped by Bugspray's probe helpers. Judge rules go to Cloudflare Clef with the required visible text (and element images when a rule asks); decisions below the confidence threshold are unverified. Each rule returns pass, fail, unverified or not_applicable with evidence; lint and agent rules come back under delegated. configurationSource says whether projects came from the database or the BUGSPRAY_UI_REVIEW_PROJECTS fallback. The app URL stays local.",
     inputSchema: uiReviewInputSchema,
     annotations: { readOnlyHint: true, openWorldHint: true }
   }, input => catalogMcpCall(() => reviewUi(input)));
   const selectUiRules = options.selectUiRules;
   if (selectUiRules) server.registerTool("select_ui_rules", {
     title: "Select the UI rules a change must satisfy",
-    description: "Read the project's repository-owned design rule manifests at a pushed commit (or submitted content) and return the rules your change touches, grouped by tier: lint (command to run locally), probe (canonical Bugspray helper id and the locators to supply), judge (visible text and image IDs to collect for Clef) and agent (what to inspect yourself). Pass changedFiles and, when detected, the design-system components and surfaces involved. Read-only; then call review_ui with the evidence.",
+    description: "Return the workspace project's design rules your change touches, read from the rule sets the project combines in Bugspray Settings, grouped by tier: lint (command to run locally), probe (canonical Bugspray helper id and the locators to supply), judge (visible text and image IDs to collect for Clef) and agent (what to inspect yourself). Every rule carries ruleSet { id, name } and revisionId; ruleSources lists each set with its headRevisionId. Pass changedFiles and, when detected, the design-system components and surfaces involved. manifests are only for local experiments: an entry replaces one rule set for this request (name it with ruleSet, or its bound repository) with submitted content or a pushed commit. Read-only; then call review_ui with the evidence.",
     inputSchema: selectUiRulesInputSchema,
     annotations: { readOnlyHint: true, openWorldHint: true }
   }, input => catalogMcpCall(() => selectUiRules(input)));
   registerCatalogTools(server, api);
+  registerDesignRuleTools(server, api);
   registerSuitePlanningTool(server, api);
   registerCatalogVideoTools(server, api, artifactMode === "path");
   server.registerTool(

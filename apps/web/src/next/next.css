@@ -61,8 +61,12 @@
   --app-header-inset: 12px 24px;
 }
 
-/* Table selection checkboxes have no visible label, so the selection-row hover surface is suppressed. */
-.bugspray-next acorn-table acorn-checkbox {
+/*
+ * Table selection checkboxes have no visible label, and dialog choices read as plain options, so both drop the
+ * selection-row hover surface.
+ */
+.bugspray-next acorn-table acorn-checkbox,
+.bugspray-next-dialog acorn-checkbox {
   --acorn-checkbox-row-hover-background: transparent;
   --acorn-checkbox-row-active-background: transparent;
 }
@@ -98,4 +102,148 @@
 .bugspray-next-workspace > acorn-surface-header [slot="actions"] {
   flex-wrap: nowrap;
   white-space: nowrap;
+}
+
+/* Shared modal tasks (ModalTask): 540px forms and 860px editors, title row with close, quiet footer bar. */
+.bugspray-next-dialog {
+  --acorn-dialog-max-inline-size: 33.75rem;
+  --app-header-inset: 20px 24px 0;
+  --app-footer-inset: 16px 24px;
+}
+
+.bugspray-next-dialog-wide {
+  --acorn-dialog-max-inline-size: 53.75rem;
+}
+
+.bugspray-next-dialog [data-acorn-dialog-content] > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+
+.bugspray-next-dialog [data-acorn-dialog-title] {
+  flex: 1;
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.bugspray-next-dialog [data-acorn-dialog-body] {
+  padding: 16px 24px 20px;
+}
+
+.bugspray-next-dialog [data-acorn-dialog-content] > footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-block-start: 1px solid #e5e5e5;
+  background: #fafafa;
+}
+
+.bugspray-next-callout {
+  --acorn-inline-alert-radius: 8px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.bugspray-next-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+:is(.bugspray-next-callout, .bugspray-next-info) strong {
+  font-weight: 500;
+}
+
+/* ManagementTable: an 8px bordered card with 36px header and 56px body rows; wide tables scroll inside the card. */
+.bugspray-next-table {
+  /* Size from the container, not the table's minimum width, so wide tables scroll here instead of widening the page. */
+  contain: inline-size;
+  /* Screen-reader-only cells are absolutely positioned; anchor them here so they scroll with the table. */
+  position: relative;
+  overflow-x: auto;
+  border: 1px solid #e5e5e5;
+  border-radius: 8px;
+}
+
+.bugspray-next-table table {
+  inline-size: 100%;
+  table-layout: fixed;
+}
+
+.bugspray-next-table :is(th, td) {
+  padding-inline: 16px;
+}
+
+.bugspray-next-table thead th {
+  block-size: 36px;
+  padding-block: 0;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--bugspray-next-secondary);
+}
+
+.bugspray-next-table [data-end] {
+  text-align: end;
+}
+
+.bugspray-next-table tbody tr {
+  block-size: 56px;
+}
+
+.bugspray-next-table tbody tr:last-child > * {
+  border-block-end: 0;
+}
+
+/* Badges keep their label on one line; columns are sized to fit the longest one. */
+.bugspray-next-table acorn-badge {
+  white-space: nowrap;
+}
+
+.bugspray-next-table tbody tr[data-muted] > * {
+  color: var(--bugspray-next-secondary);
+  background: #fafafa;
+}
+
+/* Form fields: label, control, then help or error, so fields in one row start their controls at the same height. */
+.bugspray-next-field {
+  display: flex;
+  min-inline-size: 0;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* A titled group of fields inside a dialog form. */
+.bugspray-next-form-section {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-block-start: 1px solid #e5e5e5;
+  padding-block-start: 20px;
+}
+
+/* Checkbox choices inside forms read as plain options, not cards. */
+.bugspray-next-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.bugspray-next-dialog acorn-checkbox > [data-acorn-checkbox-row] {
+  min-block-size: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }

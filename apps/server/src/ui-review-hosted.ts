@@ -1,5 +1,5 @@
 import { uiReviewProjectsSchema, type SelectUiRulesInput, type UiReviewInput } from "../../shared/ui-review.js";
-import { reviewUi, selectUiRules, type ClefInvoker } from "./ui-review.js";
+import { reviewUi, selectUiRules, type ClefInvoker, type UiReviewConfiguration, type UiRuleSource } from "./ui-review.js";
 import type { ManifestReader } from "./ui-review-manifests.js";
 
 type UiReviewBindings = {
@@ -15,25 +15,31 @@ export type HostedUiReview = {
 };
 
 /**
- * Project configuration stays in the tenant manifest (env var); rule text now comes from the repositories
- * that own it, read at a pinned commit through `readManifest` (the tenant's GitHub App installation).
+ * Projects and their rule sets come from the workspace database (`rules`). While the database has no UI review
+ * project, the BUGSPRAY_UI_REVIEW_PROJECTS env var is the fallback. Submitted or GitHub-read manifests (through
+ * `readManifest`, the tenant's GitHub App installation) replace a set for one request. The tools are available
+ * whenever a rule source exists, so a workspace can configure projects in Settings without the env var.
  */
-export function createHostedUiReview(env: UiReviewBindings, readManifest?: ManifestReader): HostedUiReview | undefined {
+export function createHostedUiReview(env: UiReviewBindings, sources: { rules?: UiRuleSource; readManifest?: ManifestReader } = {}): HostedUiReview | undefined {
   const config = env.BUGSPRAY_UI_REVIEW_PROJECTS;
-  if (!config) return undefined;
+  if (!config && !sources.rules) return undefined;
   const ai = env.AI;
   const deps = {
     invoke: ai && ((model, body, signal) => ai.run(model, body, { signal })) as ClefInvoker | undefined,
-    readManifest
+    readManifest: sources.readManifest
   };
-  const projects = () => {
-    const parsed = uiReviewProjectsSchema.safeParse(parseProjects(config));
-    if (!parsed.success) throw new Error("The workspace UI review guidance configuration is invalid.");
-    return parsed.data;
+  const configuration: UiReviewConfiguration = {
+    rules: sources.rules,
+    environment: () => {
+      if (!config) return undefined;
+      const parsed = uiReviewProjectsSchema.safeParse(parseProjects(config));
+      if (!parsed.success) throw new Error("The workspace UI review guidance configuration is invalid.");
+      return parsed.data;
+    }
   };
   return {
-    review: input => reviewUi(input, projects(), deps),
-    select: input => selectUiRules(input, projects(), deps)
+    review: input => reviewUi(input, configuration, deps),
+    select: input => selectUiRules(input, configuration, deps)
   };
 }
 

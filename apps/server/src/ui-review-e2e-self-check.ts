@@ -79,6 +79,7 @@ try {
     } };
   } };
   const review = createHostedUiReview({ AI: ai, BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(uiReviewFixtureManifestProjects) });
+  assert.equal(createHostedUiReview({}), undefined, "no env var and no rule source: the tools stay unregistered");
   assert(review);
   const endpoint = await serveUiReviewMcp(review);
   closeMcp = endpoint.close;

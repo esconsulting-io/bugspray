@@ -15,6 +15,8 @@ import type { GitHubManifestBlob } from "./github-app.js";
 import type { InventoryImportConfig, InventoryProvider, RepositoryConnection } from "./suite-inventory-import.js";
 import type { SuiteRepository } from "../../shared/registered-suites.js";
 import type { ManifestReader } from "./ui-review-manifests.js";
+import type { RuleRepositoryAccess } from "./design-rule-types.js";
+import { directRuleRepositoryAccess } from "./design-rule-repository.js";
 
 export async function readInventoryProvider(env: BugsprayBindings, installationId: number): Promise<InventoryProvider | null> {
   const broker = await readIntegrationBrokerConfig(env);
@@ -42,6 +44,29 @@ export function workerUiRuleManifestReader(env: BugsprayBindings): ManifestReade
     const provider = await readInventoryProvider(env, installationId);
     if (!provider) throw new Error("GitHub App access is not configured for this workspace; submit the manifest content instead.");
     return provider.readManifest(repository, commit, path);
+  };
+}
+
+/**
+ * Import, export and drift checks for design rule sets, on the Settings installation like the manifest reader:
+ * through the broker when one is configured, else straight through the GitHub App. Null when neither exists.
+ * The broker keeps 403/409 refusals (branch protection, missing contents: write) with their message.
+ */
+export async function workerRuleRepositoryAccess(env: BugsprayBindings): Promise<RuleRepositoryAccess | null> {
+  const rows = await createD1SuiteRegistryStore(env.DB).all("SELECT github_installation_id FROM settings WHERE id = 1", []);
+  const installationId = Number(rows[0]?.github_installation_id);
+  if (!Number.isSafeInteger(installationId) || installationId < 1) return null;
+  const broker = await readIntegrationBrokerConfig(env);
+  if (!broker) {
+    const app = githubAppConfig(env);
+    return app ? directRuleRepositoryAccess(app, installationId) : null;
+  }
+  const call = <T>(path: string, body: Record<string, unknown>) => brokerRequest<T>(broker, path, env.BUGSPRAY_TENANT_ID, { installationId, ...body }, { preserveSafeClientErrors: true });
+  return {
+    lookupRepository: repository => call("/internal/github/repository/lookup", { repository }),
+    resolveHead: (repo, branch) => call("/internal/github/repository/head", { repositoryId: repo.id, repository: repo.fullName, ...(branch ? { branch } : {}) }),
+    read: (repo, commit, path) => call("/internal/github/repository/manifest", { repositoryId: repo.id, repository: repo.fullName, candidate: commit, path }),
+    write: (repo, file) => call("/internal/github/repository/rules-export", { repositoryId: repo.id, repository: repo.fullName, ...file })
   };
 }
 

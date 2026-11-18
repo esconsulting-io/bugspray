@@ -12,6 +12,8 @@ import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSche
 import { directMergeRiskMergeActions, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
 import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
+import { designRuleManifestSchema } from "../apps/shared/design-rules.js";
+import { REGISTRY_MAX_BYTES } from "../apps/shared/suite-registry.js";
 import { z } from "zod";
 import { jwtVerify, SignJWT } from "jose";
 import type { FindingStatus, GitHubCheckRunConclusion, GitHubCheckRunStatus } from "../apps/shared/types.js";
@@ -21,6 +23,7 @@ import {
   createGitHubPullRequestComment,
   findGitHubCheckRun,
   getGitHubInstallation,
+  getGitHubBranchHead,
   getGitHubManifestBlob,
   getGitHubPullRequestHead,
   getGitHubSuiteEvidence,
@@ -30,10 +33,12 @@ import {
   listGitHubPullRequestComments,
   listGitHubPullRequestFiles,
   listGitHubRepositories,
+  lookupGitHubRepository,
   readGitHubAppConfig,
   updateGitHubCheckRun,
   updateGitHubFindingIssue,
   updateGitHubPullRequestComment,
+  writeGitHubRepositoryFile,
   type GitHubCheckRunOutput,
   type GitHubRepositoryRef
 } from "../apps/server/src/github-app.js";
@@ -174,7 +179,8 @@ export default {
       if (request.method === "POST" && url.pathname.startsWith("/internal/")) {
         const tenant = await authenticateTenant(request, env);
         // An AI review carries its rendered output and annotations; every other internal request is small.
-        const body = await smallJson(request, url.pathname === "/internal/github/ai-review" ? AI_REVIEW_REQUEST_MAX_BYTES : undefined);
+        const body = await smallJson(request, url.pathname === "/internal/github/ai-review" ? AI_REVIEW_REQUEST_MAX_BYTES
+          : url.pathname === "/internal/github/repository/rules-export" ? RULES_EXPORT_REQUEST_MAX_BYTES : undefined);
         if (url.pathname.startsWith("/internal/mcp/")) {
           return await handleMcpGatewayInternalRequest(url.pathname, env, tenant, body);
         }
@@ -195,6 +201,9 @@ export default {
           await auditBestEffort(env, tenant.id, "READ_GITHUB_MANIFEST", `${repository.fullName}@${body.candidate}`, 200);
           return json(result);
         }
+        if (url.pathname === "/internal/github/repository/lookup") return await githubRepositoryLookup(env, tenant, body);
+        if (url.pathname === "/internal/github/repository/head") return await githubRepositoryHead(env, tenant, body);
+        if (url.pathname === "/internal/github/repository/rules-export") return await githubRulesExport(env, tenant, body);
         if (url.pathname === "/internal/github/records-actions") {
           if (!automaticPrTenants(env).some(t => t.tenantId === tenant.id && t.mode === "records-pilot")) throw badRequest("Records pilot is not enabled for this tenant.");
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
@@ -722,6 +731,51 @@ async function githubUpdateComment(env: BrokerBindings, tenant: BrokerTenant, bo
     comment ? 200 : 404
   );
   return json({ comment });
+}
+
+// Design rule sets: resolve a repository and a branch head for import and drift checks (reads, not audited, like
+// /repositories), and write one rules.json for export. The write is the narrowest contents: write path the broker
+// has: the tenant's own installation, a repository that installation reaches (re-read with the write token),
+// a single repository-relative .json file whose content must be a valid design rule manifest, and a token
+// minted for that one call. Every attempt is audited, refused or not.
+const RULES_EXPORT_REQUEST_MAX_BYTES = REGISTRY_MAX_BYTES + 16 * 1024;
+
+async function githubRepositoryLookup(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const repository = requiredText(body.repository, "repository", 200);
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repository)) throw badRequest("repository must be owner/name.");
+  return json(await lookupGitHubRepository(githubConfig(env), installationId, repository));
+}
+
+async function githubRepositoryHead(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const branch = body.branch === undefined ? undefined : requiredText(body.branch, "branch", 200);
+  return json(await getGitHubBranchHead(githubConfig(env), installationId, githubRepositoryRef(body), branch));
+}
+
+async function githubRulesExport(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const target = `${String(body.repository)}:${String(body.path)}@${String(body.branch)}`.slice(0, 600);
+  try {
+    const repository = githubRepositoryRef(body);
+    const file = {
+      branch: requiredText(body.branch, "branch", 200),
+      path: requiredText(body.path, "path", 300),
+      content: requiredText(body.content, "content", REGISTRY_MAX_BYTES),
+      message: requiredText(body.message, "message", 200),
+      expectedBlobSha: body.expectedBlobSha === null ? null : requiredCommitSha(body.expectedBlobSha, "expectedBlobSha")
+    };
+    if (new TextEncoder().encode(file.content).byteLength > REGISTRY_MAX_BYTES) throw badRequest("content exceeds 256 KiB.");
+    let manifest: unknown;
+    try { manifest = JSON.parse(file.content); } catch { manifest = null; }
+    if (!designRuleManifestSchema.safeParse(manifest).success) throw badRequest("content must be a design rule manifest.");
+    const written = await writeGitHubRepositoryFile(githubConfig(env), installationId, repository, file);
+    await auditBestEffort(env, tenant.id, "EXPORT_DESIGN_RULES", target, 200);
+    return json(written);
+  } catch (error) {
+    await auditBestEffort(env, tenant.id, "EXPORT_DESIGN_RULES", target, Number((error as { status?: unknown }).status) || 500);
+    throw error;
+  }
 }
 
 function githubRepositoryRef(body: Record<string, unknown>): GitHubRepositoryRef {

@@ -88,6 +88,7 @@ export type GitHubRepository = {
   id: number;
   fullName: string;
   private: boolean;
+  defaultBranch?: string;
 };
 
 export function readGitHubAppConfig(values: {
@@ -174,7 +175,7 @@ export async function listGitHubRepositories(config: GitHubAppConfig, installati
       headers: { Authorization: `Bearer ${token}` }
     });
     const body = await response.json() as {
-      repositories?: Array<{ id?: number; full_name?: string; private?: boolean }>;
+      repositories?: Array<{ id?: number; full_name?: string; private?: boolean; default_branch?: string }>;
     };
     const rows = body.repositories || [];
     for (const repository of rows) {
@@ -182,7 +183,8 @@ export async function listGitHubRepositories(config: GitHubAppConfig, installati
         repositories.push({
           id: repository.id!,
           fullName: repository.full_name,
-          private: Boolean(repository.private)
+          private: Boolean(repository.private),
+          ...(repository.default_branch ? { defaultBranch: repository.default_branch } : {})
         });
       }
     }
@@ -469,7 +471,8 @@ export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installati
   return suiteEvidenceSchema.parse(result);
 }
 
-export type GitHubManifestBlob = { status: "found"; text: string } | { status: "missing" | "invalid"; reason: string };
+/** `blobSha` is the Git blob identity of a found file (absent from brokers that predate it). */
+export type GitHubManifestBlob = { status: "found"; text: string; blobSha?: string } | { status: "missing" | "invalid"; reason: string };
 
 /** Read ordinary Git blobs only; never follow symlinks, download URLs or mutable refs. */
 export async function getGitHubManifestBlob(config: GitHubAppConfig, installationId: number,
@@ -477,9 +480,7 @@ export async function getGitHubManifestBlob(config: GitHubAppConfig, installatio
   if (!registryBindingSchema.shape.candidateCommit.safeParse(candidate).success || !registryPath.safeParse(path).success) throw badRequest("Manifest reads require a full candidate SHA and safe relative path.");
   const parts = path.split("/");
   if (parts.length > 20) return { status: "invalid", reason: "Manifest path exceeds 20 segments." };
-  const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions: { contents: "read" } });
-  const headers = { Authorization: `Bearer ${token}` };
-  const base = repositoryPath(repository.fullName);
+  const { headers, base } = await contentsReader(config, installationId, repository);
   let tree = candidate;
   for (let index = 0; index < parts.length; index++) {
     const response = await githubFetch(config, `${base}/git/trees/${tree}`, { headers });
@@ -501,7 +502,7 @@ export async function getGitHubManifestBlob(config: GitHubAppConfig, installatio
     try {
       const text = await boundedGitHubText(blob, REGISTRY_MAX_BYTES);
       if (new TextEncoder().encode(text).byteLength !== entry.size) throw new GitHubApiError("GitHub returned an incomplete manifest blob.");
-      return { status: "found", text };
+      return { status: "found", text, blobSha: entry.sha };
     }
     catch (error) { if (error instanceof GitHubTextEncodingError || error instanceof RangeError) return { status: "invalid", reason: "Manifest must be UTF-8 and at most 256 KiB." }; throw error; }
   }
@@ -509,6 +510,92 @@ export async function getGitHubManifestBlob(config: GitHubAppConfig, installatio
 }
 
 class GitHubTextEncodingError extends Error {}
+
+/** A `contents: read` token pinned to this one repository, as request headers plus the repository API path. */
+async function contentsReader(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
+  const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions: { contents: "read" } });
+  return { headers: { Authorization: `Bearer ${token}` }, base: repositoryPath(repository.fullName) };
+}
+
+/** Finds a repository the installation can reach by owner/name (case-insensitive), with its default branch. */
+export async function lookupGitHubRepository(config: GitHubAppConfig, installationId: number, fullName: string) {
+  const wanted = fullName.trim().toLowerCase();
+  const found = (await listGitHubRepositories(config, installationId)).find(repository => repository.fullName.toLowerCase() === wanted);
+  if (!found) throw Object.assign(new Error(`${fullName} is not available to the connected GitHub App installation. Add it to the installation first.`), { status: 404 });
+  return { id: found.id, fullName: found.fullName, defaultBranch: found.defaultBranch || "main" };
+}
+
+/**
+ * Resolves a branch (the default branch when omitted) to its full head commit SHA. The token is scoped to
+ * `contents: read` on this repository alone, like the manifest read that usually follows.
+ */
+export async function getGitHubBranchHead(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef, branch?: string) {
+  if (branch !== undefined && !SAFE_BRANCH_PATTERN.test(branch)) throw badRequest("The branch name is invalid.");
+  const { headers, base } = await contentsReader(config, installationId, repository);
+  let name = branch;
+  if (!name) {
+    const metadata = await (await githubFetch(config, base, { headers })).json() as { id?: number; default_branch?: string };
+    if (metadata.id !== repository.id || !metadata.default_branch) throw new GitHubApiError("GitHub did not return the expected repository.");
+    name = metadata.default_branch;
+  }
+  const response = await githubFetch(config, `${base}/git/ref/heads/${branchPath(name)}`, { headers }, true);
+  if (response.status === 404) throw Object.assign(new Error(`Branch ${name} does not exist in ${repository.fullName}.`), { status: 404 });
+  const ref = await response.json() as { object?: { sha?: string; type?: string } };
+  if (ref.object?.type !== "commit" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(ref.object.sha || "")) throw new GitHubApiError("GitHub did not return a branch head commit.");
+  return { commit: ref.object.sha!, branch: name };
+}
+
+export type GitHubFileWrite = { branch: string; path: string; content: string; message: string; expectedBlobSha: string | null };
+
+/**
+ * Creates or replaces one .json file on a branch with the Contents API and returns the new commit and blob.
+ * The `contents: write` token is minted for this call alone and pinned to this repository, whose identity is
+ * re-read with it before the write. GitHub refusals come back as 403 (the App may not write) or 409 (branch
+ * protection, rulesets, or a file that changed since `expectedBlobSha`), naming the branch. Never opens a
+ * pull request.
+ */
+export async function writeGitHubRepositoryFile(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef, file: GitHubFileWrite) {
+  if (!SAFE_BRANCH_PATTERN.test(file.branch)) throw badRequest("The branch name is invalid.");
+  if (!/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.json$/.test(file.path) || file.path.split("/").some(part => part === "." || part === "..")) throw badRequest("Only a repository-relative .json file can be written.");
+  if (file.expectedBlobSha !== null && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(file.expectedBlobSha)) throw badRequest("expectedBlobSha must be a Git blob SHA or null.");
+  const where = `branch ${file.branch} of ${repository.fullName}`;
+  let token: string;
+  try { token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions: { contents: "write" } }); }
+  catch (error) {
+    if (error instanceof GitHubApiError && error.httpStatus === 422) throw Object.assign(new Error(`The GitHub App installation does not grant contents: write on ${repository.fullName}, so Bugspray cannot write to ${where}.`), { status: 403, code: "github_permission_missing" });
+    throw error;
+  }
+  const headers = { Authorization: `Bearer ${token}` };
+  const base = repositoryPath(repository.fullName);
+  const metadata = await (await githubFetch(config, base, { headers })).json() as { id?: number; full_name?: string };
+  if (metadata.id !== repository.id || metadata.full_name?.toLowerCase() !== repository.fullName.toLowerCase()) {
+    throw Object.assign(new Error(`${repository.fullName} does not match repository ${repository.id} in the connected installation.`), { status: 403, code: "repository_scope_mismatch" });
+  }
+  try {
+    const response = await githubFetch(config, `${base}/contents/${file.path.split("/").map(encodeURIComponent).join("/")}`, {
+      method: "PUT",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ message: file.message, content: base64Utf8(file.content), branch: file.branch, ...(file.expectedBlobSha ? { sha: file.expectedBlobSha } : {}) })
+    });
+    const body = await response.json() as { content?: { sha?: string }; commit?: { sha?: string } };
+    if (!body.commit?.sha || !body.content?.sha) throw new GitHubApiError("GitHub did not return the written commit.");
+    return { commit: body.commit.sha, blobSha: body.content.sha };
+  } catch (error) {
+    if (!(error instanceof GitHubApiError) || !error.httpStatus) throw error;
+    const detail = error.message.replace(/^GitHub rejected the request:?\s*/, "").replace(/\.$/, "");
+    if ([403, 404].includes(error.httpStatus)) throw Object.assign(new Error(`GitHub refused the write to ${where} (${detail}). Grant the App contents: write and allow it to push to this branch.`), { status: 403, code: "github_write_forbidden" });
+    if ([409, 422].includes(error.httpStatus)) throw Object.assign(new Error(`GitHub rejected the write to ${where} (${detail}). Branch protection or a ruleset may require a pull request, or the file changed since it was read.`), { status: 409, code: "github_write_rejected" });
+    throw error;
+  }
+}
+
+const SAFE_BRANCH_PATTERN = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._/-]{1,200}$/;
+function branchPath(branch: string) { return branch.split("/").map(encodeURIComponent).join("/"); }
+function base64Utf8(text: string) {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(text)) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
 
 async function boundedGitHubText(response: Response, limit: number) {
   const bytes = await boundedBytes(response, limit);

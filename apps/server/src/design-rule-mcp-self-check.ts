@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { TenantRole } from "../../shared/types.js";
+import { withCatalogServer } from "./catalog-api-self-check.js";
+import type { BugsprayBindings } from "./cloudflare-storage.js";
+import { agentRule } from "./design-rule-repository-self-check.js";
+import { createBugsprayMcpServer, type BugsprayMcpServerOptions } from "./mcp.js";
+import { jsonRequest } from "./self-check-utils.js";
+import { createSqliteD1 } from "./sqlite-d1-self-check.js";
+import { createWorkerMcpApiRequest } from "./worker-app.js";
+
+const toolNames = ["list_ui_review_projects", "update_ui_review_project", "list_design_rules", "get_design_rule", "create_design_rule",
+  "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision"];
+type Result = { isError?: boolean; structuredContent?: unknown };
+const content = (result: Result) => result.structuredContent as Record<string, any>;
+
+async function withClient(options: BugsprayMcpServerOptions, check: (call: (name: string, args?: Record<string, unknown>) => Promise<Result>, names: string[]) => Promise<void>) {
+  const server = createBugsprayMcpServer(options);
+  const client = new Client({ name: "design-rule-check", version: "1.0" });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  await server.connect(remote); await client.connect(local);
+  try {
+    await check(async (name, args = {}) => await client.callTool({ name, arguments: args }) as Result, (await client.listTools()).tools.map(tool => tool.name));
+  } finally { await client.close(); await server.close(); }
+}
+
+/**
+ * The tools end to end against a workspace holding rule set `forms-ui` and project `acme.forms` (version 1).
+ * `read` fetches the same record through the HTTP API the Rules pages use, for UI/MCP parity.
+ */
+async function checkTools(call: (name: string, args?: Record<string, unknown>) => Promise<Result>, names: string[], read: (path: string) => Promise<any>) {
+  for (const name of toolNames) assert.ok(names.includes(name), `${name} is registered`);
+  const projects = content(await call("list_ui_review_projects"));
+  assert.equal(projects.source, "database"); assert.equal(projects.projects[0].key, "acme.forms");
+
+  const rule = agentRule("forms/primary-button");
+  const input = { ruleSet: "forms-ui", requestId: "mcp-create", rule };
+  const created = await call("create_design_rule", input);
+  assert.ok(!created.isError, JSON.stringify(created));
+  const revisionId = content(created).result.revisionId as string;
+  assert.equal(content(await call("create_design_rule", input)).replayed, true, "requestId reuse replays");
+  const invalid = await call("create_design_rule", { ruleSet: "forms-ui", requestId: "mcp-invalid", rule: { ...rule, id: "forms/other", enforcement: "lint" } });
+  assert.equal(invalid.isError, true); assert.equal(content(invalid).code, "validation"); assert.ok(content(invalid).fieldErrors);
+  assert.equal((await read(`/design-rule-sets/forms-ui/rules/${encodeURIComponent(rule.id)}`)).rule.agent.check, rule.agent.check, "MCP edits are visible to the UI API");
+
+  const updated = await call("update_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, requestId: "mcp-update", expectedRevisionId: revisionId, rule: { ...rule, agent: { check: "One primary button." } } });
+  assert.ok(!updated.isError, JSON.stringify(updated));
+  const stale = await call("update_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, requestId: "mcp-stale", expectedRevisionId: revisionId, rule });
+  assert.equal(content(stale).code, "version_conflict");
+  const old = content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, revisionId }));
+  assert.deepEqual([old.rule.agent.check, old.current], [rule.agent.check, false]);
+  assert.equal(content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id })).rule.agent.check, "One primary button.");
+
+  const bySet = content(await call("list_design_rules", { ruleSet: "forms-ui", limit: 10 }));
+  assert.deepEqual(bySet.items.map((item: { rule: { id: string } }) => item.rule.id), [rule.id]);
+  const byProject = content(await call("list_design_rules", { project: "acme.forms" }));
+  assert.equal(byProject.items[0].hiddenBy, null);
+  assert.equal((await call("list_design_rules", { project: "acme.forms", ruleSet: "forms-ui" })).isError, true, "exactly one of project or ruleSet");
+
+  const revisions = content(await call("list_rule_revisions", { ruleSet: "forms-ui", ruleId: rule.id, limit: 5 }));
+  assert.deepEqual(revisions.items.map((item: { operation: string }) => item.operation), ["update", "create"]);
+  const restored = await call("restore_rule_revision", { ruleSet: "forms-ui", revisionId, requestId: "mcp-restore", ruleId: rule.id });
+  assert.ok(!restored.isError, JSON.stringify(restored));
+  const current = content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id }));
+  assert.equal(current.rule.agent.check, rule.agent.check);
+  const removed = await call("delete_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, requestId: "mcp-delete", expectedRevisionId: current.revisionId });
+  assert.ok(!removed.isError, JSON.stringify(removed));
+  assert.equal(content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id })).status, 404);
+
+  const renamed = await call("update_ui_review_project", { key: "acme.forms", requestId: "mcp-project", expectedVersion: 1, name: "Forms (MCP)", clefMinConfidence: 0.75 });
+  assert.ok(!renamed.isError, JSON.stringify(renamed));
+  assert.equal(content(await call("update_ui_review_project", { key: "acme.forms", requestId: "mcp-project-stale", expectedVersion: 1, name: "Stale" })).code, "version_conflict");
+  assert.equal((await read("/ui-review/projects/acme.forms")).name, "Forms (MCP)");
+}
+
+const seed = [
+  ["/design-rule-sets", { requestId: "seed-set", name: "forms-ui" }],
+  ["/ui-review/projects", { requestId: "seed-project", key: "acme.forms", name: "Forms", ruleSets: ["forms-ui"] }]
+] as const;
+
+// Local: the stdio/HTTP MCP server against a spawned Express + SQLite server (index.ts wiring).
+await withCatalogServer(async base => {
+  for (const [route, body] of seed) assert.equal((await fetch(`${base}/api${route}`, jsonRequest("POST", body))).status, 201);
+  await withClient({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false }, (call, names) =>
+    checkTools(call, names, async route => (await fetch(`${base}/api${route}`)).json()));
+});
+
+// Hosted: MCP tools dispatch in-process through createWorkerMcpApiRequest on D1, with member roles enforced.
+const database = new DatabaseSync(":memory:");
+database.exec("PRAGMA foreign_keys = ON");
+const migrations = path.resolve(import.meta.dirname, "../../../migrations");
+for (const file of (await readdir(migrations)).filter(name => name.endsWith(".sql")).sort()) database.exec(await readFile(path.join(migrations, file), "utf8"));
+const bindings = {
+  DB: createSqliteD1(database), BUGSPRAY_ADMIN_PASSWORD: "design-rule-check-password", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  BUGSPRAY_TENANT_ID: "design-rules", BUGSPRAY_TENANT_NAME: "Design rules check", QA_SUITE_PUBLIC_URL: "https://design-rules.bugspray.example",
+  QA_SUITE_TOKEN: "design-rule-check-token-at-least-32-characters"
+} as unknown as BugsprayBindings;
+const hosted = (role?: TenantRole) => createWorkerMcpApiRequest(bindings, undefined, role, role ? { type: "user", id: `member-${role}`, email: `${role}@example.com`, name: role } : undefined);
+const reviewer = hosted("reviewer"), readOnly = hosted("read_only"), admin = hosted("admin");
+await assert.rejects(reviewer("/design-rule-sets", jsonRequest("POST", seed[0][1])), /reviewer bugspray role cannot perform POST/);
+for (const [route, body] of seed) await admin(route, jsonRequest("POST", body));
+await withClient({ apiRequest: readOnly }, async call => {
+  assert.ok(!(await call("list_ui_review_projects")).isError);
+  const denied = await call("create_design_rule", { ruleSet: "forms-ui", requestId: "read-only", rule: agentRule("forms/denied") });
+  assert.equal(denied.isError, true); assert.match(content(denied).error, /read_only bugspray role cannot perform POST/);
+});
+await withClient({ apiRequest: reviewer }, async call => {
+  const denied = await call("update_ui_review_project", { key: "acme.forms", requestId: "reviewer-project", expectedVersion: 1, name: "Nope" });
+  assert.equal(denied.isError, true, "project changes are admin work");
+});
+// Service tokens (no member role) administer, like the mcp scope over HTTP.
+await withClient({ apiRequest: hosted() }, (call, names) => checkTools(call, names, route => admin(route)));
+console.log("design rule MCP tools passed locally and through the hosted in-process API, with roles enforced");

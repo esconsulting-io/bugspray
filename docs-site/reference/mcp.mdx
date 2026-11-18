@@ -16,7 +16,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | History and bounded retrieval | `list_workflow_definitions`, `get_workflow_definition`, `resolve_current_workflows`, `resolve_workflow_definitions` |
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
-| Local UI review | `select_ui_rules`, `review_ui` when workspace guidance is configured |
+| Local UI review | `select_ui_rules`, `review_ui` (hosted workspaces) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -27,13 +27,15 @@ Start the app in your development workspace and use your local Playwright browse
 
 ### Where the rules come from
 
-A project's rules live in a repository-owned **design rule manifest** (`rules.json`, contract version 1) next to the design prose. Each rule has a stable ID, a source anchor, a priority, an `appliesTo` selector and one enforcement tier: `lint`, `probe`, `judge` or `agent`. Bugspray reads the manifest through the workspace's GitHub App installation (`contents: read`, the same path that reads suite manifests) at a **full commit SHA you supply**, so every result cites the exact revision. Use a commit already on GitHub, usually the merge base of your branch with the default branch. A tenant can pin the commit for a repository you do not have checked out, such as a shared design system.
+A project's rules live in the workspace's **design rule sets**, managed in Bugspray Settings. A UI review project combines up to 8 rule sets in precedence order: when two sets share a rule ID, the first set listed wins, so put the core design-system set first. Each rule has a stable ID, a source anchor, a priority, an `appliesTo` selector and one enforcement tier: `lint`, `probe`, `judge` or `agent`. Every change to a set appends an immutable revision. Each selected rule carries `ruleSet` (`{ id, name }`) and `revisionId`, the revision that last changed it, so a result cites exactly what it was judged against. `ruleSources` lists each set with its `headRevisionId`. A set can be bound to a repository's `rules.json` for import and export. Relative prose links then resolve against the bound repository and branch. An unbound set's relative links have a `null` URL.
 
-When your change edits the manifest itself or the repository is not connected, pass the manifest text as `content`. Bugspray validates it the same way and labels those results `provenance: "submitted"`. Only repositories configured for the project are accepted either way.
+`manifests` exists only for local experiments, such as trying a rule change before you edit the set. Each entry replaces one rule set for that request. Name the set with `ruleSet`, or with the `repository` it is bound to, and pass the manifest text as `content` or a pushed `commit`. Bugspray reads a commit through the workspace's GitHub App installation. Replaced rules keep the set's `ruleSet` and carry `revisionId: null` with `provenance: "submitted"` or `"github"`. Projects in the database need no commit.
+
+Until the workspace creates its first UI review project, Bugspray falls back to the `uiReviewProjects` tenant manifest (the `BUGSPRAY_UI_REVIEW_PROJECTS` variable). Responses then report `configurationSource: "environment"` with a notice. Once any project exists in the database, responses report `configurationSource: "database"` and the variable is ignored.
 
 ### Select the rules for a change
 
-The manifest decides which rules apply, not the agent. Each rule's `appliesTo` names the files, design-system components and surfaces it covers; Bugspray matches that against a description of your change with plain code, the way CI picks tests from changed paths.
+The rules decide which of them apply, not the agent. Each rule's `appliesTo` names the files, design-system components and surfaces it covers; Bugspray matches that against a description of your change with plain code, the way CI picks tests from changed paths.
 
 Describe the change with the plugin script instead of by hand. It reads `git diff` against the merge base plus untracked files and prints the `change` argument:
 
@@ -51,12 +53,11 @@ node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main
 ```ts
 await client.callTool({ name: "select_ui_rules", arguments: {
   project: "acorn-app",
-  manifests: [{ repository: "esconsulting-io/agentflow-ui-neutral", commit: mergeBaseSha }],
   change: { changedFiles: ["src/views/Webhooks.vue"], components: ["Table", "ConfirmationDialog"], surfaces: ["table"] }
 } });
 ```
 
-The response groups the selected rules by tier. Each rule includes its source URL at the commit, `matchedBy`, and instructions:
+The response groups the selected rules by tier. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions:
 
 | Tier | Instructions | Who checks |
 | --- | --- | --- |
@@ -96,7 +97,7 @@ await capture.readText("action-label", confirmation.getByRole("button", { name: 
 await capture.readText("confirmation-body", confirmation.locator("p"));
 await capture.readImage("confirmation", confirmation); // only for rules that list requiredImages
 await client.callTool({ name: "review_ui", arguments: {
-  project: "acorn-app", manifests, change, evidence: await capture.evidence()
+  project: "acorn-app", change, evidence: await capture.evidence()
 } });
 ```
 
@@ -104,7 +105,7 @@ await client.callTool({ name: "review_ui", arguments: {
 
 ### Review
 
-`review_ui` takes the project, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus `manifests`. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Each result has a verdict:
+`review_ui` takes the project, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
 - `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
@@ -122,12 +123,14 @@ Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/worker
 
 ### Configure projects
 
-Workspace operators configure `uiReviewProjects` in the tenant manifest. Each project has an `id`, optional `clefMinConfidence` (0.5 to 0.99), and `manifests`, `rules`, or both:
+Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument), its rule sets in precedence order, and an optional `clefMinConfidence` (0.5 to 0.99).
 
-- `manifests`: up to 4 `{ repository, repositoryId, path, commit? }` sources read through the workspace's GitHub installation. When two manifests share a rule ID, the first listed wins.
+The `uiReviewProjects` tenant manifest is the fallback used only while the database has no project. Each fallback project has an `id`, an optional `clefMinConfidence`, and `manifests`, `rules`, or both:
+
+- `manifests`: up to 4 `{ repository, repositoryId, path, commit? }` sources read through the workspace's GitHub installation at a full commit SHA. The commit is pinned here or supplied per request as `manifests[].commit`. When two manifests share a rule ID, the first listed wins. Rules from these sources carry `ruleSet: null` and `revisionId: null`.
 - `rules`: hand-configured rules, kept as a fallback. They are selected by evidence `scope` and optional `focus`. `browser` rules compare `probes` against observations you measured yourself, so results are marked `measurement: "agent-reported"`. `judge` rules use `requiredText`, with optional `requiredImages` and `appliesWhen`. `unsupported` rules carry a `reason`. An empty evidence bundle lists their expected observations.
 
-The [selection unit check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/design-rule-selection-self-check.ts) and the [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) run with `pnpm test:ui-review` against a fixture manifest and fixture app. Set `BUGSPRAY_DESIGN_RULES_FILE` to a local `rules.json` to also validate a real manifest and print its selection for sample changes. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the Clef cases against Workers AI with your existing Wrangler sign-in.
+The [selection unit check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/design-rule-selection-self-check.ts) and the [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) run with `pnpm test:ui-review` against a fixture manifest and fixture app. The [rule set check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-database-self-check.ts) covers database projects, precedence and per-request replacement. Set `BUGSPRAY_DESIGN_RULES_FILE` to a local `rules.json` to also validate a real manifest and print its selection for sample changes. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the Clef cases against Workers AI with your existing Wrangler sign-in.
 
 ## Reporting resources
 

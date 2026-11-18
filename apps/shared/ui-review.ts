@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ruleSetNameSchema } from "./design-rule-sets.js";
 import { expectedTransition, manifestRequestSchema, observedStateSchema, ruleSelectionChangeSchema } from "./design-rules.js";
 
 const key = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -40,14 +41,31 @@ export const uiReviewEvidenceSchema = z.strictObject({
   })).max(4).refine(uniqueIds, "Image evidence IDs must be unique.").optional()
 });
 
-const manifestRequests = z.array(manifestRequestSchema).min(1).max(4)
-  .refine(items => new Set(items.map(item => item.repository.toLowerCase())).size === items.length, "List each repository once.");
+/**
+ * A local experiment: replace one rule set for this request with a pushed commit or submitted text. Name the
+ * workspace rule set with `ruleSet`, or the repository it is bound to. Environment-configured projects use `repository`.
+ */
+const uiReviewManifestRequestSchema = z.strictObject({
+  ...manifestRequestSchema.shape,
+  ruleSet: ruleSetNameSchema.optional(),
+  repository: manifestRequestSchema.shape.repository.optional()
+})
+  .refine(source => source.commit || source.content, "Provide a pushed commit or the manifest content.")
+  .refine(source => source.ruleSet || source.repository, "Name the rule set (ruleSet) or its repository.");
+
+const distinctBy = <T>(items: T[], key: (item: T) => string | undefined) => {
+  const keys = items.map(key).filter(Boolean);
+  return new Set(keys).size === keys.length;
+};
+const manifestRequests = z.array(uiReviewManifestRequestSchema).min(1).max(4)
+  .refine(items => distinctBy(items, item => item.ruleSet), "List each rule set once.")
+  .refine(items => distinctBy(items, item => item.repository?.toLowerCase()), "List each repository once.");
 
 export const uiReviewInputSchema = z.strictObject({
   project: key,
   evidence: uiReviewEvidenceSchema,
   focus: label.optional(),
-  // Manifest-backed projects: the change selects which rules apply, or ruleIds names them.
+  // Rule-set and manifest-backed projects: the change selects which rules apply, or ruleIds names them.
   change: ruleSelectionChangeSchema.optional(),
   ruleIds: z.array(z.string().min(1).max(120)).min(1).max(32).optional(),
   manifests: manifestRequests.optional()
@@ -117,4 +135,5 @@ export type UiReviewProjects = z.infer<typeof uiReviewProjectsSchema>;
 export type UiReviewProject = UiReviewProjects[number];
 export type UiReviewManifestSource = z.infer<typeof manifestSourceSchema>;
 export type SelectUiRulesInput = z.infer<typeof selectUiRulesInputSchema>;
+export type UiReviewManifestRequest = z.infer<typeof uiReviewManifestRequestSchema>;
 export type UiReviewObservation = UiReviewEvidence["observations"][number];

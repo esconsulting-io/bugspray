@@ -32,6 +32,7 @@ import {
   sweepWorkerPrGateRuns,
   type DiscoveryContainerControl
 } from "../apps/server/src/worker-app.js";
+import { createDesignRules } from "../apps/server/src/design-rules.js";
 import { createHostedUiReview } from "../apps/server/src/ui-review-hosted.js";
 import { workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
@@ -537,7 +538,8 @@ async function handleMcpRequest(
           : { type: "service", id: "bootstrap-service-token", name: "Default service token" }
     ),
     artifactMode: "inline",
-    ...hostedUiReviewTools(requestBindings),
+    ...hostedUiReviewTools(requestBindings, interactiveIdentity ? `user:${interactiveIdentity.id}`
+      : managedToken ? `service:${managedToken.id}` : "service:bootstrap-service-token"),
     authenticatedDiscovery: true,
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
@@ -549,8 +551,11 @@ async function handleMcpRequest(
   return withMcpHeaders(await transport.handleRequest(boundedRequest));
 }
 
-function hostedUiReviewTools(requestBindings: WorkerBindings) {
-  const uiReview = createHostedUiReview(requestBindings, workerUiRuleManifestReader(requestBindings));
+function hostedUiReviewTools(requestBindings: WorkerBindings, principal: string) {
+  // Read-only: UI review selects from the workspace's rule sets and never edits them.
+  const rules = createDesignRules(createD1CatalogStore(requestBindings.DB),
+    { principal, canWrite: false, administer: false, baseUrl: requestBindings.QA_SUITE_PUBLIC_URL });
+  const uiReview = createHostedUiReview(requestBindings, { rules, readManifest: workerUiRuleManifestReader(requestBindings) });
   return uiReview ? { reviewUi: uiReview.review, selectUiRules: uiReview.select } : {};
 }
 

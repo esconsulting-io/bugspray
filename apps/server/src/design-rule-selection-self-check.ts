@@ -131,19 +131,26 @@ assert.equal(submitted.notices.length, 1);
 await assert.rejects(loadProjectManifests(appProject, [{ repository: fixtureManifestSource.repository, content: "{\"version\":2}" }]), /does not match design rule manifest version 1/);
 
 // Tool-level: select_ui_rules lists collectables; review_ui gates low Clef confidence and staged applicability.
+const environment = { environment: () => uiReviewFixtureManifestProjects };
 const selection = await selectUiRules({ project: "acorn-pinned", change: { changedFiles: ["src/Records.vue"], components: ["ConfirmationDialog", "Button"], surfaces: ["dialog"] } },
-  uiReviewFixtureManifestProjects, { readManifest: reader });
+  environment, { readManifest: reader });
+assert.equal(selection.configurationSource, "environment");
+assert.deepEqual([selection.tiers.probe[0].ruleSet, selection.tiers.probe[0].revisionId], [null, null], "environment manifests have no rule set identity");
+assert.deepEqual(selection.ruleSources.map(source => [source.ruleSet, source.headRevisionId, source.provenance]), [[null, null, "github"]]);
 assert.deepEqual(selection.collect, {
   observations: ["dismiss-returns-focus.launcher", "destructive-opens-confirmation.confirm-dialog", "destructive-opens-confirmation.target-record"],
   text: ["action-label", "confirmation-body"], images: ["confirmation"] });
-await assert.rejects(selectUiRules({ project: "unknown", change: { changedFiles: ["a"] } }, uiReviewFixtureManifestProjects), /unavailable/);
+await assert.rejects(selectUiRules({ project: "unknown", change: { changedFiles: ["a"] } }, environment), /unavailable/);
+await assert.rejects(selectUiRules({ project: "acorn-app", change: { changedFiles: ["a"] }, manifests: [{ ruleSet: "acorn-ui", content: text }] }, environment),
+  /name manifests\[\]\.repository instead of ruleSet/);
+await assert.rejects(selectUiRules({ project: "acorn-app", change: { changedFiles: ["a"] } }, {}), /Create a UI review project and its rule sets in Bugspray Settings/);
 let clef = { choice: "pass", confidence: 0.6, applies: 0.95 };
 const invoke = async () => ({ model: "fake", answers: { criterion: { type: "choice", choice: clef.choice, confidence: clef.confidence }, applies: { type: "noul", noul: clef.applies } } });
 const judgeEvidence = uiReviewEvidenceSchema.parse({ screen: "Webhooks", scope: "records", viewport: { width: 1, height: 1 }, observations: [],
   text: [{ id: "action-label", text: "Delete webhook" }, { id: "confirmation-body", text: "Gone forever." }],
   images: [{ id: "confirmation", contentType: "image/png", base64: "iVBORw0K" }] });
 const judged = async () => (await reviewUi({ project: "acorn-app", evidence: judgeEvidence, ruleIds: ["information-clarity/destructive-action-names-target-and-consequence"],
-  manifests: [{ repository: fixtureManifestSource.repository, commit: fixtureManifestCommit }] }, uiReviewFixtureManifestProjects, { invoke, readManifest: reader })).results[0] as { verdict: string; reason?: string };
+  manifests: [{ repository: fixtureManifestSource.repository, commit: fixtureManifestCommit }] }, environment, { invoke, readManifest: reader })).results[0] as { verdict: string; reason?: string };
 assert.match(String((await judged()).reason), /confidence 0\.60 is below the 0\.75 threshold/);
 clef = { choice: "fail", confidence: 0.9, applies: 0.95 };
 assert.equal((await judged()).verdict, "fail");
@@ -151,9 +158,10 @@ clef = { choice: "fail", confidence: 0.9, applies: 0.05 };
 assert.equal((await judged()).verdict, "not_applicable");
 clef = { choice: "fail", confidence: 0.9, applies: 0.5 };
 assert.match(String((await judged()).reason), /could not decide whether the rule applies/);
-const noChange = await reviewUi({ project: "acorn-app", evidence: judgeEvidence }, uiReviewFixtureManifestProjects, { invoke });
+const noChange = await reviewUi({ project: "acorn-app", evidence: judgeEvidence }, environment, { invoke });
 assert.equal(noChange.results.length, 0);
-assert.match(noChange.notices[0], /Pass change/);
+assert.match(noChange.notices[0], /environment fallback until a UI review project is created in Bugspray Settings/);
+assert.match(noChange.notices[1], /Pass change/);
 
 // Optional: the real Acorn manifest, when a checkout is available locally.
 const realPath = process.env.BUGSPRAY_DESIGN_RULES_FILE;

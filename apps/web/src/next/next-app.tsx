@@ -1,9 +1,10 @@
 import "./acorn";
 import type { FindingListResponse, TenantRole } from "@shared/types";
-import { Bug, ChevronsUpDown, MessageSquare, Package, Settings, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
+import { Bug, ChevronsUpDown, MessageSquare, Package, Ruler, Settings, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { DesignRulesPage } from "./design-rules";
 import { FindingReviewPage } from "./finding-review";
 import { FindingsHomePage } from "./findings-home";
 import { ProductDetailPage } from "./product-detail";
@@ -53,7 +54,8 @@ function ApplicationNavigation({ pathname, user, findingsTotal }: { pathname: st
   ];
   const catalog: Destination[] = [
     { label: "Products", to: "/next/products", icon: Package, current: (path) => path.startsWith("/next/products") },
-    { label: "Test suites", to: "/next/test-suites", icon: SquareCheckBig, current: (path) => path.startsWith("/next/test-suites") }
+    { label: "Test suites", to: "/next/test-suites", icon: SquareCheckBig, current: (path) => path.startsWith("/next/test-suites") },
+    { label: "Design rules", to: "/next/rules", icon: Ruler, current: (path) => path.startsWith("/next/rules") }
   ];
   const bottom: Destination[] = [
     { label: "Settings", to: "/next/settings", icon: Settings, current: (path) => path.startsWith("/next/settings") },
@@ -172,6 +174,7 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/products/:productId/areas/:areaId" element={<ProductDetailPage canAuthor={canAuthor} />} />
                 <Route path="/next/products/:productId/workflows/:workflowId" element={<WorkflowPage canAuthor={canAuthor} />} />
                 <Route path="/next/test-suites" element={<TestSuitesPage />} />
+                <Route path="/next/rules" element={<DesignRulesPage canAuthor={canAuthor} />} />
                 <Route path="/next/*" element={<FindingsHomePage />} />
               </Routes>
             </main>

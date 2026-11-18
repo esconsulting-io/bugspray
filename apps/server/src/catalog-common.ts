@@ -7,7 +7,7 @@ export class CatalogError extends Error {
     public code: string,
     message: string,
     public fieldErrors?: Record<string, string[]>,
-    public conflict?: { currentVersion: number }
+    public conflict?: { currentVersion?: number; currentRevisionId?: string }
   ) { super(message); }
 }
 export function catalogWriteError(error: unknown, uniqueColumns: string, message: string, nameMessage: string): never {
