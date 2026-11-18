@@ -69,69 +69,8 @@ export type DesignRule = z.infer<typeof designRuleSchema>;
 export type DesignRuleManifest = z.infer<typeof designRuleManifestSchema>;
 export type ProbeExpectation = z.infer<typeof probeExpectationSchema>;
 
-/**
- * Canonical probes Bugspray ships as Playwright helpers (`ui-review-probes.ts`). The catalog lives in
- * shared code so the server can verify a stamped observation against the same definition the helper
- * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
- */
-export const canonicalProbes = {
-  "row-opens-record": {
-    version: 1,
-    targets: {
-      cell: "A noninteractive cell in the actionable row (not the name link).",
-      destination: "A locator unique to the expected record's detail view.",
-      keyboardTarget: "The row or opening control that should receive Tab focus.",
-      cellControl: "An independent control inside a cell of another row (e.g. a switch); activating it must not open the record.",
-      reset: "Callback returning to the collection between the three measurements (navigation only, no measurement)."
-    },
-    expect: [
-      { observation: "record-detail", state: "visible", before: false, after: true },
-      { observation: "record-detail-via-keyboard", state: "visible", before: false, after: true },
-      { observation: "record-detail-from-cell-control", state: "visible", before: false, after: false }
-    ]
-  },
-  "keyboard-opens-record": {
-    version: 1,
-    targets: { keyboardTarget: "The row or opening control that should receive Tab focus.", destination: "A locator unique to the expected record's detail view." },
-    expect: [{ observation: "record-detail-via-keyboard", state: "visible", before: false, after: true }]
-  },
-  "destructive-opens-confirmation": {
-    version: 1,
-    targets: {
-      trigger: "The destructive control (e.g. the Delete button for one record).",
-      confirmation: "The confirmation dialog that should appear.",
-      targetRecord: "The record the action would remove; it must still exist while confirmation is open."
-    },
-    expect: [
-      { observation: "confirm-dialog", state: "visible", before: false, after: true },
-      { observation: "target-record", state: "present", before: true, after: true }
-    ]
-  },
-  "dialog-restores-focus": {
-    version: 1,
-    targets: { launcher: "The control that opens the dialog.", dialog: "The dialog.", dismiss: "The control that closes it, or \"Escape\"." },
-    expect: [
-      { observation: "dialog", state: "visible", before: true, after: false },
-      { observation: "launcher", state: "focused", before: false, after: true }
-    ]
-  },
-  // The Acorn manifest's name for the focus-return probe: same helper, launcher focus only.
-  "dismiss-returns-focus": {
-    version: 1,
-    targets: { launcher: "The control that opens the surface.", dialog: "The dialog, drawer or panel.", dismiss: "The control that closes it, or \"Escape\"." },
-    expect: [{ observation: "launcher", state: "focused", before: false, after: true }]
-  },
-  "disabled-when-unavailable": {
-    version: 1,
-    targets: { control: "The control whose action becomes unavailable.", makeUnavailable: "An arrangement callback that puts the app in the unavailable state (no measurement)." },
-    expect: [{ observation: "control-disabled", state: "disabled", before: false, after: true }]
-  }
-} as const satisfies Record<string, { version: number; targets: Record<string, string>; expect: readonly ProbeExpectation[] }>;
-
-export type CanonicalProbeId = keyof typeof canonicalProbes;
-export const isCanonicalProbe = (id: string): id is CanonicalProbeId => Object.hasOwn(canonicalProbes, id);
-/** Observation IDs a canonical helper emits are namespaced by probe so several probes share one bundle. */
-export const probeObservationId = (probe: string, observation: string) => `${probe}.${observation}`;
+// The canonical probe catalog is zod-free so the plugin probe module can bundle it (see canonical-probes.ts).
+export { canonicalProbes, isCanonicalProbe, probeObservationId, type CanonicalProbeId } from "./canonical-probes.js";
 
 const changedFile = z.string().trim().min(1).max(300)
   .refine(value => !value.startsWith("/") && !value.split("/").includes(".."), "Changed files are repository-relative paths.");

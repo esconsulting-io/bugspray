@@ -30,7 +30,7 @@ const priorityOrder = { P0: 0, P1: 1, P2: 2, P3: 3 } as const;
 
 /**
  * Picks the rules a change can affect and says how to enforce each one. Pure: no I/O, no clock.
- * `appliesTo` conditions are OR-ed; a rule without any condition applies to every change.
+ * See `matchRule` for the `appliesTo` semantics: OR within a condition kind, AND across kinds.
  */
 export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelectionChange): RuleSelection {
   const selection: RuleSelection = { lint: [], probe: [], judge: [], agent: [], considered: 0, skipped: 0 };
@@ -60,33 +60,49 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
   return selection;
 }
 
+/**
+ * `appliesTo` has three condition kinds: files (`paths` and `css`), `components` and `surfaces`.
+ * Within a kind any entry matches (OR). Across kinds every kind the rule lists must match (AND), so a
+ * rule scoped to `{components: [Button], surfaces: [dialog]}` needs a Button in a dialog, not either one.
+ * A rule that lists no condition applies to every change.
+ */
 export function matchRule(rule: DesignRule, change: RuleSelectionChange): { reasons: string[]; files: string[] } | null {
   const applies = rule.appliesTo;
-  if (!applies || !([applies.components, applies.surfaces, applies.paths].some(list => list?.length) || applies.css)) return { reasons: ["global"], files: [...change.changedFiles] };
+  const listsFiles = Boolean(applies?.paths?.length || applies?.css);
+  if (!applies || !(listsFiles || applies.components?.length || applies.surfaces?.length)) return { reasons: ["global"], files: [...change.changedFiles] };
   const reasons: string[] = [];
   const files = new Set<string>();
-  for (const component of applies.components ?? []) {
-    if (change.components?.includes(component)) reasons.push(`component:${component}`);
+  if (applies.components?.length) {
+    const hits = applies.components.filter(component => change.components?.includes(component));
+    if (!hits.length) return null;
+    reasons.push(...hits.map(component => `component:${component}`));
   }
-  for (const surface of applies.surfaces ?? []) {
-    if (change.surfaces?.includes(surface)) reasons.push(`surface:${surface}`);
+  if (applies.surfaces?.length) {
+    const hits = applies.surfaces.filter(surface => change.surfaces?.includes(surface));
+    if (!hits.length) return null;
+    reasons.push(...hits.map(surface => `surface:${surface}`));
   }
-  for (const pattern of applies.paths ?? []) {
-    const glob = globToRegExp(pattern);
-    const hits = change.changedFiles.filter(file => glob.test(file));
-    if (hits.length) {
-      reasons.push(`path:${pattern}`);
-      hits.forEach(file => files.add(file));
+  if (listsFiles) {
+    let matched = false;
+    for (const pattern of applies.paths ?? []) {
+      const glob = globToRegExp(pattern);
+      const hits = change.changedFiles.filter(file => glob.test(file));
+      if (hits.length) {
+        matched = true;
+        reasons.push(`path:${pattern}`);
+        hits.forEach(file => files.add(file));
+      }
     }
-  }
-  if (applies.css) {
-    const styles = change.changedFiles.filter(file => STYLE_FILE.test(file));
-    if (styles.length || change.styleChanged) {
-      reasons.push("css");
-      styles.forEach(file => files.add(file));
+    if (applies.css) {
+      const styles = change.changedFiles.filter(file => STYLE_FILE.test(file));
+      if (styles.length || change.styleChanged) {
+        matched = true;
+        reasons.push("css");
+        styles.forEach(file => files.add(file));
+      }
     }
+    if (!matched) return null;
   }
-  if (!reasons.length) return null;
   // Component and surface matches carry no file list; fall back to every changed file.
   return { reasons, files: files.size ? [...files] : [...change.changedFiles] };
 }

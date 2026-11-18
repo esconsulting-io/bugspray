@@ -1,21 +1,124 @@
-import type { Locator } from "@playwright/test";
-import { canonicalProbes, probeObservationId, type CanonicalProbeId } from "../../shared/design-rules.js";
-import { measureState, type MeasuredState, type UiReviewCapture } from "./ui-review-browser.js";
+import type { Locator, Page } from "@playwright/test";
+import { canonicalProbes, probeObservationId, type CanonicalProbeId } from "../../shared/canonical-probes.js";
 
 /**
- * Bugspray-owned Playwright helpers for canonical probes. The agent supplies only locators (and, where a
- * probe needs one, an arrangement callback); the helper performs the action, waits, measures and stamps
- * each observation with the probe id and helper version so review_ui can tell it from hand-rolled data.
+ * Bugspray-owned Playwright helpers for canonical probes, plus the evidence capture they record into.
+ * The agent supplies only locators (and, where a probe needs one, an arrangement callback); the helper
+ * performs the action, waits, measures and stamps each observation with the probe id and helper version
+ * so review_ui can tell it from hand-rolled data.
+ *
+ * Runtime-import-free on purpose (Playwright types only). `pnpm build:plugin-probes` transpiles this file
+ * and `apps/shared/canonical-probes.ts` into `plugins/bugspray/probes/bugspray-probes.mjs`, which consuming
+ * repositories import with their own Playwright `Page`. The plugin self-check fails if that copy drifts.
  */
+export type MeasuredState = "visible" | "focused" | "disabled" | "present";
+export type ProbeObservation = {
+  id: string;
+  action: string;
+  target: string;
+  state: MeasuredState;
+  before: boolean | null;
+  after: boolean | null;
+  probe?: { id: string; version: number; facts?: Facts };
+};
+export type CapturedEvidence = {
+  screen: string;
+  scope: string;
+  viewport: { width: number; height: number };
+  observations: ProbeObservation[];
+  text: { id: string; text: string }[];
+  images?: { id: string; contentType: "image/png" | "image/jpeg" | "image/webp"; base64: string }[];
+};
 type Facts = Record<string, boolean | number | string>;
+type Measurement = { id: string; target: string; locator: Locator; state: MeasuredState };
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/** Collect observations, visible text and element screenshots for one review_ui evidence bundle. */
+export function createUiReviewCapture(page: Page, screen: string, scope: string) {
+  const observations: ProbeObservation[] = [];
+  const text: CapturedEvidence["text"] = [];
+  const images: NonNullable<CapturedEvidence["images"]> = [];
+  let viewport: CapturedEvidence["viewport"] | undefined;
+  const captureViewport = async () => {
+    viewport ??= page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  };
+
+  return {
+    page,
+
+    /** Agent-reported observation. Rules enforced by a canonical probe report these as unverified. */
+    async observe(action: string, perform: () => Promise<void>, measurements: Measurement[], settleMs = 1500) {
+      await captureViewport();
+      const baselines = await Promise.all(measurements.map(({ locator, state }) => measureState(locator, state)));
+      const completed = await perform().then(() => true, () => false);
+      // Capture the settled state, including delayed navigation or focus handoff.
+      if (completed) await new Promise(resolve => setTimeout(resolve, settleMs));
+      const outcomes = completed ? await Promise.all(measurements.map(({ locator, state }) => measureState(locator, state))) : [];
+      for (const [index, { id, target, state }] of measurements.entries()) {
+        observations.push({ id, action, target, state, before: baselines[index], after: outcomes[index] ?? null });
+      }
+    },
+
+    /** Used by the canonical probe helpers, which stamp what they record. */
+    async record(observation: ProbeObservation) {
+      await captureViewport();
+      const existing = observations.findIndex(item => item.id === observation.id);
+      if (existing >= 0) observations.splice(existing, 1);
+      observations.push(observation);
+    },
+
+    async readText(id: string, locator: Locator) {
+      await captureViewport();
+      if (!await locator.isVisible()) return;
+      const visible = (await locator.innerText()).trim();
+      if (visible) text.push({ id, text: visible });
+    },
+
+    /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
+    async readImage(id: string, locator: Locator) {
+      await captureViewport();
+      if (!await locator.isVisible()) return;
+      const png = await locator.screenshot({ type: "png", animations: "disabled" });
+      if (png.byteLength > MAX_IMAGE_BYTES) throw new Error(`Image ${id} is larger than 2 MiB; capture a smaller element.`);
+      images.push({ id, contentType: "image/png", base64: png.toString("base64") });
+    },
+
+    /** The bundle to pass as review_ui `evidence`. The server validates it. */
+    async evidence(): Promise<CapturedEvidence> {
+      await captureViewport();
+      return { screen, scope, viewport: viewport!, observations: [...observations], text: [...text], ...(images.length ? { images: [...images] } : {}) };
+    }
+  };
+}
+
+export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
+
+export async function measureState(locator: Locator, state: MeasuredState): Promise<boolean | null> {
+  try {
+    if (state === "visible") return await locator.isVisible();
+    if (state === "present") return await locator.count() > 0;
+    if (await locator.count() !== 1) return null;
+    if (state === "disabled") {
+      return await locator.evaluate(element => (element as HTMLButtonElement).disabled === true
+        || element.matches(":disabled") || element.getAttribute("aria-disabled") === "true", undefined, { timeout: 1000 });
+    }
+    return await locator.evaluate(element => element.matches(":focus"), undefined, { timeout: 1000 });
+  } catch {
+    return null;
+  }
+}
+
 type Targets = {
   "row-opens-record": { cell: Locator; destination: Locator; keyboardTarget?: Locator; cellControl?: Locator; reset?: () => Promise<void> };
   "keyboard-opens-record": { keyboardTarget: Locator; destination: Locator };
   "destructive-opens-confirmation": { trigger: Locator; confirmation: Locator; targetRecord: Locator };
   "dialog-restores-focus": { launcher: Locator; dialog: Locator; dismiss: Locator | "Escape" };
   "dismiss-returns-focus": { launcher: Locator; dialog: Locator; dismiss: Locator | "Escape" };
+  "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
+  "no-horizontal-overflow": { workspace: Locator; width?: number };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
 };
+export type ProbeTargets = Targets;
 
 const INTERACTIVE = "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=switch],[role=checkbox],[role=menuitem],[tabindex]:not([tabindex='-1'])";
 
@@ -25,17 +128,18 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
 
   /** Measure one or more canonical observations around a single action. */
   async function step(probe: CanonicalProbeId, action: string, perform: () => Promise<void>,
-    measures: { observation: string; locator: Locator; facts?: Facts | (() => Facts) }[]) {
+    measures: { observation: string; locator: Locator; facts?: Facts | (() => Facts); measure?: () => Promise<boolean | null> }[]) {
     const definition = canonicalProbes[probe];
     const states = measures.map(({ observation }) => {
       const expected = definition.expect.find(item => item.observation === observation);
       if (!expected) throw new Error(`Probe ${probe} has no ${observation} observation.`);
       return expected.state as MeasuredState;
     });
-    const before = await Promise.all(measures.map(({ locator }, index) => measureState(locator, states[index])));
+    const read = () => Promise.all(measures.map(({ locator, measure }, index) => measure ? measure() : measureState(locator, states[index])));
+    const before = await read();
     const completed = await perform().then(() => true, () => false);
     if (completed) await settle();
-    const after = completed ? await Promise.all(measures.map(({ locator }, index) => measureState(locator, states[index]))) : [];
+    const after = completed ? await read() : [];
     for (const [index, { observation, locator, facts: rawFacts }] of measures.entries()) {
       // Facts can depend on what happened during the action, so resolve them afterwards.
       const facts = typeof rawFacts === "function" ? rawFacts() : rawFacts;
@@ -49,7 +153,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
 
   async function clickNoninteractive(cell: Locator) {
     // Find a point in the cell whose hit target is not inside a link or control.
-    const point = await cell.evaluate((element, selector) => {
+    return cell.evaluate((element, selector) => {
       const box = element.getBoundingClientRect();
       const candidates = [[0.5, 0.5], [0.9, 0.5], [0.1, 0.5], [0.5, 0.85], [0.95, 0.15], [0.05, 0.85]];
       for (const [fx, fy] of candidates) {
@@ -59,7 +163,6 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       }
       return { x: box.width / 2, y: box.height / 2, interactive: true };
     }, INTERACTIVE);
-    return point;
   }
 
   async function tabTo(target: Locator) {
@@ -115,6 +218,33 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       ]),
     "dialog-restores-focus": targets => dismissal("dialog-restores-focus", targets),
     "dismiss-returns-focus": targets => dismissal("dismiss-returns-focus", targets),
+    async "failed-load-shows-error"({ failRequest, load, errorState, emptyState }) {
+      let aborted = 0;
+      const abort = (route: { abort: () => Promise<void> }) => { aborted++; return route.abort(); };
+      try {
+        await step("failed-load-shows-error", "Load the region with its data request failing", async () => {
+          await page.route(failRequest, abort);
+          await load();
+        }, [
+          { observation: "error-state-with-retry", locator: errorState,
+            facts: () => ({ requestsAborted: aborted }) },
+          { observation: "empty-state", locator: emptyState }
+        ]);
+      } finally {
+        await page.unroute(failRequest, abort);
+      }
+    },
+    async "no-horizontal-overflow"({ workspace, width = 360 }) {
+      const original = page.viewportSize();
+      const overflows = () => workspace.evaluate(element => element.scrollWidth > element.clientWidth + 1, undefined, { timeout: 1000 }).catch(() => null);
+      try {
+        await step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
+          await page.setViewportSize({ width, height: original?.height ?? 800 });
+        }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]);
+      } finally {
+        if (original) await page.setViewportSize(original);
+      }
+    },
     "disabled-when-unavailable": ({ control, makeUnavailable }) =>
       step("disabled-when-unavailable", "Put the app in the unavailable state", makeUnavailable,
         [{ observation: "control-disabled", locator: control }])

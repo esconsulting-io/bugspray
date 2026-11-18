@@ -140,3 +140,24 @@ uiReviewFixtureApp.get("/records/:variant", (req, res) => {
       <form method="dialog"><button>Cancel</button><button value="delete" onclick="record.remove()">Delete webhook</button></form>
     </dialog>`);
 });
+// Failed load: the working region tells a failed request from an empty result and offers a retry.
+uiReviewFixtureApp.get("/api/sources", (_req, res) => res.json([]));
+uiReviewFixtureApp.get("/sources/:variant", (req, res) => {
+  const working = req.params.variant === "working";
+  res.type("html").send(`<!doctype html><title>Sources</title><h1>Sources</h1><main id="region" aria-busy="true"></main>
+    <script>
+      fetch("/api/sources").then(r => r.json()).then(items => {
+        region.innerHTML = items.length ? "" : '<p id="empty">No sources yet.</p>';
+      }, () => {
+        region.innerHTML = ${working ? `'<div role="alert" id="error">Sources could not be loaded. <button>Retry</button></div>'` : `'<p id="empty">No sources yet.</p>'`};
+      }).finally(() => region.removeAttribute("aria-busy"));
+    </script>`);
+});
+// Horizontal overflow: the broken workspace has a fixed-width toolbar that cannot shrink below 720px.
+uiReviewFixtureApp.get("/workspace/:variant", (req, res) => {
+  const working = req.params.variant === "working";
+  res.type("html").send(`<!doctype html><title>Workspace</title><meta name="viewport" content="width=device-width">
+    <style>body{margin:0} #workspace{overflow-x:auto} .toolbar{display:flex;flex-wrap:${working ? "wrap" : "nowrap"};gap:8px}
+      .toolbar button{${working ? "" : "min-width:240px;"}flex:0 0 auto}</style>
+    <div id="workspace"><div class="toolbar"><button>Filter sources</button><button>Sort by name</button><button>Export all records</button></div></div>`);
+});

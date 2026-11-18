@@ -33,7 +33,20 @@ When your change edits the manifest itself or the repository is not connected, p
 
 ### Select the rules for a change
 
-Call `select_ui_rules` with the project, your `changedFiles`, and the design-system `components` and `surfaces` you detected. Set `styleChanged` when a single-file component's `<style>` block changed. `appliesTo` conditions are OR-ed, and a rule without conditions applies to every change.
+The manifest decides which rules apply, not the agent. Each rule's `appliesTo` names the files, design-system components and surfaces it covers; Bugspray matches that against a description of your change with plain code, the way CI picks tests from changed paths.
+
+Describe the change with the plugin script instead of by hand. It reads `git diff` against the merge base plus untracked files and prints the `change` argument:
+
+```bash
+node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main
+# {"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true}
+```
+
+- `components`: Acorn components the changed files render (`<AcornButton>`, `<acorn-button>`) or import from an `@esconsulting-io/acorn-ui-*` package, without the `Acorn` prefix. Type-only imports do not count. The whole file counts, not just the changed lines.
+- `surfaces`: derived from components with the script's documented `SURFACES` map (for example `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`).
+- `styleChanged`: a changed `.vue` or `.svelte` file's diff touches its `<style>` block.
+
+`appliesTo` has three condition kinds: files (`paths` and `css`), `components` and `surfaces`. Any entry within a kind matches; every kind the rule lists must match. A rule scoped to `{ "components": ["Button"], "surfaces": ["table", "dialog"] }` applies to a Button in a table or dialog, not to every Button. A rule without conditions applies to every change.
 
 ```ts
 await client.callTool({ name: "select_ui_rules", arguments: {
@@ -56,7 +69,7 @@ The response groups the selected rules by tier. Each rule includes its source UR
 
 ### Capture evidence with canonical probes
 
-For probe rules, run Bugspray's [canonical probe helpers](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts). You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
+For probe rules, run Bugspray's canonical probe helpers. They ship in the plugin as a dependency-free module, `plugins/bugspray/probes/bugspray-probes.mjs` (with `bugspray-probes.d.mts`), that takes your own Playwright `Page` and locators, so it works from any repository with `@playwright/test`. It is generated from [the server source](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts) by `pnpm build:plugin-probes`, and `pnpm test:ui-review` fails if the committed copy drifts, so the helper you run is the one `review_ui` verifies against. You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
 
 | Probe ID | Supply | Observations |
 | --- | --- | --- |
@@ -65,8 +78,12 @@ For probe rules, run Bugspray's [canonical probe helpers](https://github.com/esc
 | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` | `confirm-dialog`, `target-record` (still present) |
 | `dialog-restores-focus` / `dismiss-returns-focus` | `launcher`, `dialog`, `dismiss` (a locator or `"Escape"`) | `dialog` (closed), `launcher` (focused) / `launcher` only |
 | `disabled-when-unavailable` | `control`, `makeUnavailable` callback | `control-disabled` |
+| `failed-load-shows-error` | `failRequest` (URL glob or RegExp the helper aborts), `load` callback, `errorState`, `emptyState` | `error-state-with-retry` (shown), `empty-state` (not shown) |
+| `no-horizontal-overflow` | `workspace`, optional `width` (default 360) | `workspace-horizontal-scroll` (absent at the narrow width) |
 
 ```ts
+import { createUiReviewCapture, createUiReviewProbes } from "<bugspray plugin>/probes/bugspray-probes.mjs";
+
 const capture = createUiReviewCapture(page, "Webhooks", "records");
 const probes = createUiReviewProbes(capture);
 const confirmation = page.getByRole("dialog", { name: "Delete Inbound webhooks?" });
@@ -82,6 +99,8 @@ await client.callTool({ name: "review_ui", arguments: {
   project: "acorn-app", manifests, change, evidence: await capture.evidence()
 } });
 ```
+
+`apps/server/src/ui-review-e2e-self-check.ts` runs this whole sequence on a fixture screen whose Delete skips confirmation: describe the change in a scratch git repository, select through the MCP handler, run the plugin probes, collect text, and review with a stubbed Clef.
 
 ### Review
 
