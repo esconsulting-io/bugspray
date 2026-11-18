@@ -5,7 +5,8 @@
  *   2. select_ui_rules through the real MCP handler, with the manifest submitted as content
  *   3. run every selected canonical probe with the plugin's probe module against the served fixture app
  *   4. collect the visible text and images the selected judge rules ask for
- *   5. review_ui with the same change and manifest; Clef is stubbed
+ *   5. review_ui with the same change, manifest and traceId; Clef is stubbed
+ *   6. read the rule trace back: screen, match evidence with file and line, a missed rule, the attached verdicts
  *
  * The fixture's `/records/broken` page deletes without confirmation (the seeded bug); `/records/working` asks
  * first. The plugin module is imported from plugins/bugspray/probes, exactly as a consumer would.
@@ -15,13 +16,18 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { chromium, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSnippet } from "../../shared/design-rule-sets.js";
 import { ruleSelectionChangeSchema } from "../../shared/design-rules.js";
+import type { UiRuleTrace } from "../../shared/ui-rule-traces.js";
+import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
+import { initializeDesignRules } from "./design-rules-sqlite.js";
 import { listenSelfCheckApp } from "./mcp-gateway-self-check-helpers.js";
 import { createHostedUiReview } from "./ui-review-hosted.js";
+import { createUiRuleTraces } from "./ui-rule-traces.js";
 import { serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
 import { fixtureManifestSource, uiReviewFixtureApp, uiReviewFixtureManifest, uiReviewFixtureManifestProjects } from "./ui-review-fixture.js";
 // The consumer-facing module, not the server source it is generated from.
@@ -59,12 +65,22 @@ import type { AcornTableProps } from '@esconsulting-io/acorn-ui-vue'
 const described = await describeInScratchRepository();
 const { change } = described;
 assert.deepEqual([described.project, described.repository], ["acorn-app", "acme/webhooks"], "project and repository come from the project link and origin");
+const webhooksView = "src/views/Webhooks.vue";
 assert.deepEqual(change, {
-  changedFiles: ["src/views/Webhooks.vue", "src/views/webhooks.ts"],
+  changedFiles: [webhooksView, "src/views/webhooks.ts"],
   components: ["Button", "ConfirmationDialog"],
   surfaces: ["dialog"],
-  styleChanged: true
-}, "type-only imports (AcornTableProps) are not components; ConfirmationDialog implies the dialog surface");
+  styleChanged: true,
+  screen: { name: "/webhooks", file: webhooksView },
+  detections: [
+    { kind: "component", name: "Button", file: webhooksView, line: 2, match: "import { AcornButton }" },
+    { kind: "component", name: "Button", file: webhooksView, line: 7, match: "<AcornButton>" },
+    { kind: "component", name: "ConfirmationDialog", file: webhooksView, line: 2, match: "import { AcornConfirmationDialog }" },
+    { kind: "component", name: "ConfirmationDialog", file: webhooksView, line: 8, match: "<AcornConfirmationDialog>" },
+    { kind: "surface", name: "dialog", via: "ConfirmationDialog", file: webhooksView, line: 2, match: "import { AcornConfirmationDialog }" },
+    { kind: "style", name: "style", file: webhooksView, line: 12, match: ".records { display: grid; gap: var(--acorn-space-md); }" }
+  ]
+}, "type-only imports (AcornTableProps) are not components; ConfirmationDialog implies the dialog surface; every detection cites file and line");
 
 const app = await listenSelfCheckApp(uiReviewFixtureApp);
 const browser = await chromium.launch();
@@ -81,7 +97,11 @@ try {
       criterion: { type: "choice", choice: names ? "pass" : "fail", confidence: 0.92 }
     } };
   } };
-  const review = createHostedUiReview({ AI: ai, BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(uiReviewFixtureManifestProjects) });
+  const traceDb = new DatabaseSync(":memory:");
+  initializeCatalog(traceDb);
+  initializeDesignRules(traceDb);
+  const traces = createUiRuleTraces(createSqliteCatalogStore(traceDb), { principal: "service:e2e" });
+  const review = createHostedUiReview({ AI: ai, BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(uiReviewFixtureManifestProjects) }, { traces });
   assert.equal(createHostedUiReview({}), undefined, "no env var and no rule source: the tools stay unregistered");
   assert(review);
   const endpoint = await serveUiReviewMcp(review);
@@ -99,7 +119,7 @@ try {
   // 2. Which rules apply: decided by the manifest's appliesTo, not by the agent.
   type Selected = { id: string; instructions: { probeId?: string; canonical?: boolean; command?: string | null } };
   // project, repository and change are passed exactly as the script printed them.
-  const selection = await tool<{ project: string; repository: string; tiers: Record<"lint" | "probe" | "judge" | "agent", Selected[]>; collect: { text: string[]; images: string[] } }>(
+  const selection = await tool<{ project: string; repository: string; traceId: string; tiers: Record<"lint" | "probe" | "judge" | "agent", Selected[]>; collect: { text: string[]; images: string[] } }>(
     "select_ui_rules", { ...described, manifests });
   assert.deepEqual([selection.project, selection.repository], [described.project, described.repository]);
   const tierIds = Object.fromEntries(Object.entries(selection.tiers).map(([tier, rules]) => [tier, rules.map(rule => rule.id)]));
@@ -119,10 +139,11 @@ try {
   for (const variant of ["working", "broken"] as const) {
     const evidence = await collectEvidence(page, `${app.baseUrl}/records/${variant}`, selection.tiers.probe, selection.collect);
     // 5. Grade.
-    type Graded = { project: string; repository: string; results: { id: string; verdict: string; reason?: string }[]; delegated: { lint: { id: string }[]; agent: { id: string }[] };
+    type Graded = { project: string; repository: string; traceId: string; results: { id: string; verdict: string; reason?: string }[]; delegated: { lint: { id: string }[]; agent: { id: string }[] };
       ruleSources: { provenance: string }[] };
-    const graded: Graded = await tool<Graded>("review_ui", { ...described, evidence, manifests });
+    const graded: Graded = await tool<Graded>("review_ui", { ...described, evidence, manifests, traceId: selection.traceId });
     assert.deepEqual([graded.project, graded.repository], [described.project, described.repository]);
+    assert.equal(graded.traceId, selection.traceId, "review_ui appends to the trace select_ui_rules created");
     assert.deepEqual(graded.delegated.lint.map(rule => rule.id), tierIds.lint, "lint and agent rules come back for the agent to run itself");
     assert.deepEqual(graded.delegated.agent.map(rule => rule.id), tierIds.agent);
     assert.equal(graded.ruleSources[0].provenance, "submitted");
@@ -134,6 +155,7 @@ try {
     "workflows/irreversible-action-requires-confirmation": "pass",
     "information-clarity/destructive-action-names-target-and-consequence": "pass"
   });
+  await assertTrace(await traces.get(selection.traceId), tierIds, app.baseUrl, traceDb);
   assert.deepEqual(verdicts.broken, {
     // Delete never opens a dialog and the button disappears with the row, so focus return cannot be measured.
     "composition/dismissal-returns-focus-to-opener": "unverified",
@@ -176,6 +198,49 @@ try {
   await closeMcp?.();
   await browser.close();
   app.server.close();
+}
+
+/** The trace one run leaves behind, read top-down the way the trace page shows it. */
+async function assertTrace(trace: UiRuleTrace, tierIds: Record<string, string[]>, baseUrl: string, db: DatabaseSync) {
+  assert.equal(trace.origin, "select");
+  assert.deepEqual(trace.screen, { name: "/webhooks", file: "src/views/Webhooks.vue" }, "traces are grouped by the screen the agent passed");
+  const byId = new Map(trace.rules.map(rule => [rule.ruleId, rule]));
+  const recommended = trace.rules.filter(rule => rule.explanation.outcome === "recommended").map(rule => rule.ruleId).sort();
+  assert.deepEqual(recommended, Object.values(tierIds).flat().sort(), "the trace recommends exactly what select_ui_rules returned");
+  assert.equal(trace.counts.recommended, recommended.length);
+  assert.equal(trace.counts.considered, trace.rules.length);
+
+  // Match evidence cites the file and line describe-ui-change found.
+  const destructive = byId.get("workflows/irreversible-action-requires-confirmation")!;
+  const button = destructive.explanation.conditions.find(condition => condition.kind === "component" && condition.value === "Button")!;
+  assert(button.matched);
+  assert(button.evidence.some(item => item.file === "src/views/Webhooks.vue" && item.line === 7 && /<AcornButton>/.test(item.text)), JSON.stringify(button.evidence));
+  const focus = byId.get("composition/dismissal-returns-focus-to-opener")!;
+  assert(focus.explanation.conditions.some(condition => condition.kind === "surface" && condition.matched && condition.evidence.some(item => item.line === 2)), "the dialog surface cites the component that implied it");
+
+  // The row probe needs a Table; none was rendered, so it was skipped with what was checked.
+  const row = byId.get("workflows/actionable-row-opens-record")!;
+  assert.equal(row.explanation.outcome, "no_match");
+  assert(row.explanation.conditions.length && row.explanation.conditions.every(condition => !condition.matched && condition.checked), JSON.stringify(row.explanation));
+  assert.equal(row.timeline.length, 0, "a skipped rule has no timeline");
+
+  // Timeline: recommended, then evidence and verdict for each review_ui call (working, then broken).
+  assert.deepEqual(destructive.timeline.map(event => event.kind), ["recommended", "evidence", "verdict", "evidence", "verdict"]);
+  const destructiveEvidence = destructive.timeline.find(event => event.kind === "evidence");
+  assert(destructiveEvidence?.kind === "evidence" && destructiveEvidence.observations.length && destructiveEvidence.observations.every(item => item.stamped && item.probe?.id === "destructive-opens-confirmation"));
+  assert.equal(destructive.verdict, "fail", "the latest verdict is the broken variant's");
+  const judge = byId.get("information-clarity/destructive-action-names-target-and-consequence")!;
+  const judged = judge.timeline.find(event => event.kind === "verdict");
+  assert(judged?.kind === "verdict" && judged.verdict === "pass" && judged.judge?.confidence === 0.92 && judged.judge.model === "stub-clef", JSON.stringify(judged));
+  const judgeEvidence = judge.timeline.find(event => event.kind === "evidence");
+  assert(judgeEvidence?.kind === "evidence" && judgeEvidence.text.includes("confirmation-body") && judgeEvidence.images.includes("confirmation"));
+  assert.deepEqual(byId.get("workflows/inventory-required-behaviors-first")!.timeline.map(event => event.kind), ["recommended", "delegated", "delegated"]);
+  assert.equal(trace.counts.failed, 1, "failed counts the latest verdicts, not every review_ui call");
+  for (const event of trace.rules.flatMap(rule => rule.timeline)) assert(Date.parse(event.at), "every event is timestamped");
+
+  // Privacy: no localhost URL, visible text sent to Clef, or screenshot is stored.
+  const stored = JSON.stringify(["ui_rule_traces", "ui_rule_trace_rules", "ui_rule_trace_events"].map(table => db.prepare(`SELECT * FROM ${table}`).all()));
+  for (const secret of [new URL(baseUrl).host, "127.0.0.1", "localhost", "permanently", "iVBOR"]) assert(!stored.includes(secret), `trace rows must not contain ${secret}`);
 }
 
 /** What the agent writes per screen: locators for each selected probe, then the requested text and images. */
@@ -224,20 +289,25 @@ async function describeInScratchRepository() {
     git("add", ".");
     git("commit", "--quiet", "-m", "base");
     git("remote", "add", "origin", "https://github.com/acme/webhooks.git");
-    const describe = (base = "main") => JSON.parse(execFileSync(process.execPath, [describeScript, "--base", base, "--cwd", directory], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as
+    const describe = (base = "main", extra: string[] = []) => JSON.parse(execFileSync(process.execPath, [describeScript, "--base", base, "--cwd", directory, ...extra], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as
       { project: string; repository?: string; change: unknown };
 
     // Template-only edit (uncommitted): components and surfaces, no styleChanged.
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), before.replace("<h1>Webhooks</h1>", "<h1>Webhooks</h1><AcornTable />"));
-    assert.deepEqual(describe().change, { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"] });
+    assert.deepEqual(describe().change, { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"], detections: [
+      { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
+      { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
+      { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
+    ] });
 
     // The real change: committed on a branch, plus an untracked helper file.
     git("switch", "--quiet", "-c", "feature");
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), after);
     git("commit", "--quiet", "-am", "Add delete");
     await writeFile(path.join(directory, "src/views/webhooks.ts"), "export const deleteLabel = 'Delete webhook';\n");
-    const printed = describe();
+    const printed = describe("main", ["--screen", "/webhooks", "--screen-file", "src/views/Webhooks.vue"]);
     const described = { project: printed.project, repository: printed.repository, change: ruleSelectionChangeSchema.parse(printed.change) };
+    assert.throws(() => describe("main", ["--screen", "http://localhost:5173/webhooks"]), /Pass --screen \/webhooks/, "a localhost URL is never a screen name");
 
     // No changes is an error, not an empty change.
     git("add", ".");
