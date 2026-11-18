@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * How describe-ui-change finds design-system components in a changed file and which surfaces they imply,
- * stored per UI review project. The plugin script is dependency-free and keeps its own copy of ACORN_DETECTION
+ * stored per UI review project. The UI review skill's script is dependency-free and keeps its own copy of ACORN_DETECTION
  * (scripts/describe-ui-change-self-check.ts keeps the two equal).
  *
  * A component source matches:

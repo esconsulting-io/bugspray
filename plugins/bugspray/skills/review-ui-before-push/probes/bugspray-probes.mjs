@@ -3,7 +3,7 @@
 // Runtime: no imports. Pass your own Playwright Page and Locators.
 /**
  * Canonical probes Bugspray ships as Playwright helpers (`apps/server/src/ui-review-probes.ts`, published to the plugin as
- * `plugins/bugspray/probes/bugspray-probes.mjs`). The catalog lives in
+ * `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs`). The catalog lives in
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
