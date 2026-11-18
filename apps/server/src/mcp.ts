@@ -23,7 +23,7 @@ import { agentFeedbackSchema } from "./validation.js";
 import { surfaceForgetSchema, surfaceReadSchema, surfaceRecordSchema, surfaceScopeSchema } from "./surface-coverage.js";
 import { registerCatalogVideoTools } from "./catalog-video-mcp.js";
 import { registerSuitePlanningTool } from "./suite-planning-mcp.js";
-import { uiReviewInputSchema, type UiReviewInput } from "../../shared/ui-review.js";
+import { selectUiRulesInputSchema, uiReviewInputSchema, type SelectUiRulesInput, type UiReviewInput } from "../../shared/ui-review.js";
 import { catalogMcpCall } from "./catalog-mcp-call.js";
 import { registerCatalogTools } from "./catalog-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
@@ -55,6 +55,7 @@ export type BugsprayMcpServerOptions = {
   authenticatedDiscovery?: boolean;
   publicBaseUrl?: string;
   reviewUi?: (input: UiReviewInput) => Promise<Record<string, unknown>>;
+  selectUiRules?: (input: SelectUiRulesInput) => Promise<Record<string, unknown>>;
   activityActor?: { id?: string; name: string };
 };
 
@@ -544,10 +545,17 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const reviewUi = options.reviewUi;
   if (reviewUi) server.registerTool("review_ui", {
     title: "Review a local UI flow against project guidance",
-    description: "Apply the workspace project's revisioned UI guidance to observations captured by the coding agent's local browser. Submit an evidence scope and viewport with before/after observations or visible text. Optional focus matches a configured rule or topic. See the per-rule pass, fail, or unverified result and evidence. An empty bundle lists the in-scope rules and required observations. The app URL and screenshots can stay local.",
+    description: "Apply the workspace project's revisioned UI guidance to evidence captured by the coding agent's local browser. For manifest-backed projects pass change (changed files, components, surfaces) or ruleIds, and manifests with the pushed commit to read rules at; canonical probe rules accept only observations stamped by Bugspray's probe helpers. Judge rules go to Cloudflare Clef with the required visible text (and element images when a rule asks); decisions below the confidence threshold are unverified. Configured rules still match evidence scope and optional focus. Each rule returns pass, fail, unverified or not_applicable with evidence. An empty bundle lists required observations. The app URL stays local.",
     inputSchema: uiReviewInputSchema,
     annotations: { readOnlyHint: true, openWorldHint: true }
   }, input => catalogMcpCall(() => reviewUi(input)));
+  const selectUiRules = options.selectUiRules;
+  if (selectUiRules) server.registerTool("select_ui_rules", {
+    title: "Select the UI rules a change must satisfy",
+    description: "Read the project's repository-owned design rule manifests at a pushed commit (or submitted content) and return the rules your change touches, grouped by tier: lint (command to run locally), probe (canonical Bugspray helper id and the locators to supply), judge (visible text and image IDs to collect for Clef) and agent (what to inspect yourself). Pass changedFiles and, when detected, the design-system components and surfaces involved. Read-only; then call review_ui with the evidence.",
+    inputSchema: selectUiRulesInputSchema,
+    annotations: { readOnlyHint: true, openWorldHint: true }
+  }, input => catalogMcpCall(() => selectUiRules(input)));
   registerCatalogTools(server, api);
   registerSuitePlanningTool(server, api);
   registerCatalogVideoTools(server, api, artifactMode === "path");

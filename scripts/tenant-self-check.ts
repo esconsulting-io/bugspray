@@ -146,6 +146,13 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
   assert.deepEqual(uiReviewConfig.ai, { binding: "AI" });
   assert.equal(uiReviewConfig.vars.BUGSPRAY_AUTOMATIC_PR_ENABLED, undefined);
   assert.equal(uiReviewConfig.vars.BUGSPRAY_SUITE_HOSTED_AI_ENABLED, undefined);
+  // A manifest-backed project carries no rule text in config but may hold judge rules, so it binds Workers AI too.
+  const manifestProjects = [{ id: "acorn-app", manifests: [{ repository: "example/design", repositoryId: 7, path: "context/rules.json" }] }];
+  save({ ...manifest, uiReviewProjects: manifestProjects });
+  assert.equal(run("config", "--", externalId).status, 0);
+  const manifestConfig = readConfig(generated(externalId));
+  assert.deepEqual(JSON.parse(manifestConfig.vars.BUGSPRAY_UI_REVIEW_PROJECTS!), manifestProjects);
+  assert.deepEqual(manifestConfig.ai, { binding: "AI" });
 
   // Automatic PRs alone bind Workers AI for the AI review, without opting suite planning into the model.
   save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, automaticPrEnabled: true } });

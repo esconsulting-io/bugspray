@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { designRuleManifestSchema, type DesignRule } from "../../shared/design-rules.js";
+import { uiReviewEvidenceSchema, type UiReviewEvidence } from "../../shared/ui-review.js";
+import { globToRegExp, selectDesignRules, type LoadedManifest } from "./design-rule-selection.js";
+import { buildClefRequest, evaluateCanonicalProbe, reviewUi, selectUiRules } from "./ui-review.js";
+import { loadProjectManifests, UiReviewManifestError } from "./ui-review-manifests.js";
+import { fixtureManifestCommit, fixtureManifestSource, uiReviewFixtureManifest, uiReviewFixtureManifestProjects } from "./ui-review-fixture.js";
+
+const loaded: LoadedManifest = { ...fixtureManifestSource, commit: fixtureManifestCommit, provenance: "github", manifest: uiReviewFixtureManifest };
+const ids = (rules: { id: string }[]) => rules.map(rule => rule.id);
+
+// Glob matching.
+assert(globToRegExp("src/**/*.vue").test("src/a.vue"));
+assert(globToRegExp("src/**/*.vue").test("src/views/catalog/Table.vue"));
+assert(!globToRegExp("src/**/*.vue").test("lib/a.vue"));
+assert(!globToRegExp("src/*.vue").test("src/views/a.vue"));
+assert(globToRegExp("styles/*.{css,scss}").test("styles/app.scss"));
+assert(!globToRegExp("styles/*.{css,scss}").test("styles/app.less"));
+assert(globToRegExp("**/*.css").test("app.css"));
+
+// A table change selects row and destructive probes, the path lint, the global agent check; not CSS rules.
+const table = selectDesignRules([loaded], { changedFiles: ["src/views/Catalog.vue"], components: ["Table", "Button"], surfaces: ["table"] });
+// Sorted by priority, then ID.
+assert.deepEqual(ids(table.probe), ["layout/no-workspace-horizontal-overflow", "workflows/actionable-row-opens-record", "workflows/irreversible-action-requires-confirmation"]);
+assert.deepEqual(ids(table.lint), ["composition/native-link-and-button-semantics"]);
+assert.deepEqual(ids(table.agent), ["workflows/inventory-required-behaviors-first"]);
+assert.deepEqual(table.agent[0].matchedBy, ["global"]);
+assert.deepEqual(ids(table.judge), ["information-clarity/destructive-action-names-target-and-consequence"]);
+assert.equal(table.considered, 9);
+assert.equal(table.skipped, 9 - 6);
+const row = table.probe[1];
+assert.deepEqual(row.matchedBy, ["component:Table", "surface:table"]);
+assert.equal(row.instructions.canonical, true);
+assert.deepEqual(row.instructions.observations, ["row-opens-record.record-detail", "row-opens-record.record-detail-via-keyboard", "row-opens-record.record-detail-from-cell-control"]);
+assert.match(String(row.instructions.call), /probes\.run\("row-opens-record"/);
+assert.equal(row.source.url, `https://github.com/esconsulting-io/agentflow-ui-neutral/blob/${fixtureManifestCommit}/context/product-design/examples/workflows/collection-detail.md#keep-the-path-usable-with-keyboard-and-limited-space`);
+assert.equal(table.probe[0].instructions.canonical, true, "no-horizontal-overflow has a Bugspray helper");
+// appliesTo conditions are OR-ed: any listed component, surface, path or style change selects the rule.
+const buttonOnly = selectDesignRules([loaded], { changedFiles: ["src/views/Profile.vue"], components: ["Button"] });
+assert.deepEqual(buttonOnly.probe.find(rule => rule.id === "workflows/irreversible-action-requires-confirmation")?.matchedBy, ["component:Button"]);
+assert.deepEqual(table.lint[0].instructions.files, ["src/views/Catalog.vue"]);
+assert.equal(table.lint[0].instructions.command, "pnpm exec eslint src/views/Catalog.vue");
+const judge = table.judge[0].instructions;
+assert.deepEqual([judge.requiredText, judge.requiredImages], [["action-label", "confirmation-body"], ["confirmation"]]);
+assert(judge.appliesWhen);
+
+// A stylesheet change selects CSS rules and lints only stylesheets; an SFC <style> edit counts via styleChanged.
+const css = selectDesignRules([loaded], { changedFiles: ["src/styles/app.css", "README.md"] });
+assert.deepEqual(ids(css.lint), ["visual-design/approved-palette-only"]);
+assert.equal(css.lint[0].instructions.command, "pnpm exec stylelint src/styles/app.css");
+assert.deepEqual(ids(css.probe), ["layout/no-workspace-horizontal-overflow"]);
+const sfc = selectDesignRules([loaded], { changedFiles: ["src/My Panel.vue"], styleChanged: true });
+assert.deepEqual(ids(sfc.lint), ["composition/native-link-and-button-semantics", "visual-design/approved-palette-only"]);
+assert.equal(sfc.lint[1].instructions.command, "pnpm exec stylelint 'src/My Panel.vue'");
+const docs = selectDesignRules([loaded], { changedFiles: ["docs/readme.md"] });
+assert.deepEqual([docs.lint.length, docs.probe.length, docs.judge.length, docs.agent.length], [0, 0, 0, 1]);
+
+// Duplicate IDs: the first manifest listed wins.
+const shadow: LoadedManifest = { ...loaded, repository: "o/app", path: "rules.json", provenance: "submitted", commit: undefined };
+const both = selectDesignRules([loaded, shadow], { changedFiles: ["x.ts"] });
+assert.equal(both.considered, 18);
+assert.equal(both.agent.length, 1);
+assert.equal(both.agent[0].source.provenance, "github");
+
+// Lenient parsing: unknown keys stripped, null appliesTo tolerated; structural errors still fail.
+const lenient = designRuleManifestSchema.parse({ version: 1, owner: "acorn-ui", extra: true, rules: [
+  { id: "layout/x", summary: "S.", source: "examples/layout/a.md#b", priority: "P2", enforcement: "agent", appliesTo: null, agent: { check: "C.", note: "n" }, tags: ["t"] }
+] });
+assert.equal(lenient.rules[0].appliesTo, undefined);
+assert(!designRuleManifestSchema.safeParse({ version: 1, owner: "acorn-ui", rules: [
+  { id: "layout/x", summary: "S.", source: "a.md", priority: "P2", enforcement: "probe", agent: { check: "C." } }] }).success);
+assert(!designRuleManifestSchema.safeParse({ version: 1, owner: "acorn-ui", rules: [
+  { id: "layout/x", summary: "S.", source: "../a.md", priority: "P2", enforcement: "agent", agent: { check: "C." } }] }).success);
+
+// Canonical probe evaluation: only helper-stamped observations count.
+const destructive = uiReviewFixtureManifest.rules.find(rule => rule.id === "workflows/irreversible-action-requires-confirmation") as Extract<DesignRule, { enforcement: "probe" }>;
+const stamp = { id: "destructive-opens-confirmation", version: 1 };
+const evidence = (observations: UiReviewEvidence["observations"]) => uiReviewEvidenceSchema.parse({
+  screen: "Webhooks", scope: "records", viewport: { width: 1280, height: 720 }, observations, text: [] });
+const confirm = { id: "destructive-opens-confirmation.confirm-dialog", action: "Click Delete", target: "dialog", state: "visible" as const, before: false, after: true };
+const kept = { id: "destructive-opens-confirmation.target-record", action: "Click Delete", target: "row", state: "present" as const, before: true, after: true };
+assert.equal(evaluateCanonicalProbe(destructive, evidence([{ ...confirm, probe: stamp }, { ...kept, probe: stamp }])).verdict, "pass");
+assert.equal(evaluateCanonicalProbe(destructive, evidence([{ ...confirm, after: false, probe: stamp }, { ...kept, after: false, probe: stamp }])).verdict, "fail");
+const handRolled = evaluateCanonicalProbe(destructive, evidence([confirm, kept]));
+assert.equal(handRolled.verdict, "unverified");
+assert.match(String((handRolled.evidence[0] as { reason?: string }).reason), /not produced by a Bugspray canonical probe helper/);
+assert.equal(evaluateCanonicalProbe(destructive, evidence([{ ...confirm, probe: { ...stamp, version: 9 } }, { ...kept, probe: stamp }])).verdict, "unverified");
+const drifted = evaluateCanonicalProbe({ ...destructive, probe: { ...destructive.probe, expect: [destructive.probe.expect![0]] } }, evidence([]));
+assert.match(String(drifted.reason), /differs from Bugspray's canonical helper/);
+const rowRule = uiReviewFixtureManifest.rules[0] as Extract<DesignRule, { enforcement: "probe" }>;
+const rowStamp = (facts: Record<string, boolean>) => ({ id: "row-opens-record", version: 1, facts });
+const rowObs = (observation: string, after: boolean, facts: Record<string, boolean> = {}) =>
+  ({ id: `row-opens-record.${observation}`, action: "a", target: "t", state: "visible" as const, before: false, after, probe: rowStamp(facts) });
+assert.equal(evaluateCanonicalProbe(rowRule, evidence([rowObs("record-detail", true, { clickedInteractive: false }),
+  rowObs("record-detail-via-keyboard", true, { reachedByTab: true }), rowObs("record-detail-from-cell-control", false)])).verdict, "pass");
+const clickedLink = evaluateCanonicalProbe(rowRule, evidence([rowObs("record-detail", true, { clickedInteractive: true }),
+  rowObs("record-detail-via-keyboard", true, { reachedByTab: true }), rowObs("record-detail-from-cell-control", false)]));
+assert.equal(clickedLink.verdict, "unverified");
+const overflowRule = uiReviewFixtureManifest.rules[3] as Extract<DesignRule, { enforcement: "probe" }>;
+const unknownProbe = evaluateCanonicalProbe({ ...overflowRule, probe: { ...overflowRule.probe, id: "row-roles-aligned", expect: undefined } }, evidence([]));
+assert.match(String(unknownProbe.reason), /no canonical helper for probe row-roles-aligned/);
+
+// Clef request: staged gate as a second question in the same call, images forwarded in order.
+const request = buildClefRequest({ criterion: "C.", requiredText: ["a"], requiredImages: ["shot"], appliesWhen: "Is this destructive?" },
+  [{ id: "a", text: "Delete" }], [{ id: "shot", contentType: "image/png", base64: "iVBORw0K" }]);
+assert.deepEqual(Object.keys(request.questions), ["criterion", "applies"]);
+assert.equal(request.questions.applies.type, "noul");
+assert.deepEqual(request.images, [{ content_type: "image/png", base64: "iVBORw0K" }]);
+assert.equal(buildClefRequest({ criterion: "C.", requiredText: ["a"] }, [{ id: "a", text: "x" }], []).images, undefined);
+
+// Manifest loading: commit pinning, provenance, configured-repository allow-list, reader failures.
+const [appProject, pinnedProject] = uiReviewFixtureManifestProjects;
+const text = JSON.stringify(uiReviewFixtureManifest);
+const reads: string[] = [];
+const reader = async (repository: { id: number; fullName: string }, commit: string, path: string) => {
+  reads.push(`${repository.id}@${commit}:${path}`);
+  return commit.startsWith("0000") ? { status: "missing" as const, reason: "Configured manifest path is absent at this candidate." } : { status: "found" as const, text };
+};
+await assert.rejects(loadProjectManifests(appProject, [], reader), /Supply manifests\[\]\.commit/);
+await assert.rejects(loadProjectManifests(appProject, [{ repository: "someone/else", commit: "a".repeat(40) }], reader), UiReviewManifestError);
+await assert.rejects(loadProjectManifests(appProject, [{ repository: fixtureManifestSource.repository, commit: "0".repeat(40) }], reader), /is missing/);
+await assert.rejects(loadProjectManifests(pinnedProject, [], undefined), /no GitHub App connection/);
+const pinned = await loadProjectManifests(pinnedProject, [], reader);
+assert.equal(pinned.manifests[0].commit, fixtureManifestCommit);
+await loadProjectManifests(pinnedProject, [], reader);
+assert.equal(reads.filter(read => read.includes(fixtureManifestCommit)).length, 1, "commit-pinned reads are cached");
+const submitted = await loadProjectManifests(appProject, [{ repository: fixtureManifestSource.repository.toUpperCase(), content: text }]);
+assert.equal(submitted.manifests[0].provenance, "submitted");
+assert.equal(submitted.notices.length, 1);
+await assert.rejects(loadProjectManifests(appProject, [{ repository: fixtureManifestSource.repository, content: "{\"version\":2}" }]), /does not match design rule manifest version 1/);
+
+// Tool-level: select_ui_rules lists collectables; review_ui gates low Clef confidence and staged applicability.
+const selection = await selectUiRules({ project: "acorn-pinned", change: { changedFiles: ["src/Records.vue"], components: ["ConfirmationDialog", "Button"], surfaces: ["dialog"] } },
+  uiReviewFixtureManifestProjects, { readManifest: reader });
+assert.deepEqual(selection.collect, {
+  observations: ["dismiss-returns-focus.launcher", "destructive-opens-confirmation.confirm-dialog", "destructive-opens-confirmation.target-record"],
+  text: ["action-label", "confirmation-body"], images: ["confirmation"] });
+await assert.rejects(selectUiRules({ project: "unknown", change: { changedFiles: ["a"] } }, uiReviewFixtureManifestProjects), /unavailable/);
+let clef = { choice: "pass", confidence: 0.6, applies: 0.95 };
+const invoke = async () => ({ model: "fake", answers: { criterion: { type: "choice", choice: clef.choice, confidence: clef.confidence }, applies: { type: "noul", noul: clef.applies } } });
+const judgeEvidence = uiReviewEvidenceSchema.parse({ screen: "Webhooks", scope: "records", viewport: { width: 1, height: 1 }, observations: [],
+  text: [{ id: "action-label", text: "Delete webhook" }, { id: "confirmation-body", text: "Gone forever." }],
+  images: [{ id: "confirmation", contentType: "image/png", base64: "iVBORw0K" }] });
+const judged = async () => (await reviewUi({ project: "acorn-app", evidence: judgeEvidence, ruleIds: ["information-clarity/destructive-action-names-target-and-consequence"],
+  manifests: [{ repository: fixtureManifestSource.repository, commit: fixtureManifestCommit }] }, uiReviewFixtureManifestProjects, { invoke, readManifest: reader })).results[0] as { verdict: string; reason?: string };
+assert.match(String((await judged()).reason), /confidence 0\.60 is below the 0\.75 threshold/);
+clef = { choice: "fail", confidence: 0.9, applies: 0.95 };
+assert.equal((await judged()).verdict, "fail");
+clef = { choice: "fail", confidence: 0.9, applies: 0.05 };
+assert.equal((await judged()).verdict, "not_applicable");
+clef = { choice: "fail", confidence: 0.9, applies: 0.5 };
+assert.match(String((await judged()).reason), /could not decide whether the rule applies/);
+const noChange = await reviewUi({ project: "acorn-app", evidence: judgeEvidence }, uiReviewFixtureManifestProjects, { invoke });
+assert.equal(noChange.results.length, 0);
+assert.match(noChange.notices[0], /Pass change/);
+
+// Optional: the real Acorn manifest, when a checkout is available locally.
+const realPath = process.env.BUGSPRAY_DESIGN_RULES_FILE;
+if (realPath) {
+  const real = designRuleManifestSchema.parse(JSON.parse(await readFile(realPath, "utf8")));
+  const realLoaded: LoadedManifest = { repository: "esconsulting-io/agentflow-ui-neutral", path: "context/product-design/rules.json",
+    commit: process.env.BUGSPRAY_DESIGN_RULES_COMMIT, provenance: "github", manifest: real };
+  // Bugspray's canonical helpers must agree with every canonical probe the real manifest uses.
+  for (const rule of real.rules) {
+    if (rule.enforcement !== "probe") continue;
+    const outcome = evaluateCanonicalProbe(rule, evidence([]));
+    assert.doesNotMatch(String(outcome.reason ?? ""), /differs from Bugspray's canonical helper/, rule.id);
+  }
+  const scenarios = {
+    "table + Button (catalog row change)": { changedFiles: ["src/views/CatalogTable.vue"], components: ["Table", "Button"], surfaces: ["table" as const] },
+    "stylesheet only": { changedFiles: ["src/styles/theme.css"] },
+    "settings dialog with Switch": { changedFiles: ["src/components/SettingsDialog.vue"], components: ["Dialog", "Switch", "FormField"], surfaces: ["dialog" as const, "settings" as const] }
+  };
+  const summary = Object.fromEntries(Object.entries(scenarios).map(([name, change]) => {
+    const picked = selectDesignRules([realLoaded], change);
+    return [name, { considered: picked.considered, lint: ids(picked.lint), probe: picked.probe.map(rule => `${rule.id} [${rule.instructions.probeId}${rule.instructions.canonical ? " canonical" : " no-helper"}]`), judge: ids(picked.judge), agent: ids(picked.agent) }];
+  }));
+  console.log(JSON.stringify({ realManifest: { rules: real.rules.length, byTier: Object.fromEntries(["lint", "probe", "judge", "agent"].map(tier => [tier, real.rules.filter(rule => rule.enforcement === tier).length])) }, summary }, null, 2));
+}
+
+console.log("design rule selection self-check passed");

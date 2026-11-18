@@ -14,6 +14,7 @@ import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker
 import type { GitHubManifestBlob } from "./github-app.js";
 import type { InventoryImportConfig, InventoryProvider, RepositoryConnection } from "./suite-inventory-import.js";
 import type { SuiteRepository } from "../../shared/registered-suites.js";
+import type { ManifestReader } from "./ui-review-manifests.js";
 
 export async function readInventoryProvider(env: BugsprayBindings, installationId: number): Promise<InventoryProvider | null> {
   const broker = await readIntegrationBrokerConfig(env);
@@ -30,6 +31,18 @@ export async function readInventoryProvider(env: BugsprayBindings, installationI
     getPullRequestHead: (repo, number) => getGitHubPullRequestHead(app, installationId, repo, number),
     readManifest: (repo, candidate, path) => getGitHubManifestBlob(app, installationId, repo, candidate, path)
   } : null;
+}
+
+/** Reads UI rule manifests with the same contents:read path as suite manifests, on the Settings installation. */
+export function workerUiRuleManifestReader(env: BugsprayBindings): ManifestReader {
+  return async (repository, commit, path) => {
+    const rows = await createD1SuiteRegistryStore(env.DB).all("SELECT github_installation_id FROM settings WHERE id = 1", []);
+    const installationId = Number(rows[0]?.github_installation_id);
+    if (!Number.isSafeInteger(installationId) || installationId < 1) throw new Error("Connect a GitHub installation in Settings before reading rule manifests, or submit the manifest content.");
+    const provider = await readInventoryProvider(env, installationId);
+    if (!provider) throw new Error("GitHub App access is not configured for this workspace; submit the manifest content instead.");
+    return provider.readManifest(repository, commit, path);
+  };
 }
 
 export function workerSuiteDiscovery(env: BugsprayBindings) {
