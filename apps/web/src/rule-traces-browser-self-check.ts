@@ -102,7 +102,7 @@ const allTraces = [knowledgeBase, settingsScreen, checkout];
 /** Rules page reads: one project over the two sets, and one historical revision of buttons/verb-labels. */
 const project: UiReviewProject = {
   id: "project-1", key: "web-app", name: "Web app", version: 1, author: "user:synthetic", createdAt: at(0), updatedAt: at(0), clefMinConfidence: null,
-  ruleSets: [{ ...core, position: 0 }, { ...app, position: 1 }]
+  ruleSets: [{ ...core, position: 0 }, { ...app, position: 1 }], repositories: []
 };
 const verbRule: DesignRule = { id: "buttons/verb-labels", summary: "Buttons start with a verb.", source: "design/buttons.md", priority: "P1", appliesTo: { components: ["Button"] }, enforcement: "judge", judge: { criterion: "Button labels start with a verb.", requiredText: ["primary-action"] } };
 const revision = (id: string, sequence: number, summary: string): RuleRevision => ({
