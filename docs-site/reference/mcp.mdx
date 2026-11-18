@@ -17,6 +17,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
 | Local UI review | `list_ui_review_projects`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
+| UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -27,7 +28,7 @@ Start the app in your development workspace and use your local Playwright browse
 
 ### Where the rules come from
 
-A project's rules live in the workspace's **design rule sets**, managed in Bugspray Settings. A UI review project combines up to 8 rule sets in precedence order: when two sets share a rule ID, the first set listed wins, so put the core design-system set first. Each rule has a stable ID, a source anchor, a priority, an `appliesTo` selector and one enforcement tier: `lint`, `probe`, `judge` or `agent`. Every change to a set appends an immutable revision. Each selected rule carries `ruleSet` (`{ id, name }`) and `revisionId`, the revision that last changed it, so a result cites exactly what it was judged against. `ruleSources` lists each set with its `headRevisionId`. A set can be bound to a repository's `rules.json` for import and export. Relative prose links then resolve against the bound repository and branch. An unbound set's relative links have a `null` URL.
+A project's rules live in the workspace's **design rule sets**, stored in Bugspray. Administrators create sets and projects in Bugspray Settings; rules are edited on the **Design rules** page or [from an agent](#edit-rules-from-an-agent). A UI review project combines up to 8 rule sets in precedence order: when two sets share a rule ID, the first set listed wins, so put the core design-system set first. Each rule has a stable ID, a source anchor, a priority, an `appliesTo` selector and one enforcement tier: `lint`, `probe`, `judge` or `agent`. Every change to a set appends an immutable revision. Each selected rule carries `ruleSet` (`{ id, name }`) and `revisionId`, the revision that last changed it, so a result cites exactly what it was judged against. `ruleSources` lists each set with its `headRevisionId`. A set can be bound to a repository's `rules.json` for import and export. Relative prose links then resolve against the bound repository and branch. An unbound set's relative links have a `null` URL. An exported `rules.json` is a read-only snapshot: editing it does not change the rules review uses, and the next export overwrites it.
 
 `manifests` exists only for local experiments, such as trying a rule change before you edit the set. Each entry replaces one rule set for that request. Name the set with `ruleSet`, or with the `repository` it is bound to, and pass the manifest text as `content` or a pushed `commit`. Bugspray reads a commit through the workspace's GitHub App installation. Replaced rules keep the set's `ruleSet` and carry `revisionId: null` with `provenance: "submitted"` or `"github"`. Projects in the database need no commit.
 
@@ -134,6 +135,8 @@ A rule trace records, for one screen, why `select_ui_rules` recommended or skipp
 
 Use `explain_rule_for_trace` to answer "why not?" for a rule instead of re-deriving selection by hand.
 
+When the explanation shows a rule missed a change it should cover, or matched one it should not, the fix is usually the rule's `appliesTo`. Propose the corrected conditions from the checked evidence, apply them with `update_design_rule` once the user asks (see [Edit rules from an agent](#edit-rules-from-an-agent)), and rerun `select_ui_rules` for the same change. The rerun records a new trace against the new `revisionId`; earlier traces keep citing the revision they used.
+
 Traces store IDs, verdicts, short reasons (at most 240 characters) and file and line references only. They never store localhost or other URLs, screenshots, images, or the text sent to Clef. Bugspray strips anything that looks like a URL or local address from stored reasons. Use a route path for `screen.name`, not the app's URL.
 
 ### Clef capabilities
@@ -155,6 +158,50 @@ The `uiReviewProjects` tenant manifest is the fallback used only while the datab
 
 The [selection unit check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/design-rule-selection-self-check.ts) and the [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) run with `pnpm test:ui-review` against a fixture manifest and fixture app. The [rule set check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-database-self-check.ts) covers database projects, precedence and per-request replacement. Set `BUGSPRAY_DESIGN_RULES_FILE` to a local `rules.json` to also validate a real manifest and print its selection for sample changes. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the Clef cases against Workers AI with your existing Wrangler sign-in.
 
+#### Edit rules from an agent
+
+Rules can be changed over MCP as well as in the Bugspray UI. `list_design_rules` reads a project's rules (with `hiddenBy` on rows a higher-precedence set overrides) or one set's rules, and `get_design_rule` reads one rule, optionally as of a `revisionId`. `create_design_rule`, `update_design_rule` and `delete_design_rule` change a rule. Each change saves immediately as a new immutable revision that records the author and a before/after diff, and the next `select_ui_rules` or `review_ui` uses it. Nothing is committed to a repository. The revision appears in the rule's history on the **Design rules** page, where it can be restored. `list_rule_revisions` and `restore_rule_revision` do the same over MCP; a restore appends a new revision rather than rewriting history.
+
+Every write is guarded and retry-safe:
+
+- **Optimistic concurrency.** Rule updates and deletes take `expectedRevisionId`, the `revisionId` you last read. `update_ui_review_project` takes the project's `expectedVersion`. If someone changed it since, the call fails with `version_conflict` and the current `currentRevisionId` or `currentVersion`; re-read and reapply your change instead of overwriting theirs. A rule deleted in the meantime returns `not_found`.
+- **Idempotency.** Every write takes a `requestId`. Reuse it when retrying the same change and the earlier result comes back with `replayed: true`. Reusing it for different content fails with `request_conflict`.
+
+`update_design_rule` replaces the whole rule, so send the complete rule you read with only your change applied. `rule.id` must equal `ruleId`; rename a rule by deleting it and creating the new ID. An update that changes nothing appends no revision and returns the current `revisionId`.
+
+```ts
+// get_design_rule returned this rule with appliesTo { components: ["ConfirmationDialog"] },
+// so a delete inside a Drawer was skipped. Widen it to every dialog surface.
+await client.callTool({ name: "update_design_rule", arguments: {
+  ruleSet: "acorn-ui",
+  ruleId: "dialogs/destructive-confirmation",
+  expectedRevisionId: "<revisionId from get_design_rule>",
+  requestId: "widen-destructive-confirmation-1",
+  rule: {
+    id: "dialogs/destructive-confirmation",
+    summary: "Destructive actions open a confirmation dialog that names the record.",
+    source: "foundations/dialogs.md#destructive-actions",
+    priority: "P1",
+    appliesTo: { surfaces: ["dialog"] },
+    enforcement: "probe",
+    probe: { id: "destructive-opens-confirmation", steps: "Click Delete on a record and check that a confirmation dialog opens before anything is removed." }
+  }
+} });
+// → { result: { ruleSetId, ruleId: "dialogs/destructive-confirmation", revisionId: "<new revision>", version }, replayed: false }
+```
+
+Who may do what follows the caller's Bugspray role. A signed-in client acts as its user:
+
+| Action | Tools | Allowed for |
+| --- | --- | --- |
+| Read rules, revisions and projects | `list_design_rules`, `get_design_rule`, `list_rule_revisions`, `list_ui_review_projects` | Every role, including `read_only` |
+| Edit rules | `create_design_rule`, `update_design_rule`, `delete_design_rule`, `restore_rule_revision` | `reviewer`, `admin` and `owner` |
+| Administer a project | `update_ui_review_project` (rename, reorder its `ruleSets`, set `clefMinConfidence`) | `admin` and `owner` |
+
+Unlike other administrator-only configuration, design rules and UI review projects can also be administered by an `mcp`-scoped service token, which has no member role; a local install can do both too. Anything else gets `forbidden`.
+
+Some changes stay in Bugspray Settings and have no MCP tool: creating and deleting UI review projects; creating rule sets and changing a set's name, owner or repository binding; and importing a set from, or exporting it to, a repository `rules.json`.
+
 ## Reporting resources
 
 - `bugspray://reporting-guide`: evidence and submission discipline.
@@ -165,7 +212,7 @@ Call `get_reporting_guide` before submitting. `submit_finding` requires stronger
 
 ## Authorization and capability failures
 
-Interactive hosted clients use Settings-generated OAuth. Unattended clients use dedicated tenant-bound `mcp`-scoped service tokens. A user must still belong to the chosen tenant; caller-supplied tenant headers do not choose authority. Administrator-only configuration cannot be performed with an ordinary service token.
+Interactive hosted clients use Settings-generated OAuth. Unattended clients use dedicated tenant-bound `mcp`-scoped service tokens. A user must still belong to the chosen tenant; caller-supplied tenant headers do not choose authority. Administrator-only configuration cannot be performed with an ordinary service token; design rules and UI review projects are the exception (see [Edit rules from an agent](#edit-rules-from-an-agent)).
 
 Sampling tools need a negotiated sampling-capable host. A stateless hosted connection can report `sampling_host_unavailable`; fallback is not proof a model ran. An execution-disabled deployment cannot validate a submitted repro. Treat these as explicit capability states, not successful verification.
 
