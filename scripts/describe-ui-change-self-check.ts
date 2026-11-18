@@ -13,10 +13,10 @@ import { ACORN_DETECTION as SHARED_ACORN_DETECTION, ACORN_LINT_PACKAGE, resolveU
 import { selectUiRulesInputSchema } from "../apps/shared/ui-review.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/scripts/describe-ui-change.mjs";
+import { ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const script = path.join(root, "plugins/bugspray/scripts/describe-ui-change.mjs");
+const script = path.join(root, "plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs");
 const golden = JSON.parse(readFileSync(path.join(root, "scripts/fixtures/describe-ui-change-acorn.json"), "utf8")) as {
   base: Record<string, string>; head: Record<string, string>;
   expected: { change: Record<string, unknown>; perFile: Record<string, string[]> };

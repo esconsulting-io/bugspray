@@ -8,7 +8,7 @@ import { canonicalProbes, probeObservationId, type CanonicalProbeId } from "../.
  * so review_ui can tell it from hand-rolled data.
  *
  * Runtime-import-free on purpose (Playwright types only). `pnpm build:plugin-probes` transpiles this file
- * and `apps/shared/canonical-probes.ts` into `plugins/bugspray/probes/bugspray-probes.mjs`, which consuming
+ * and `apps/shared/canonical-probes.ts` into `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs`, which consuming
  * repositories import with their own Playwright `Page`. The plugin self-check fails if that copy drifts.
  */
 export type MeasuredState = "visible" | "focused" | "disabled" | "present";

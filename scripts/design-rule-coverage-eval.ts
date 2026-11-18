@@ -4,7 +4,7 @@
 //
 // Labelled set: the Codex "Acorn product-design" grade of the standalone app's Knowledge Bases screens
 // plus Andy's Agents-catalog finding. Each finding lists the manifest rules that should catch it; the eval
-// describes each change with the plugin script's Acorn preset (components from the files, surfaces from the
+// describes each change with the skill script's Acorn preset (components from the files, surfaces from the
 // components) and reports which tier, if any, each expected rule lands in. Not part of `pnpm test`: it
 // needs both consumer checkouts.
 import { readFileSync, readdirSync } from "node:fs";
@@ -12,7 +12,7 @@ import path from "node:path";
 import { designRuleManifestSchema, ruleSelectionChangeSchema } from "../apps/shared/design-rules.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { ACORN_DETECTION, describeSources } from "../plugins/bugspray/scripts/describe-ui-change.mjs";
+import { ACORN_DETECTION, describeSources } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
 
 const acorn = path.resolve(process.env.ACORN_CHECKOUT ?? "../agentflow-ui-neutral");
 const app = path.resolve(process.env.APP_CHECKOUT ?? "../agentflow-standalone-app");

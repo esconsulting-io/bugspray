@@ -1,3 +1,3 @@
 {
-  "ignore": ["**/plugins/bugspray/probes/**"]
+  "ignore": ["**/plugins/bugspray/skills/review-ui-before-push/probes/**"]
 }

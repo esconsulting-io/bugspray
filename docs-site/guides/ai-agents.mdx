@@ -74,6 +74,8 @@ Only `version` (always `1`) and `project` are allowed. Never copy rule text into
 
 That is all. The UI review skill's `describe-ui-change.mjs` script reads the project link and the `origin` remote and prints the `project` and `repository` your agent passes to `select_ui_rules` and `review_ui`. If the file is missing or invalid, the script stops and explains how to create it; `list_ui_review_projects` lists the available keys. Settings → UI review shows each project's recently seen repositories.
 
+You do not need the Bugspray plugin for UI review. The [`review-ui-before-push`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/review-ui-before-push) skill directory is self-contained: copy it into your agent's skills directory (for example `.agents/skills/` for Codex or `.claude/skills/` for Claude Code) and add the hosted MCP server with `codex mcp add bugspray --url https://mcp.bugspray.io/mcp` and `codex mcp login bugspray`, or `claude mcp add --transport http bugspray https://mcp.bugspray.io/mcp`. Recopy the directory when the skill changes.
+
 Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` and enable its preset as described in the package's README. See [Review an uncommitted UI change](/reference/mcp#review-an-uncommitted-ui-change) for the full sequence.
 
 ## Plan without overstating execution

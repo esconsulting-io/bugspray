@@ -10,7 +10,7 @@
  *   6. read the rule trace back: screen, match evidence with file and line, a missed rule, the attached verdicts
  *
  * The fixture's `/records/broken` page deletes without confirmation (the seeded bug); `/records/working` asks
- * first. The plugin module is imported from plugins/bugspray/probes, exactly as a consumer would.
+ * first. The plugin module is imported from plugins/bugspray/skills/review-ui-before-push/probes, exactly as a consumer would.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -33,10 +33,10 @@ import { createUiRuleTraces } from "./ui-rule-traces.js";
 import { serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
 import { fixtureManifestSource, uiReviewFixtureApp, uiReviewFixtureManifest, uiReviewFixtureManifestProjects } from "./ui-review-fixture.js";
 // The consumer-facing module, not the server source it is generated from.
-import { createUiReviewCapture, createUiReviewProbes } from "../../../plugins/bugspray/probes/bugspray-probes.mjs";
+import { createUiReviewCapture, createUiReviewProbes } from "../../../plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
-const describeScript = path.join(repoRoot, "plugins/bugspray/scripts/describe-ui-change.mjs");
+const describeScript = path.join(repoRoot, "plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs");
 
 const before = `<script setup lang="ts">
 import { AcornButton } from '@esconsulting-io/acorn-ui-vue'

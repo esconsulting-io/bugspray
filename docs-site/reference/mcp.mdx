@@ -38,10 +38,10 @@ Until the workspace creates its first UI review project, Bugspray falls back to 
 
 The rules decide which of them apply, not the agent. Each rule's `appliesTo` names the files, design-system components and surfaces it covers; Bugspray matches that against a description of your change with plain code, the way CI picks tests from changed paths.
 
-Describe the change with the plugin script instead of by hand. Find the project key in the repository's [project link](/guides/ai-agents#connect-your-repo-to-ui-review) `.bugspray/ui-review.json`, read that project's detection settings with `get_ui_change_detection`, and save the response to a file outside the repository, so it does not show up as an untracked changed file. The script reads `git diff` against the merge base plus untracked files, the project link, and the `origin` remote. It prints `project`, `repository` (`owner/name`) and the `change` argument; pass all three unchanged:
+Describe the change with the UI review skill's script instead of by hand. Find the project key in the repository's [project link](/guides/ai-agents#connect-your-repo-to-ui-review) `.bugspray/ui-review.json`, read that project's detection settings with `get_ui_change_detection`, and save the response to a file outside the repository, so it does not show up as an untracked changed file. The script reads `git diff` against the merge base plus untracked files, the project link, and the `origin` remote. It prints `project`, `repository` (`owner/name`) and the `change` argument; pass all three unchanged:
 
 ```bash
-node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main --detection "$TMPDIR/detection.json" --screen /webhooks --screen-file src/views/Webhooks.vue
+node <review-ui-before-push skill>/scripts/describe-ui-change.mjs --base origin/main --detection "$TMPDIR/detection.json" --screen /webhooks --screen-file src/views/Webhooks.vue
 # {"project":"acorn-app","repository":"example-org/acorn-app",
 #  "change":{"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true,
 #   "screen":{"name":"/webhooks","file":"src/views/Webhooks.vue"},
@@ -89,7 +89,7 @@ A lint rule is `upgrade_required` when its `lint.introducedIn` names a package t
 
 ### Capture evidence with canonical probes
 
-For probe rules, run Bugspray's canonical probe helpers. They ship in the plugin as a dependency-free module, `plugins/bugspray/probes/bugspray-probes.mjs` (with `bugspray-probes.d.mts`), that takes your own Playwright `Page` and locators, so it works from any repository with `@playwright/test`. It is generated from [the server source](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts) by `pnpm build:plugin-probes`, and `pnpm test:ui-review` fails if the committed copy drifts, so the helper you run is the one `review_ui` verifies against. You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
+For probe rules, run Bugspray's canonical probe helpers. They ship inside the `review-ui-before-push` skill as a dependency-free module, `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs` (with `bugspray-probes.d.mts`), that takes your own Playwright `Page` and locators, so it works from any repository with `@playwright/test`. It is generated from [the server source](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts) by `pnpm build:plugin-probes`, and `pnpm test:ui-review` fails if the committed copy drifts, so the helper you run is the one `review_ui` verifies against. You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
 
 | Probe ID | Supply | Observations |
 | --- | --- | --- |
@@ -102,7 +102,7 @@ For probe rules, run Bugspray's canonical probe helpers. They ship in the plugin
 | `no-horizontal-overflow` | `workspace`, optional `width` (default 360) | `workspace-horizontal-scroll` (absent at the narrow width) |
 
 ```ts
-import { createUiReviewCapture, createUiReviewProbes } from "<bugspray plugin>/probes/bugspray-probes.mjs";
+import { createUiReviewCapture, createUiReviewProbes } from "<review-ui-before-push skill>/probes/bugspray-probes.mjs";
 
 const capture = createUiReviewCapture(page, "Webhooks", "records");
 const probes = createUiReviewProbes(capture);

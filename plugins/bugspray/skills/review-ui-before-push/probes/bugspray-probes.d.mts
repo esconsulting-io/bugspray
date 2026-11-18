@@ -3,7 +3,7 @@
 // Types: needs @playwright/test, which the consuming repository already has.
 /**
  * Zod-free on purpose: this file and `apps/server/src/ui-review-probes.ts` are transpiled into the plugin's
- * `plugins/bugspray/probes/bugspray-probes.mjs` (`pnpm build:plugin-probes`), so a consuming repository runs the
+ * `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs` (`pnpm build:plugin-probes`), so a consuming repository runs the
  * exact helper the server verifies against. Keep it free of runtime imports.
  */
 export type CanonicalExpectation = {
@@ -14,7 +14,7 @@ export type CanonicalExpectation = {
 };
 /**
  * Canonical probes Bugspray ships as Playwright helpers (`apps/server/src/ui-review-probes.ts`, published to the plugin as
- * `plugins/bugspray/probes/bugspray-probes.mjs`). The catalog lives in
+ * `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs`). The catalog lives in
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
@@ -170,7 +170,7 @@ import type { Locator, Page } from "@playwright/test";
  * so review_ui can tell it from hand-rolled data.
  *
  * Runtime-import-free on purpose (Playwright types only). `pnpm build:plugin-probes` transpiles this file
- * and `apps/shared/canonical-probes.ts` into `plugins/bugspray/probes/bugspray-probes.mjs`, which consuming
+ * and `apps/shared/canonical-probes.ts` into `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs`, which consuming
  * repositories import with their own Playwright `Page`. The plugin self-check fails if that copy drifts.
  */
 export type MeasuredState = "visible" | "focused" | "disabled" | "present";
