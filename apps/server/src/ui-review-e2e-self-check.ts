@@ -99,20 +99,19 @@ try {
   const tierIds = Object.fromEntries(Object.entries(selection.tiers).map(([tier, rules]) => [tier, rules.map(rule => rule.id)]));
   assert.deepEqual(tierIds, {
     lint: ["composition/native-link-and-button-semantics", "visual-design/approved-palette-only"],
-    probe: ["workflows/irreversible-action-requires-confirmation"],
+    probe: ["composition/dismissal-returns-focus-to-opener", "layout/no-workspace-horizontal-overflow", "workflows/irreversible-action-requires-confirmation"],
     judge: ["information-clarity/destructive-action-names-target-and-consequence"],
     agent: ["workflows/inventory-required-behaviors-first"]
-  }, "Button+ConfirmationDialog in a dialog: no row, focus or overflow probes (those need Table, Dialog, or a table surface)");
+  }, "appliesTo is OR-ed: Button selects the destructive probe, the dialog surface the focus probe, the style change the overflow probe; no Table means no row probe");
   assert.equal(selection.tiers.lint[1].instructions.command, "pnpm exec stylelint src/views/Webhooks.vue");
-  assert.deepEqual(selection.collect, { observations: ["destructive-opens-confirmation.confirm-dialog", "destructive-opens-confirmation.target-record"],
-    text: ["action-label", "confirmation-body"], images: ["confirmation"] });
+  assert.deepEqual(selection.collect.text, ["action-label", "confirmation-body"]);
+  assert.deepEqual(selection.collect.images, ["confirmation"]);
 
   // 3 + 4. Run what was selected on each variant of the screen.
   const page = await browser.newPage();
   const verdicts: Record<string, Record<string, string>> = {};
   for (const variant of ["working", "broken"] as const) {
-    await page.goto(`${app.baseUrl}/records/${variant}`);
-    const evidence = await collectEvidence(page, selection.tiers.probe, selection.collect);
+    const evidence = await collectEvidence(page, `${app.baseUrl}/records/${variant}`, selection.tiers.probe, selection.collect);
     // 5. Grade.
     type Graded = { results: { id: string; verdict: string; reason?: string }[]; delegated: { lint: { id: string }[]; agent: { id: string }[] }; ruleSources: { provenance: string }[] };
     const graded: Graded = await tool<Graded>("review_ui", { project: "acorn-app", evidence, change, manifests });
@@ -122,10 +121,15 @@ try {
     verdicts[variant] = Object.fromEntries(graded.results.map(result => [result.id, result.verdict]));
   }
   assert.deepEqual(verdicts.working, {
+    "composition/dismissal-returns-focus-to-opener": "pass",
+    "layout/no-workspace-horizontal-overflow": "pass",
     "workflows/irreversible-action-requires-confirmation": "pass",
     "information-clarity/destructive-action-names-target-and-consequence": "pass"
   });
   assert.deepEqual(verdicts.broken, {
+    // Delete never opens a dialog and the button disappears with the row, so focus return cannot be measured.
+    "composition/dismissal-returns-focus-to-opener": "unverified",
+    "layout/no-workspace-horizontal-overflow": "pass",
     // The seeded bug: Delete removes the row immediately.
     "workflows/irreversible-action-requires-confirmation": "fail",
     // No confirmation appears, so there is no copy to judge; that is reported, not passed.
@@ -167,17 +171,28 @@ try {
 }
 
 /** What the agent writes per screen: locators for each selected probe, then the requested text and images. */
-async function collectEvidence(page: Page, probes: { instructions: { probeId?: string; canonical?: boolean } }[], collect: { text: string[]; images: string[] }) {
+async function collectEvidence(page: Page, url: string, probes: { instructions: { probeId?: string; canonical?: boolean } }[], collect: { text: string[]; images: string[] }) {
+  await page.goto(url);
   const capture = createUiReviewCapture(page, "Webhooks", "records");
   const run = createUiReviewProbes(capture, 300);
+  const trigger = page.getByRole("button", { name: "Delete", exact: true });
   const confirmation = page.getByRole("dialog", { name: "Delete Inbound webhooks?" });
   for (const { instructions } of probes) {
     assert(instructions.canonical, `${instructions.probeId} has a plugin helper`);
-    assert.equal(instructions.probeId, "destructive-opens-confirmation");
-    await run.run("destructive-opens-confirmation", {
-      trigger: page.getByRole("button", { name: "Delete" }), confirmation, targetRecord: page.getByRole("row", { name: /Inbound webhooks/ })
-    });
+    // Each probe starts from the loaded screen.
+    await page.goto(url);
+    if (instructions.probeId === "destructive-opens-confirmation") {
+      await run.run("destructive-opens-confirmation", { trigger, confirmation, targetRecord: page.getByRole("row", { name: /Inbound webhooks/ }) });
+    } else if (instructions.probeId === "dismiss-returns-focus") {
+      await run.run("dismiss-returns-focus", { launcher: trigger, dialog: confirmation, dismiss: confirmation.getByRole("button", { name: "Cancel" }) });
+    } else if (instructions.probeId === "no-horizontal-overflow") {
+      await run.run("no-horizontal-overflow", { workspace: page.locator("body") });
+    } else {
+      assert.fail(`No locators for probe ${instructions.probeId}`);
+    }
   }
+  await page.goto(url);
+  await trigger.click();
   const text: Record<string, () => ReturnType<Page["locator"]>> = {
     "action-label": () => confirmation.getByRole("button", { name: "Delete webhook" }),
     "confirmation-body": () => confirmation.locator("#confirm-body")

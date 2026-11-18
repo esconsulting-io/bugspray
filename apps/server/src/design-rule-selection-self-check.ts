@@ -19,23 +19,26 @@ assert(globToRegExp("styles/*.{css,scss}").test("styles/app.scss"));
 assert(!globToRegExp("styles/*.{css,scss}").test("styles/app.less"));
 assert(globToRegExp("**/*.css").test("app.css"));
 
-// A table change selects row and destructive probes, the path lint, the global agent check; not CSS rules
-// (no-workspace-horizontal-overflow lists surfaces AND css, and this change touches no style).
-const table = selectDesignRules([loaded], { changedFiles: ["src/views/Catalog.vue"], components: ["Table", "Button", "ConfirmationDialog"], surfaces: ["table"] });
+// A table change selects row and destructive probes, the path lint, the global agent check; not CSS rules.
+const table = selectDesignRules([loaded], { changedFiles: ["src/views/Catalog.vue"], components: ["Table", "Button"], surfaces: ["table"] });
 // Sorted by priority, then ID.
-assert.deepEqual(ids(table.probe), ["workflows/actionable-row-opens-record", "workflows/irreversible-action-requires-confirmation"]);
+assert.deepEqual(ids(table.probe), ["layout/no-workspace-horizontal-overflow", "workflows/actionable-row-opens-record", "workflows/irreversible-action-requires-confirmation"]);
 assert.deepEqual(ids(table.lint), ["composition/native-link-and-button-semantics"]);
 assert.deepEqual(ids(table.agent), ["workflows/inventory-required-behaviors-first"]);
 assert.deepEqual(table.agent[0].matchedBy, ["global"]);
 assert.deepEqual(ids(table.judge), ["information-clarity/destructive-action-names-target-and-consequence"]);
 assert.equal(table.considered, 9);
-assert.equal(table.skipped, 9 - 5);
-const row = table.probe[0];
+assert.equal(table.skipped, 9 - 6);
+const row = table.probe[1];
 assert.deepEqual(row.matchedBy, ["component:Table", "surface:table"]);
 assert.equal(row.instructions.canonical, true);
 assert.deepEqual(row.instructions.observations, ["row-opens-record.record-detail", "row-opens-record.record-detail-via-keyboard", "row-opens-record.record-detail-from-cell-control"]);
 assert.match(String(row.instructions.call), /probes\.run\("row-opens-record"/);
 assert.equal(row.source.url, `https://github.com/esconsulting-io/agentflow-ui-neutral/blob/${fixtureManifestCommit}/context/product-design/examples/workflows/collection-detail.md#keep-the-path-usable-with-keyboard-and-limited-space`);
+assert.equal(table.probe[0].instructions.canonical, true, "no-horizontal-overflow has a Bugspray helper");
+// appliesTo conditions are OR-ed: any listed component, surface, path or style change selects the rule.
+const buttonOnly = selectDesignRules([loaded], { changedFiles: ["src/views/Profile.vue"], components: ["Button"] });
+assert.deepEqual(buttonOnly.probe.find(rule => rule.id === "workflows/irreversible-action-requires-confirmation")?.matchedBy, ["component:Button"]);
 assert.deepEqual(table.lint[0].instructions.files, ["src/views/Catalog.vue"]);
 assert.equal(table.lint[0].instructions.command, "pnpm exec eslint src/views/Catalog.vue");
 const judge = table.judge[0].instructions;
@@ -46,18 +49,7 @@ assert(judge.appliesWhen);
 const css = selectDesignRules([loaded], { changedFiles: ["src/styles/app.css", "README.md"] });
 assert.deepEqual(ids(css.lint), ["visual-design/approved-palette-only"]);
 assert.equal(css.lint[0].instructions.command, "pnpm exec stylelint src/styles/app.css");
-assert.deepEqual(ids(css.probe), [], "the overflow probe also needs a table surface");
-const tableStyles = selectDesignRules([loaded], { changedFiles: ["src/views/Catalog.vue"], components: ["Table"], surfaces: ["table"], styleChanged: true });
-assert.deepEqual(tableStyles.probe.find(rule => rule.id === "layout/no-workspace-horizontal-overflow")?.matchedBy, ["surface:table", "css"]);
-assert.equal(tableStyles.probe.find(rule => rule.id === "layout/no-workspace-horizontal-overflow")?.instructions.canonical, true);
-
-// AND across condition kinds, OR within one: a Button outside a table or dialog does not select the destructive probe.
-const formButton = selectDesignRules([loaded], { changedFiles: ["src/views/Profile.vue"], components: ["Button"], surfaces: ["form"] });
-assert(!ids(formButton.probe).includes("workflows/irreversible-action-requires-confirmation"));
-const dialogButton = selectDesignRules([loaded], { changedFiles: ["src/views/Profile.vue"], components: ["Button"], surfaces: ["form", "dialog"] });
-assert.deepEqual(dialogButton.probe.find(rule => rule.id === "workflows/irreversible-action-requires-confirmation")?.matchedBy, ["component:Button", "surface:dialog"]);
-const noSurfaces = selectDesignRules([loaded], { changedFiles: ["src/views/Catalog.vue"], components: ["Table", "Button"] });
-assert.deepEqual(ids(noSurfaces.probe), [], "a rule that lists surfaces needs the change to name one");
+assert.deepEqual(ids(css.probe), ["layout/no-workspace-horizontal-overflow"]);
 const sfc = selectDesignRules([loaded], { changedFiles: ["src/My Panel.vue"], styleChanged: true });
 assert.deepEqual(ids(sfc.lint), ["composition/native-link-and-button-semantics", "visual-design/approved-palette-only"]);
 assert.equal(sfc.lint[1].instructions.command, "pnpm exec stylelint 'src/My Panel.vue'");
@@ -139,7 +131,7 @@ assert.equal(submitted.notices.length, 1);
 await assert.rejects(loadProjectManifests(appProject, [{ repository: fixtureManifestSource.repository, content: "{\"version\":2}" }]), /does not match design rule manifest version 1/);
 
 // Tool-level: select_ui_rules lists collectables; review_ui gates low Clef confidence and staged applicability.
-const selection = await selectUiRules({ project: "acorn-pinned", change: { changedFiles: ["src/Records.vue"], components: ["Dialog", "ConfirmationDialog", "Button"], surfaces: ["dialog"] } },
+const selection = await selectUiRules({ project: "acorn-pinned", change: { changedFiles: ["src/Records.vue"], components: ["ConfirmationDialog", "Button"], surfaces: ["dialog"] } },
   uiReviewFixtureManifestProjects, { readManifest: reader });
 assert.deepEqual(selection.collect, {
   observations: ["dismiss-returns-focus.launcher", "destructive-opens-confirmation.confirm-dialog", "destructive-opens-confirmation.target-record"],

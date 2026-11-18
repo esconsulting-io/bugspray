@@ -46,7 +46,7 @@ node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main
 - `surfaces`: derived from components with the script's documented `SURFACES` map (for example `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`).
 - `styleChanged`: a changed `.vue` or `.svelte` file's diff touches its `<style>` block.
 
-`appliesTo` has three condition kinds: files (`paths` and `css`), `components` and `surfaces`. Any entry within a kind matches; every kind the rule lists must match. A rule scoped to `{ "components": ["Button"], "surfaces": ["table", "dialog"] }` applies to a Button in a table or dialog, not to every Button. A rule without conditions applies to every change.
+`appliesTo` conditions are OR-ed: a rule applies when any listed path, component or surface matches, or when it sets `css` and a stylesheet or `<style>` block changed. A rule without conditions applies to every change.
 
 ```ts
 await client.callTool({ name: "select_ui_rules", arguments: {

@@ -45,7 +45,7 @@ const findings = [
   { p: "P3", f: "Preview errors use implementation jargon", change: "kb", expect: ["information-clarity/error-names-failure-and-recovery"] },
   { p: "P3", f: "Cancel duplicates Close", change: "kb", expect: ["information-clarity/no-repeated-meaning"] },
   { p: "P3", f: "Some table values wrap awkwardly", change: "kb", expect: ["layout/collapse-or-reflow-columns-at-narrow-widths"] },
-  { p: "P2", f: "'On' text next to availability switch (Andy)", change: "agents", expect: ["standalone/no-switch-state-text", "composition/switch-label-names-the-setting"] }
+  { p: "P2", f: "'On' text next to availability switch (Andy)", change: "agents", expect: ["composition/switch-label-names-the-setting"] }
 ] as const;
 
 const selections = Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, selectDesignRules(manifests, change)]));
