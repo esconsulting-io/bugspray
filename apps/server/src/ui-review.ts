@@ -3,12 +3,14 @@ import {
   canonicalProbes, isCanonicalProbe, probeObservationId,
   type DesignRule, type ProbeExpectation
 } from "../../shared/design-rules.js";
+import { UI_REVIEW_PROJECT_LINK_PATH } from "../../shared/design-rule-sets.js";
 import type {
   SelectUiRulesInput, UiReviewEvidence, UiReviewInput, UiReviewManifestRequest, UiReviewObservation, UiReviewProjects, UiReviewRule
 } from "../../shared/ui-review.js";
 import { CatalogError } from "./catalog-common.js";
 import { matchRule, selectDesignRules, type LoadedManifest, type SelectedRule } from "./design-rule-selection.js";
 import type { DesignRules } from "./design-rule-types.js";
+import { writeStructuredError } from "./observability.js";
 import { loadDatabaseManifests, loadProjectManifests, type ManifestReader } from "./ui-review-manifests.js";
 
 export const CLEF_MODEL = "@cf/cloudflare/clef";
@@ -30,7 +32,7 @@ export type ClefInvoker = (model: typeof CLEF_MODEL, input: ClefRequest, signal:
 export type UiReviewDependencies = { invoke?: ClefInvoker; readManifest?: ManifestReader };
 
 /** What UI review reads from the workspace's rule sets (DesignRules, or a fake in self-checks). */
-export type UiRuleSource = Pick<DesignRules, "countProjects" | "loadProjectRuleSets">;
+export type UiRuleSource = Pick<DesignRules, "countProjects" | "listProjects" | "loadProjectRuleSets" | "recordProjectRepository">;
 /**
  * Where projects come from. Once the database holds any UI review project it is the only source; until then the
  * BUGSPRAY_UI_REVIEW_PROJECTS fallback (`environment`, parsed lazily so a database workspace ignores it) applies.
@@ -38,6 +40,7 @@ export type UiRuleSource = Pick<DesignRules, "countProjects" | "loadProjectRuleS
 export type UiReviewConfiguration = { rules?: UiRuleSource; environment?: () => UiReviewProjects | undefined };
 
 export const ENVIRONMENT_FALLBACK_NOTICE = "Using the BUGSPRAY_UI_REVIEW_PROJECTS environment fallback until a UI review project is created in Bugspray Settings.";
+export const ENVIRONMENT_REPOSITORY_NOTICE = "repository was not recorded: environment fallback projects keep no repository history.";
 
 type ResolvedProject = {
   id: string;
@@ -47,6 +50,8 @@ type ResolvedProject = {
   rules?: UiReviewRule[];
   hasRuleSources: boolean;
   notices: string[];
+  // Database projects only: marks the repository whose project link named this project as last seen.
+  recordRepository?: (repository: string) => Promise<void>;
   load(requests: UiReviewManifestRequest[] | undefined, reader: ManifestReader | undefined): Promise<{ manifests: LoadedManifest[]; notices: string[] }>;
 };
 
@@ -79,7 +84,7 @@ type JudgeSpec = { criterion: string; requiredText: string[]; requiredImages?: s
 export async function reviewUi(input: UiReviewInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
   const project = await resolveProject(configuration, input.project);
   const { evidence } = input;
-  const notices = [...project.notices];
+  const notices = [...project.notices, ...await recordRepository(project, input.repository, "review_ui")];
   const minConfidence = project.clefMinConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE;
   const judge = (spec: JudgeSpec) => evaluateJudge(spec, evidence, minConfidence, deps.invoke);
 
@@ -133,8 +138,7 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
   }
 
   return {
-    project: project.id,
-    configurationSource: project.configurationSource,
+    ...identify(project, input.repository),
     screen: evidence.screen,
     scope: evidence.scope,
     viewport: evidence.viewport,
@@ -151,6 +155,7 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
 /** List the design rules a change touches, grouped by tier, with what to run or collect for each. */
 export async function selectUiRules(input: SelectUiRulesInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
   const project = await resolveProject(configuration, input.project);
+  const recorded = await recordRepository(project, input.repository, "select_ui_rules");
   if (!project.hasRuleSources) {
     throw new Error(`Project ${project.id} has no rule manifests configured. Call review_ui with an empty evidence bundle to list its configured rules.`);
   }
@@ -163,10 +168,9 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     for (const id of (rule.instructions.requiredImages as string[] | undefined) ?? []) collect.images.add(id);
   }
   return {
-    project: project.id,
-    configurationSource: project.configurationSource,
+    ...identify(project, input.repository),
     ruleSources: describeSources(loaded.manifests),
-    notices: [...project.notices, ...loaded.notices],
+    notices: [...project.notices, ...recorded, ...loaded.notices],
     considered: selection.considered,
     skipped: selection.skipped,
     tiers: { lint: selection.lint, probe: selection.probe, judge: selection.judge, agent: selection.agent },
@@ -175,6 +179,30 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
   };
 }
 
+/**
+ * Records the repository on a database project. A failure is logged and never fails the review; environment
+ * projects record nothing and say so. Returns the notices to add.
+ */
+async function recordRepository(project: ResolvedProject, repository: string | undefined, tool: string): Promise<string[]> {
+  if (!repository) return [];
+  if (!project.recordRepository) return [ENVIRONMENT_REPOSITORY_NOTICE];
+  try {
+    await project.recordRepository(repository);
+  } catch (error) {
+    writeStructuredError("ui_review_repository_record_failed", error, { tool, project: project.id, repository });
+  }
+  return [];
+}
+
+/** The project, the repository as passed, and where the project came from, which both tools echo first. */
+const identify = (project: ResolvedProject, repository: string | undefined) =>
+  ({ project: project.id, ...(repository ? { repository } : {}), configurationSource: project.configurationSource });
+
+/** The refusal for a key no project has, pointing at the project link that named it. */
+const unknownProject = (key: string, keys: string[]) => new Error(`No UI review project ${JSON.stringify(key)} exists in this workspace. `
+  + `Check "project" in ${UI_REVIEW_PROJECT_LINK_PATH} (the repository's project link). Available projects: ${keys.length ? keys.join(", ") : "none"}. `
+  + "Call list_ui_review_projects to see them.");
+
 async function resolveProject(configuration: UiReviewConfiguration, key: string): Promise<ResolvedProject> {
   const { rules } = configuration;
   if (rules && await rules.countProjects() > 0) {
@@ -182,9 +210,7 @@ async function resolveProject(configuration: UiReviewConfiguration, key: string)
     try {
       loaded = await rules.loadProjectRuleSets(key);
     } catch (error) {
-      if (error instanceof CatalogError && error.status === 404) {
-        throw new Error(`No UI review project ${key} exists in this workspace. Check the key or create the project in Bugspray Settings.`);
-      }
+      if (error instanceof CatalogError && error.status === 404) throw unknownProject(key, (await rules.listProjects()).map(project => project.key));
       throw error;
     }
     return {
@@ -193,6 +219,7 @@ async function resolveProject(configuration: UiReviewConfiguration, key: string)
       clefMinConfidence: loaded.project.clefMinConfidence,
       hasRuleSources: true,
       notices: [],
+      recordRepository: repository => rules.recordProjectRepository(loaded.project.key, repository),
       load: (requests, reader) => loadDatabaseManifests(loaded, requests, reader)
     };
   }
@@ -201,7 +228,7 @@ async function resolveProject(configuration: UiReviewConfiguration, key: string)
     throw new Error("No UI review projects are configured for this workspace. Create a UI review project and its rule sets in Bugspray Settings.");
   }
   const project = projects.find(project => project.id === key);
-  if (!project) throw new Error("UI review guidance is unavailable for that project in this workspace.");
+  if (!project) throw unknownProject(key, projects.map(project => project.id));
   return {
     id: project.id,
     configurationSource: "environment",

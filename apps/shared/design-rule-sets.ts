@@ -13,7 +13,23 @@ export const ruleSetNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "
 /** The `project` key that select_ui_rules and review_ui take. */
 export const uiReviewProjectKeySchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/, "Use lowercase letters, digits, dots, underscores and hyphens.");
 export const designRuleIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/, "Rule IDs use <area>/<kebab-slug>.").max(120);
-const repositoryName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/name.").max(200);
+/** A GitHub repository as owner/name. */
+export const repositoryNameSchema = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "Use owner/name.").max(200);
+const repositoryName = repositoryNameSchema;
+
+/**
+ * A repository's project link: the committed file naming the UI review project that repository reviews against. It
+ * holds only the project key; rule text lives in the workspace database. Not to be confused with a rule set's
+ * repository file, the optional rules.json snapshot a set is imported from and exported to.
+ */
+export const UI_REVIEW_PROJECT_LINK_PATH = ".bugspray/ui-review.json";
+export const uiReviewProjectLinkSchema = z.strictObject({
+  version: z.literal(1, "Set version to 1."),
+  project: uiReviewProjectKeySchema
+}, "The project link holds only version and project; rules stay in Bugspray Settings.");
+export type UiReviewProjectLink = z.infer<typeof uiReviewProjectLinkSchema>;
+/** The project link file for a project key, exactly as it is committed to the repository. */
+export const uiReviewProjectLinkSnippet = (key: string) => `${JSON.stringify({ version: 1, project: key }, null, 2)}\n`;
 const manifestPath = z.string().regex(/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.json$/, "Use a repository-relative .json path.").max(300)
   .refine(value => !value.split("/").includes(".."), "Paths stay inside the repository.");
 const branchName = z.string().regex(/^[A-Za-z0-9._/-]{1,200}$/).refine(value => !value.split("/").includes(".."), "Invalid branch name.");
@@ -154,11 +170,18 @@ export type UiReviewProject = {
   // Precedence order; position 0 wins a duplicated rule ID.
   ruleSets: (RuleSetRef & { position: number })[];
   clefMinConfidence: number | null;
+  // Repositories whose project link named this project in select_ui_rules or review_ui, most recently seen first.
+  repositories: UiReviewProjectRepository[];
   version: number;
   author: string;
   createdAt: string;
   updatedAt: string;
 };
+
+/** A repository seen reviewing against a project. `repository` is owner/name, lowercased. */
+export type UiReviewProjectRepository = { repository: string; lastSeenAt: string };
+/** At most this many repositories are kept and listed per project. */
+export const UI_REVIEW_PROJECT_REPOSITORY_LIMIT = 10;
 
 /** The env-var configuration, shown read-only while no project exists in the database. */
 export type EnvironmentUiReviewProject = {

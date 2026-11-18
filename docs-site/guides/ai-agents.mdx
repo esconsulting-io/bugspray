@@ -52,6 +52,30 @@ Choose a ready profile returned by `list_auth_profiles` for protected findings. 
 
 Per-PR preview discovery additionally needs an administrator-configured preview-origin allowlist. The supported pattern is an HTTPS `pr-<digits>` hostname, such as `https://pr-*.preview.example.com`; it is not a general wildcard. Trust only a suffix your preview operator controls. A matching hostname alone does not attest which revision is deployed.
 
+## Connect your repo to UI review
+
+A repository names the UI review project it reviews against with a committed **project link**, `.bugspray/ui-review.json`. The project's rule sets stay in Bugspray; the project link holds only the key.
+
+<Steps>
+<Step title="Create the project">
+A workspace administrator creates the project and orders its rule sets in **Settings → UI review**. Rules are edited at `/next/rules`.
+</Step>
+<Step title="Commit the project link">
+Copy the snippet shown in the project form into `.bugspray/ui-review.json` at the repository root and commit it:
+```json
+{
+  "version": 1,
+  "project": "acorn-app"
+}
+```
+Only `version` (always `1`) and `project` are allowed. Never copy rule text into the repository.
+</Step>
+</Steps>
+
+That is all. The UI review skill's `describe-ui-change.mjs` script reads the project link and the `origin` remote and prints the `project` and `repository` your agent passes to `select_ui_rules` and `review_ui`. If the file is missing or invalid, the script stops and explains how to create it; `list_ui_review_projects` lists the available keys. Settings → UI review shows each project's recently seen repositories.
+
+Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` and enable its preset as described in the package's README. See [Review an uncommitted UI change](/reference/mcp#review-an-uncommitted-ui-change) for the full sequence.
+
 ## Plan without overstating execution
 
 `plan_pr_suites` reads current candidate evidence and proposes registered suites. `plan_and_save_pr_suites` explicitly requests persistence, which the server revalidates. Sampling requires a connected MCP host that negotiates sampling capability; stateless hosted sessions can return `sampling_host_unavailable`. There is no separate model account provisioned by local startup.

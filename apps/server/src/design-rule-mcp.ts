@@ -23,7 +23,7 @@ export function registerDesignRuleTools(server: McpServer, api: (path: string, i
   };
 
   server.registerTool("list_ui_review_projects", {
-    description: "List the workspace's UI review projects (the project keys select_ui_rules and review_ui take) with their rule sets in precedence order, version and Clef confidence threshold. source is database once any project is saved, environment while the BUGSPRAY_UI_REVIEW_PROJECTS fallback is in use, or none; environment describes that fallback.",
+    description: "List the workspace's UI review projects (the project keys select_ui_rules and review_ui take) with their rule sets in precedence order, version and Clef confidence threshold, plus repositories: the repositories (owner/name, lowercased, most recently seen first) whose .bugspray/ui-review.json project link named the project in select_ui_rules or review_ui. source is database once any project is saved, environment while the BUGSPRAY_UI_REVIEW_PROJECTS fallback is in use, or none; environment describes that fallback.",
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true }
   }, async () => send("GET", "/ui-review/projects"));
   server.registerTool("update_ui_review_project", {

@@ -6,6 +6,7 @@ import { createAccessControl } from "./access.js";
 import { createSqliteCatalogStore } from "./catalog-sqlite.js";
 import { agentRule, designRuleDatabase, fakeRuleRepositoryAccess, ruleManifest } from "./design-rule-repository-self-check.js";
 import { registerDesignRuleRoutes } from "./design-rule-routes.js";
+import { createDesignRules } from "./design-rules.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 
 const roles = ["read_only", "reviewer", "admin", "owner"] as const;
@@ -25,7 +26,8 @@ const access = createAccessControl({ enabled: true, adminPassword: "", apiToken:
     return { id: assertion, email: `${assertion}@example.com`, name: assertion, role: assertion as Role };
   }, authorizeIdentity: (identity, req) => tenantRoleAllowsRequest(identity.role!, req.method, new URL(req.originalUrl, "http://test").pathname) });
 app.use("/api", access.requireApiAccess);
-registerDesignRuleRoutes(app, createSqliteCatalogStore(designRuleDatabase()), { baseUrl: "https://bugspray.example", environment: () => environment, access: () => github.access });
+const store = createSqliteCatalogStore(designRuleDatabase());
+registerDesignRuleRoutes(app, store, { baseUrl: "https://bugspray.example", environment: () => environment, access: () => github.access });
 const listener = app.listen(0, "127.0.0.1");
 await once(listener, "listening");
 
@@ -119,6 +121,13 @@ try {
   assert.equal((await call("reviewer", "PATCH", "/ui-review/projects/acme.forms", { requestId: "p-edit", expectedVersion: 1, name: "Renamed" })).status, 403);
   assert.equal((await call("admin", "PATCH", "/ui-review/projects/acme.forms", { requestId: "p-edit", expectedVersion: 1, name: "Renamed" })).body.result.key, "acme.forms");
   assert.equal((await call("read_only", "GET", "/ui-review/projects/acme.forms")).body.name, "Renamed");
+  // Repositories recorded by the UI review tools (as the Worker's read-only source) are listed on each project.
+  const tools = createDesignRules(store, { principal: "service:mcp", canWrite: false, administer: false, baseUrl: "https://bugspray.example" });
+  await tools.recordProjectRepository("acme.forms", "Acme/Forms");
+  const listed = ((await call("read_only", "GET", "/ui-review/projects")).body as UiReviewProjectList).projects;
+  assert.deepEqual(listed.find(item => item.key === "acme.forms")?.repositories.map(item => item.repository), ["acme/forms"]);
+  assert.deepEqual(listed.find(item => item.key === "acme.web")?.repositories, []);
+  assert.deepEqual((await call("read_only", "GET", "/ui-review/projects/acme.forms")).body.repositories.map((item: { repository: string }) => item.repository), ["acme/forms"]);
   assert.equal((await call("admin", "DELETE", "/ui-review/projects/acme.forms", { requestId: "p-delete", expectedVersion: 2 })).status, 200);
   assert.equal((await call("read_only", "GET", "/ui-review/projects/acme.forms")).status, 404);
 

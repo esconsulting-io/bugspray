@@ -211,6 +211,7 @@ async function runSelfCheck() {
     }
     const unknown = await client.callTool({ name: "review_ui", arguments: { project: "unknown", evidence: table.working } });
     assert(unknown.isError);
+    if (!workerUrl) assert.match(JSON.stringify(unknown.content), /No UI review project \W+unknown\W+ exists.*\.bugspray\/ui-review\.json.*Available projects: \w/);
     if (!workerUrl) await checkManifestRules();
 
     async function checkManifestRules() {

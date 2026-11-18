@@ -1,12 +1,19 @@
-import { createUiReviewProjectSchema, deleteUiReviewProjectSchema, updateUiReviewProjectSchema, type ProjectDesignRule, type RuleSetRef, type UiReviewProject } from "../../shared/design-rule-sets.js";
+import {
+  createUiReviewProjectSchema, deleteUiReviewProjectSchema, repositoryNameSchema, UI_REVIEW_PROJECT_REPOSITORY_LIMIT, updateUiReviewProjectSchema,
+  type ProjectDesignRule, type RuleSetRef, type UiReviewProject
+} from "../../shared/design-rule-sets.js";
 import { CatalogError, parseCatalog } from "./catalog-common.js";
+import { nowIso } from "./utils.js";
 import type { CatalogCommand, CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
 import { designRuleAuthor, type DesignRuleContext, type DesignRules, type ProjectRuleSets } from "./design-rule-types.js";
 import { designRuleHash, editStamps, ruleSetRepository } from "./design-rules-content.js";
 import { linkedRows, type designRuleReads } from "./design-rules-read.js";
 import type { designRuleWriter, MutationAttempt } from "./design-rules-write.js";
 
-type ProjectApi = Pick<DesignRules, "countProjects" | "listProjects" | "getProject" | "createProject" | "updateProject" | "deleteProject" | "listProjectRules" | "loadProjectRuleSets">;
+type ProjectApi = Pick<DesignRules, "countProjects" | "listProjects" | "getProject" | "createProject" | "updateProject" | "deleteProject" | "listProjectRules" |
+  "loadProjectRuleSets" | "recordProjectRepository">;
+// Newest first; the repository breaks a same-millisecond tie so reads and the prune agree.
+const repositoryOrder = "last_seen_at DESC, repository";
 
 export function designRuleProjects(store: CatalogStore, context: DesignRuleContext, reads: ReturnType<typeof designRuleReads>,
   writer: ReturnType<typeof designRuleWriter>, requireAdmin: () => void): ProjectApi {
@@ -14,10 +21,14 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
     if (!rows.length) return [];
     const sets = await linkedRows(store, `SELECT ps.project_id, ps.position, s.id, s.name FROM ui_review_project_rule_sets ps
       JOIN design_rule_sets s ON s.id = ps.rule_set_id`, "ps.project_id", "ps.position", rows);
+    const repositories = await linkedRows(store, "SELECT project_id, repository, last_seen_at FROM ui_review_project_repositories", "project_id", repositoryOrder, rows);
     return rows.map(row => ({
       id: String(row.id), key: String(row.key), name: String(row.name),
       ruleSets: sets.filter(set => set.project_id === row.id).map(set => ({ id: String(set.id), name: String(set.name), position: Number(set.position) })),
-      clefMinConfidence: row.clef_min_confidence === null ? null : Number(row.clef_min_confidence), ...editStamps(row)
+      clefMinConfidence: row.clef_min_confidence === null ? null : Number(row.clef_min_confidence),
+      repositories: repositories.filter(item => item.project_id === row.id).slice(0, UI_REVIEW_PROJECT_REPOSITORY_LIMIT)
+        .map(item => ({ repository: String(item.repository), lastSeenAt: String(item.last_seen_at) })),
+      ...editStamps(row)
     }));
   }
   async function projectRow(key: string) {
@@ -110,6 +121,7 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
       const input = parseCatalog(deleteUiReviewProjectSchema, raw);
       return changeProject("delete_project", key, input, input, "", [], (id, attempt) => [
         { sql: `DELETE FROM ui_review_project_rule_sets WHERE project_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] },
+        { sql: `DELETE FROM ui_review_project_repositories WHERE project_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] },
         { sql: `DELETE FROM ui_review_projects WHERE id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] }
       ]);
     },
@@ -138,6 +150,17 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
         if (row.rule_id !== null) set.rules.push({ rule: reads.storedDesignRule(set, row).rule, revisionId: String(row.revision_id) });
       }
       return { project, ruleSets };
+    },
+    async recordProjectRepository(key, raw) {
+      const repository = parseCatalog(repositoryNameSchema, raw).toLowerCase();
+      const project = "(SELECT id FROM ui_review_projects WHERE key = ?)";
+      await store.batch([
+        { sql: `INSERT INTO ui_review_project_repositories (project_id, repository, last_seen_at) SELECT id, ?, ? FROM ui_review_projects WHERE key = ?
+          ON CONFLICT(project_id, repository) DO UPDATE SET last_seen_at = excluded.last_seen_at`, values: [repository, nowIso(), key] },
+        { sql: `DELETE FROM ui_review_project_repositories WHERE project_id = ${project} AND repository NOT IN
+          (SELECT repository FROM ui_review_project_repositories WHERE project_id = ${project} ORDER BY ${repositoryOrder} LIMIT ?)`,
+        values: [key, key, UI_REVIEW_PROJECT_REPOSITORY_LIMIT] }
+      ]);
     }
   };
 }

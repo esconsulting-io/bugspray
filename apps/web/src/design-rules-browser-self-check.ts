@@ -56,12 +56,14 @@ class DesignRuleFake {
     });
     this.ruleSets = [
       set("rs-core", "core", { repository: "example/design", repositoryId: 7, path: "rules/core.json" }),
-      set("rs-app", "app", { repository: "example/web", repositoryId: 11, path: "design/rules.json", branch: "main" })
+      set("rs-app", "app", { repository: "example/web", repositoryId: 11, path: "design/rules.json", branch: "main" }),
+      set("rs-tokens", "tokens", { repository: "example/design", repositoryId: 7, path: "rules/tokens.json" })
     ];
     const lastExport = { revisionId: "rev-1", commit: "b".repeat(40), blobSha: "c".repeat(40), branch: "main", exportedAt: now, author };
     this.exportStates = {
       "rs-core": { status: "repository_changed", lastExport, repository: { commit: "d".repeat(40), blobSha: "e".repeat(40), checkedAt: now } },
-      "rs-app": { status: "in_sync", lastExport, repository: { commit: "b".repeat(40), blobSha: "c".repeat(40), checkedAt: now } }
+      "rs-app": { status: "in_sync", lastExport, repository: { commit: "b".repeat(40), blobSha: "c".repeat(40), checkedAt: now } },
+      "rs-tokens": { status: "behind", lastExport, repository: { commit: "b".repeat(40), blobSha: "c".repeat(40), checkedAt: now } }
     };
     this.seed("rs-core", [judgeRule("dialogs/primary-action", "Dialogs name their primary action."), probeRule, lintRule]);
     this.seed("rs-app", [judgeRule("dialogs/primary-action", "App dialogs end with a verb.", ["Modal"]), tableRule]);
@@ -146,7 +148,7 @@ class DesignRuleFake {
       if (segments.length === 2 && method === "POST") {
         const project: UiReviewProject = {
           id: `project-${this.projects.length + 1}`, key: String(body.key), name: String(body.name), version: 1, author, createdAt: now, updatedAt: now,
-          clefMinConfidence: (body.clefMinConfidence as number | null) ?? null,
+          clefMinConfidence: (body.clefMinConfidence as number | null) ?? null, repositories: [],
           ruleSets: (body.ruleSets as string[]).map((id, position) => ({ ...this.ref(id), position }))
         };
         this.projects.push(project);
@@ -190,6 +192,17 @@ class DesignRuleFake {
     return missing();
   }
 
+  /** A project that repositories have already reviewed against through their project link, most recent first. */
+  addLinkedProject() {
+    const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const repositories = ["example/marketing-site", "example/docs", "example/storybook", "example/email-templates", "example/legacy-admin"]
+      .map((repository, index) => ({ repository, lastSeenAt: minutesAgo([5, 120, 60 * 26, 60 * 24 * 8, 60 * 24 * 40][index]) }));
+    this.projects.push({
+      id: `project-${this.projects.length + 1}`, key: "marketing", name: "Marketing site", version: 1, author, createdAt: now, updatedAt: now,
+      clefMinConfidence: null, repositories, ruleSets: [{ ...this.ref("rs-core"), position: 0 }]
+    });
+  }
+
   /** Simulates a concurrent edit from another session. */
   editElsewhere(ruleSet: string, ruleId: string, summary: string) {
     const current = this.rules.get(ruleSet)!.find((stored) => stored.rule.id === ruleId)!;
@@ -214,6 +227,24 @@ async function choose(page: Page, scope: Page | Locator, name: string, option: s
   await listbox.getByRole("option", { name: option, exact: true }).click();
 }
 
+/** The tone of the status badge in the rule sets row that shows `label`. */
+async function badgeTone(page: Page, label: string) {
+  const badge = page.getByRole("table", { name: "Design rule sets" }).locator("acorn-badge").filter({ hasText: label });
+  await expect(badge).toHaveCount(1);
+  return badge.evaluate((element) => element.getAttribute("tone") ?? (element as HTMLElement & { tone?: string }).tone ?? null);
+}
+
+const pageDescription = "Choose the design rules review_ui and select_ui_rules apply for each project. Repositories connect with a project link; a rule set’s repository file is an optional read-only snapshot you export by hand.";
+const projectLink = (key: string) => `{\n  "version": 1,\n  "project": "${key}"\n}\n`;
+/** The shown project link is the exact file text, without its final newline. */
+const expectSnippet = (snippet: Locator, key: string) => expect.poll(() => snippet.textContent()).toBe(projectLink(key).trimEnd());
+
+/** Opens a project row's overflow menu and chooses an action. */
+async function projectAction(page: Page, key: string, action: string) {
+  await page.getByRole("button", { name: `Actions for project ${key}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
 const horizontalOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 
 async function assertNoAddedOverflow(page: Page, label: string, shellOverflow: number) {
@@ -236,9 +267,17 @@ async function mockFlow(base: string, page: Page) {
   await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toBeVisible();
   await expect(page.getByRole("table", { name: /BUGSPRAY_UI_REVIEW_PROJECTS/ })).toContainText("legacy-web");
   await expect(page.getByRole("button", { name: "Import configured projects" })).toBeVisible();
-  await expect(page.getByText("The repository file differs from the latest export.").first()).toBeVisible();
+  await expect(page.getByText(pageDescription)).toBeVisible();
+  // The repository file is an optional snapshot: differences from it are informational, never a warning.
+  await expect(page.getByText("The repository file was edited after the latest export. Rules here are unaffected.")).toBeVisible();
+  await expect(page.getByText("Revisions since the last export; export when you want the snapshot updated.")).toBeVisible();
+  await expect(page.getByText("Some rule sets differ from their repository files.")).toHaveCount(0);
+  assert.equal(await badgeTone(page, "Repository changed"), "neutral");
+  assert.equal(await badgeTone(page, "Unexported changes"), "neutral");
   await expect(page.getByRole("table", { name: "Design rule sets" })).toContainText("In sync");
   await shoot(page, "settings-environment-fallback");
+  await page.getByRole("table", { name: "Design rule sets" }).scrollIntoViewIfNeeded();
+  await shoot(page, "settings-rule-sets");
 
   // Import dialog: client validation names the fields before anything is sent.
   await page.getByRole("button", { name: "Import from repository" }).click();
@@ -258,7 +297,19 @@ async function mockFlow(base: string, page: Page) {
   // Create a project, choosing sets and ordering them with the keyboard (core first).
   await page.getByRole("button", { name: "New project" }).click();
   const projectDialog = page.getByRole("dialog", { name: "New project" });
+  // The project link follows the typed key; with no key yet it shows a placeholder and cannot be copied.
+  const linkSnippet = projectDialog.getByLabel("Contents of .bugspray/ui-review.json");
+  const copyLink = projectDialog.getByRole("button", { name: "Copy project link" });
+  await expect(projectDialog.getByRole("heading", { name: "Project link .bugspray/ui-review.json" })).toBeVisible();
+  await expect(projectDialog.getByText("Commit this file to each repository that reviews against this project. It holds only the key; rules stay here.")).toBeVisible();
+  await expectSnippet(linkSnippet, "<project key>");
+  await expect(copyLink).toBeDisabled();
   await projectDialog.getByRole("textbox", { name: "Project key" }).fill("web-app");
+  await expectSnippet(linkSnippet, "web-app");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+  await copyLink.click();
+  await expect(projectDialog.getByRole("status").filter({ hasText: "Project link copied." })).toHaveCount(1);
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), projectLink("web-app"));
   await projectDialog.getByRole("textbox", { name: "Name" }).fill("Web app");
   await projectDialog.getByRole("button", { name: "Create project" }).click();
   await expect(projectDialog.getByText("Choose at least one rule set.")).toBeVisible();
@@ -280,7 +331,35 @@ async function mockFlow(base: string, page: Page) {
   await expect(page.getByRole("status").filter({ hasText: "Created project web-app." })).toBeVisible();
   await expect(page.getByRole("table", { name: "UI review projects" })).toContainText("Web app");
   await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toHaveCount(0);
+
+  // Project rows list the repositories that recently reviewed through their project link.
+  const projectsTable = page.getByRole("table", { name: "UI review projects" });
+  await expect(projectsTable.getByRole("row").filter({ hasText: "Web app" })).toContainText("None yet");
+  fake.addLinkedProject();
+  await page.reload();
+  const linkedRow = projectsTable.getByRole("row").filter({ hasText: "Marketing site" });
+  const recent = linkedRow.getByRole("list", { name: "Repositories recently reviewed against Marketing site" });
+  await expect(recent.getByRole("listitem")).toHaveText([/example\/marketing-site/, /example\/docs/, /example\/storybook/, "+2 more"]);
+  await expect(recent.locator("time").first()).toHaveAttribute("datetime", fake.projects[1].repositories[0].lastSeenAt);
+  await expect(linkedRow).not.toContainText("example/email-templates");
   await shoot(page, "settings-projects");
+
+  // The edit dialog shows the project link and every recorded repository with its last-seen time.
+  await projectAction(page, "marketing", "Edit project");
+  const editProject = page.getByRole("dialog", { name: "Edit project" });
+  await expectSnippet(editProject.getByLabel("Contents of .bugspray/ui-review.json"), "marketing");
+  await expect(editProject.getByRole("button", { name: "Copy project link" })).toBeEnabled();
+  const linked = editProject.getByRole("region", { name: "Repositories using this project" }).getByRole("listitem");
+  await expect(linked).toHaveCount(5);
+  await expect(linked.first()).toContainText(/example\/marketing-site\s*Last seen/);
+  await expect(linked.last()).toContainText("example/legacy-admin");
+  await shoot(page, "settings-project-edit");
+  await page.keyboard.press("Escape");
+  await expect(editProject).toHaveCount(0);
+  await projectAction(page, "web-app", "Edit project");
+  await expect(editProject.getByText("No repository has reviewed against this project yet.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(editProject).toHaveCount(0);
 
   // Rules list: every rule, the duplicate marked hidden, filters kept in the URL.
   await page.goto(`${base}/next/rules`);
@@ -382,6 +461,13 @@ async function mockFlow(base: string, page: Page) {
   await assertNoAddedOverflow(page, "UI review settings", shellOverflow);
   console.log(`390px: the shell overflows by ${shellOverflow}px; the design rule pages add none`);
   await shoot(page, "settings-narrow");
+  // The row menu sits past the table's scroll edge at this width, so open it from the keyboard.
+  await page.getByRole("button", { name: "Actions for project marketing", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("menuitem", { name: "Edit project", exact: true }).dispatchEvent("click");
+  await expect(page.getByRole("dialog", { name: "Edit project" }).getByLabel("Contents of .bugspray/ui-review.json")).toBeVisible();
+  await assertNoAddedOverflow(page, "Project dialog", shellOverflow);
+  await shoot(page, "settings-narrow-project-dialog");
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -448,6 +534,8 @@ async function realFlow(base: string, page: Page) {
   await expect(page.getByRole("table", { name: "UI review projects" })).toContainText("Web app");
   await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toHaveCount(0);
   const project = await call<UiReviewProject>(base, "GET", "ui-review/projects/web-app");
+  assert.deepEqual(project.repositories, [], "a new project has no recorded repositories");
+  await expect(page.getByRole("table", { name: "UI review projects" }).getByRole("row").filter({ hasText: "Web app" })).toContainText("None yet");
   assert.deepEqual([...project.ruleSets].sort((a, b) => a.position - b.position).map((ruleSet) => ruleSet.id), [ids.core, ids.app]);
   await shoot(page, "real-settings-projects");
 

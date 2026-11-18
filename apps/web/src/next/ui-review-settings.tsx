@@ -2,6 +2,8 @@ import {
   createRuleSetSchema,
   createUiReviewProjectSchema,
   importRuleSetSchema,
+  UI_REVIEW_PROJECT_LINK_PATH,
+  uiReviewProjectLinkSnippet,
   type DesignRuleMutation,
   type ProjectDesignRuleList,
   type RuleRevision,
@@ -9,9 +11,10 @@ import {
   type RuleSetSummary,
   type StoredDesignRule,
   type UiReviewProject,
-  type UiReviewProjectList
+  type UiReviewProjectList,
+  type UiReviewProjectRepository
 } from "@shared/design-rule-sets";
-import { ArrowDown, ArrowUp, Check, Download, Plus, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, Download, Plus, Upload, X } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import type { ZodType } from "zod";
 import { Link } from "react-router-dom";
@@ -111,13 +114,12 @@ const exportPresentation: Record<RuleSetExportState["status"], { label: string; 
   not_bound: { label: "Not bound", tone: "neutral", detail: "No repository file is linked to this set." },
   never_exported: { label: "Never exported", tone: "neutral", detail: "The set has not been written to its repository file yet." },
   in_sync: { label: "In sync", tone: "success" },
-  behind: { label: "Unexported changes", tone: "warning", detail: "The set has revisions after the latest export." },
-  repository_changed: { label: "Repository changed", tone: "danger", detail: "The repository file differs from the latest export." },
+  // The repository file is an optional read-only snapshot, so differences from it are informational.
+  behind: { label: "Unexported changes", tone: "neutral", detail: "Revisions since the last export; export when you want the snapshot updated." },
+  repository_changed: { label: "Repository changed", tone: "neutral", detail: "The repository file was edited after the latest export. Rules here are unaffected." },
   missing: { label: "File missing", tone: "danger", detail: "The repository file no longer exists." },
   unknown: { label: "Unknown", tone: "neutral", detail: "GitHub could not be read." }
 };
-
-const drifted = (state: RuleSetExportState) => state.status === "repository_changed" || state.status === "missing" || state.status === "behind";
 
 /* ----------------------------------------------------------------------------------------------
  * Section
@@ -161,7 +163,7 @@ export function UiReviewSection() {
 
   return (
     <div className="flex max-w-[960px] flex-col gap-6">
-      <PageHeading title="UI review" description="Choose the design rules review_ui and select_ui_rules apply for each project, and keep rule sets in step with their repositories." />
+      <PageHeading title="UI review" description="Choose the design rules review_ui and select_ui_rules apply for each project. Repositories connect with a project link; a rule set’s repository file is an optional read-only snapshot you export by hand." />
       {confirmation && <p role="status" className="flex items-center gap-2 text-sm text-green-800"><Check aria-hidden="true" className="h-4 w-4 shrink-0" />{confirmation}</p>}
       {body}
       {data && task?.kind === "project" && <ProjectDialog project={task.project} ruleSets={data.ruleSets.items} onClose={() => setTask(null)} onSaved={finish} />}
@@ -197,6 +199,29 @@ function RuleSetChips({ project }: { project: UiReviewProject }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+const RECENT_REPOSITORIES_SHOWN = 3;
+
+const SeenAt = ({ at }: { at: string }) => <time dateTime={at} title={formatDateTime(at)}>{formatRelativeTime(at)}</time>;
+
+/** The repositories that most recently reviewed against a project through its project link. */
+function RecentRepositories({ project }: { project: UiReviewProject }) {
+  const repositories = project.repositories ?? [];
+  if (!repositories.length) return <span className={`text-[13px] ${secondaryText}`}>None yet</span>;
+  const shown = repositories.slice(0, RECENT_REPOSITORIES_SHOWN);
+  const more = repositories.slice(RECENT_REPOSITORIES_SHOWN);
+  return (
+    <ul aria-label={`Repositories recently reviewed against ${project.name}`} className="flex min-w-0 flex-col gap-0.5 py-2 text-[13px] leading-[18px]">
+      {shown.map((entry) => (
+        <li key={entry.repository} className="flex min-w-0 items-baseline gap-1.5">
+          <span className="truncate" title={entry.repository}>{entry.repository}</span>
+          <span className={`shrink-0 text-xs ${secondaryText}`}><SeenAt at={entry.lastSeenAt} /></span>
+        </li>
+      ))}
+      {more.length > 0 && <li className={`text-xs ${secondaryText}`} title={more.map((entry) => entry.repository).join(", ")}>+{more.length} more</li>}
+    </ul>
   );
 }
 
@@ -251,7 +276,8 @@ function ProjectsPanel({ list, ruleSets, onOpen, onImported }: {
       {list.source === "database" && (
         <ManagementTable
           caption="UI review projects"
-          columns={[{ label: "Project" }, { label: "Rule sets, in precedence order", width: "42%" }, { label: "Clef confidence", width: "140px", end: true }, { label: "Actions", width: "56px", hidden: true }]}
+          minWidth="760px"
+          columns={[{ label: "Project" }, { label: "Rule sets, in precedence order", width: "27%" }, { label: "Recent repositories", width: "32%" }, { label: "Clef confidence", width: "128px", end: true }, { label: "Actions", width: "56px", hidden: true }]}
         >
           {list.projects.map((project) => (
             <tr key={project.id}>
@@ -262,6 +288,7 @@ function ProjectsPanel({ list, ruleSets, onOpen, onImported }: {
                 </div>
               </th>
               <td><RuleSetChips project={project} /></td>
+              <td><RecentRepositories project={project} /></td>
               <td data-end className="text-[13px]">{confidenceLabel(project.clefMinConfidence)}</td>
               <td data-end>
                 {canAdminister && (
@@ -349,7 +376,6 @@ function ExportCell({ read }: { read: StatusRead & { checking: boolean } }) {
 function RuleSetsPanel({ list, onOpen }: { list: RuleSetList; onOpen: (task: OpenTask) => void }) {
   const status = useExportStatuses(list.items);
   const canAdminister = list.capabilities.canAdminister;
-  const driftedSets = list.items.filter((ruleSet) => { const state = status(ruleSet).state; return Boolean(ruleSet.repository && state && drifted(state)); });
   const actions = canAdminister && (
     <>
       <AcornButton icon={<Download className="h-3.5 w-3.5" />} onClick={() => onOpen({ kind: "import" })}>Import from repository</AcornButton>
@@ -358,14 +384,7 @@ function RuleSetsPanel({ list, onOpen }: { list: RuleSetList; onOpen: (task: Ope
   );
 
   return (
-    <SettingsPanel label="Rule sets" description="Rules are edited here and saved as revisions; export writes a set back to its repository file." actions={actions}>
-      {driftedSets.length > 0 && (
-        <Callout tone="warning" title="Some rule sets differ from their repository files.">
-          <ul className="flex flex-col gap-0.5">
-            {driftedSets.map((ruleSet) => <li key={ruleSet.id}><strong>{ruleSet.name}</strong>: {exportPresentation[status(ruleSet).state!.status].detail}</li>)}
-          </ul>
-        </Callout>
-      )}
+    <SettingsPanel label="Rule sets" description="Rules are edited here and saved as revisions. Export writes an optional read-only snapshot to the set’s repository file." actions={actions}>
       {!list.items.length ? (
         <acorn-empty-state variant="panel">
           <h3 slot="heading" className="text-sm font-medium">No rule sets</h3>
@@ -482,6 +501,8 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
         <FormText id={`${uid}-key`} label="Project key" mono value={key} onChange={setKey} readOnly={Boolean(project)} maxLength={80} required error={check.message("key")} help="Lowercase letters, digits, dots, underscores and hyphens." />
         <FormText id={`${uid}-name`} label="Name" value={name} onChange={setName} maxLength={200} required error={check.message("name")} />
       </div>
+      <ProjectLink uid={uid} projectKey={key.trim()} />
+      {project && <LinkedRepositories uid={uid} repositories={project.repositories ?? []} />}
       <RuleSetOrder uid={uid} ruleSets={ruleSets} chosen={chosen} onChange={(ids) => { setChosen(ids); if (ids.length) check.clear("ruleSets"); }} error={check.message("ruleSets")} />
       <FormText
         id={`${uid}-clefMinConfidence`}
@@ -498,6 +519,61 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
         help={`Judge verdicts below this confidence stay unverified. From 0.5 to 0.99; leave empty for the default ${DEFAULT_CLEF_CONFIDENCE}.`}
       />
     </ModalForm>
+  );
+}
+
+/** The project link file to commit to each repository that reviews against this project, with a copy control. */
+function ProjectLink({ uid, projectKey }: { uid: string; projectKey: string }) {
+  const [copied, setCopied] = useState<"" | "copied" | "failed">("");
+  // Shown without the file's final newline, which would only add an empty line to the block; copying keeps it.
+  const snippet = uiReviewProjectLinkSnippet(projectKey || "<project key>").trimEnd();
+  useEffect(() => setCopied(""), [projectKey]);
+  async function copy() {
+    try { await navigator.clipboard.writeText(uiReviewProjectLinkSnippet(projectKey)); setCopied("copied"); }
+    catch { setCopied("failed"); }
+  }
+  return (
+    <section aria-labelledby={`${uid}-link-label`} className="flex flex-col gap-1.5">
+      <div className="flex items-start justify-between gap-2">
+        <h3 id={`${uid}-link-label`} className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-sm font-medium leading-5">
+          Project link <code className={`bugspray-next-mono text-[13px] font-normal ${secondaryText}`}>{UI_REVIEW_PROJECT_LINK_PATH}</code>
+        </h3>
+        <span className="shrink-0"><AcornButton
+          variant="ghost"
+          size="xs"
+          label="Copy project link"
+          disabled={!projectKey}
+          icon={copied === "copied" ? <Check className="h-3.5 w-3.5 text-green-700" /> : <Copy className="h-3.5 w-3.5" />}
+          onClick={() => void copy()}
+        >
+          Copy
+        </AcornButton></span>
+      </div>
+      <p id={`${uid}-link-help`} className={`text-xs leading-4 ${secondaryText}`}>Commit this file to each repository that reviews against this project. It holds only the key; rules stay here.</p>
+      <pre aria-label={`Contents of ${UI_REVIEW_PROJECT_LINK_PATH}`} aria-describedby={`${uid}-link-help`} className={`bugspray-next-mono overflow-x-auto rounded-lg border border-[#e5e5e5] bg-[#fafafa] px-3 py-2 text-[13px] leading-[18px] ${projectKey ? "" : secondaryText}`}>{snippet}</pre>
+      <p role="status" className={`text-xs leading-4 ${copied === "failed" ? "text-red-700" : "sr-only"}`}>
+        {copied === "copied" ? "Project link copied." : copied === "failed" ? "Could not use the clipboard. Select the text above and copy it." : ""}
+      </p>
+    </section>
+  );
+}
+
+/** Repositories recorded when their project link named this project, most recently seen first. */
+function LinkedRepositories({ uid, repositories }: { uid: string; repositories: UiReviewProjectRepository[] }) {
+  return (
+    <section aria-labelledby={`${uid}-repositories-label`} className="flex flex-col gap-1.5">
+      <h3 id={`${uid}-repositories-label`} className="text-sm font-medium leading-5">Repositories using this project</h3>
+      {repositories.length ? (
+        <ul className="flex flex-col overflow-hidden rounded-lg border border-[#e5e5e5]">
+          {repositories.map((entry) => (
+            <li key={entry.repository} className="flex min-w-0 items-baseline justify-between gap-3 border-b border-[#e5e5e5] px-3 py-1.5 text-[13px] leading-[18px] last:border-b-0">
+              <span className="min-w-0 truncate" title={entry.repository}>{entry.repository}</span>
+              <span className={`shrink-0 text-xs ${secondaryText}`}>Last seen <SeenAt at={entry.lastSeenAt} /></span>
+            </li>
+          ))}
+        </ul>
+      ) : <p className={`text-[13px] leading-[18px] ${secondaryText}`}>No repository has reviewed against this project yet.</p>}
+    </section>
   );
 }
 
@@ -679,8 +755,11 @@ function ExportDialog({ ruleSet, state, onClose, onSaved }: { ruleSet: RuleSetSu
       onSubmit={() => void save()}
     >
       {inSync && <Callout tone="neutral" title="Already in sync."><p>The repository file matches the latest revision.</p></Callout>}
-      {(state.status === "repository_changed" || state.status === "missing") && (
-        <Callout tone="warning" title={exportPresentation[state.status].detail}><p>Exporting replaces the repository file with this set’s latest revision. Import first to keep repository edits.</p></Callout>
+      {state.status === "repository_changed" && (
+        <Callout tone="warning" title="Exporting overwrites edits made in the repository."><p>The repository file was edited after the latest export. Exporting replaces it with this set’s latest revision; import first to keep those edits.</p></Callout>
+      )}
+      {state.status === "missing" && (
+        <Callout tone="warning" title={exportPresentation.missing.detail}><p>Exporting writes the file again from this set’s latest revision.</p></Callout>
       )}
       <FormText id={`${uid}-message`} label="Commit message (optional)" value={message} onChange={setMessage} maxLength={200} placeholder={`Update ${repository.path}`} />
       <p className={`flex items-center gap-1.5 text-[13px] leading-[18px] ${secondaryText}`}><Upload aria-hidden="true" className="h-3.5 w-3.5" />{ruleSet.ruleCount} rules from revision {ruleSet.headRevisionId ? <code className="bugspray-next-mono">{ruleSet.headRevisionId}</code> : "none"}</p>

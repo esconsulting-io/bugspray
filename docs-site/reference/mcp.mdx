@@ -16,7 +16,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | History and bounded retrieval | `list_workflow_definitions`, `get_workflow_definition`, `resolve_current_workflows`, `resolve_workflow_definitions` |
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
-| Local UI review | `select_ui_rules`, `review_ui` (hosted workspaces) |
+| Local UI review | `list_ui_review_projects`, `select_ui_rules`, `review_ui` (hosted workspaces) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -37,12 +37,14 @@ Until the workspace creates its first UI review project, Bugspray falls back to 
 
 The rules decide which of them apply, not the agent. Each rule's `appliesTo` names the files, design-system components and surfaces it covers; Bugspray matches that against a description of your change with plain code, the way CI picks tests from changed paths.
 
-Describe the change with the plugin script instead of by hand. It reads `git diff` against the merge base plus untracked files and prints the `change` argument:
+Describe the change with the plugin script instead of by hand. It reads `git diff` against the merge base plus untracked files, the repository's [project link](/guides/ai-agents#connect-your-repo-to-ui-review) `.bugspray/ui-review.json`, and the `origin` remote. It prints `project`, `repository` (`owner/name`) and the `change` argument; pass all three unchanged:
 
 ```bash
 node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main
-# {"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true}
+# {"project":"acorn-app","repository":"example-org/acorn-app","change":{"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true}}
 ```
+
+A missing or invalid project link makes the script exit non-zero with instructions to create the file; call `list_ui_review_projects` for the available keys. The project link holds only `version: 1` and `project`. It is unrelated to a rule set's repository file, the optional `rules.json` snapshot an administrator imports a set from or exports it to.
 
 - `components`: Acorn components the changed files render (`<AcornButton>`, `<acorn-button>`) or import from an `@esconsulting-io/acorn-ui-*` package, without the `Acorn` prefix. Type-only imports do not count. The whole file counts, not just the changed lines.
 - `surfaces`: derived from components with the script's documented `SURFACES` map (for example `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`).
@@ -53,9 +55,12 @@ node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main
 ```ts
 await client.callTool({ name: "select_ui_rules", arguments: {
   project: "acorn-app",
+  repository: "example-org/acorn-app",
   change: { changedFiles: ["src/views/Webhooks.vue"], components: ["Table", "ConfirmationDialog"], surfaces: ["table"] }
 } });
 ```
+
+`select_ui_rules` and `review_ui` take an optional top-level `repository`: the `owner/name` whose project link named `project`. It is not `manifests[].repository`, which names the repository a rule set is bound to. Bugspray records each repository, lowercased, with when it was last seen against the project; `list_ui_review_projects` returns up to 10 as `repositories`, most recent first, and Settings → UI review shows them. An unknown `project` is refused with an error that names `.bugspray/ui-review.json` and lists the available keys.
 
 The response groups the selected rules by tier. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions:
 
@@ -97,7 +102,7 @@ await capture.readText("action-label", confirmation.getByRole("button", { name: 
 await capture.readText("confirmation-body", confirmation.locator("p"));
 await capture.readImage("confirmation", confirmation); // only for rules that list requiredImages
 await client.callTool({ name: "review_ui", arguments: {
-  project: "acorn-app", change, evidence: await capture.evidence()
+  project: "acorn-app", repository: "example-org/acorn-app", change, evidence: await capture.evidence()
 } });
 ```
 
@@ -105,7 +110,7 @@ await client.callTool({ name: "review_ui", arguments: {
 
 ### Review
 
-`review_ui` takes the project, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
+`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
 - `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
@@ -123,7 +128,7 @@ Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/worker
 
 ### Configure projects
 
-Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument), its rule sets in precedence order, and an optional `clefMinConfidence` (0.5 to 0.99).
+Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument; lowercase letters, digits, dots, underscores and hyphens, up to 80 characters), its rule sets in precedence order, and an optional `clefMinConfidence` (0.5 to 0.99). The project form shows the project link snippet to commit as `.bugspray/ui-review.json`.
 
 The `uiReviewProjects` tenant manifest is the fallback used only while the database has no project. Each fallback project has an `id`, an optional `clefMinConfidence`, and `manifests`, `rules`, or both:
 

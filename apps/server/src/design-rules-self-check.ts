@@ -198,11 +198,19 @@ export async function checkDesignRules(store: CatalogStore) {
   const after = await reader.getProject("billing");
   assert.deepEqual(after.ruleSets.map(set => [set.name, set.position]), [["billing-ui", 0], ["acorn-ui", 1]]); assert.equal(after.clefMinConfidence, null);
   assert.equal((await reader.listProjectRules("billing")).items.find(item => item.ruleSet.id === coreId && item.rule.id === "forms/label")?.hiddenBy?.name, "billing-ui");
+  // Recording needs no role and no request ID; an unknown key records nothing.
+  assert.deepEqual(after.repositories, []);
+  await once(reader.recordProjectRepository("billing", "Acme/Billing"));
+  await reader.recordProjectRepository("missing", "acme/billing");
+  await rejects(reader.recordProjectRepository("billing", "not a repository"), "validation", 400);
+  assert.deepEqual((await reader.getProject("billing")).repositories.map(item => item.repository), ["acme/billing"]);
+  assert.equal(await count("ui_review_project_repositories"), 1);
   await rejects(admin.deleteProject("billing", { requestId: "p-del-stale", expectedVersion: 1 }), "version_conflict", 409);
   await once(admin.deleteProject("billing", { requestId: "p-del", expectedVersion: 2 }));
   assert.equal((await admin.deleteProject("billing", { requestId: "p-del", expectedVersion: 2 })).replayed, true);
   await rejects(reader.getProject("billing"), "not_found", 404);
   assert.equal(await count("ui_review_project_rule_sets"), 0);
+  assert.equal(await count("ui_review_project_repositories"), 0, "the delete removes the project's repositories");
 
   // A long history pages with bounded reads.
   let head = (await reader.getRule(coreId, "forms/errors")).revisionId;

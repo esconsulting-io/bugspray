@@ -98,6 +98,7 @@ const surfaceCoverageStateMigration = await readFile(
   path.join(rootDir, "migrations/0042_surface_coverage_state.sql"), "utf8"
 );
 const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/0062_design_rule_sets.sql"), "utf8");
+const projectRepositoriesMigration = await readFile(path.join(rootDir, "migrations/0063_ui_review_project_repositories.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -615,6 +616,19 @@ assert.ok(
   database.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'design_rule_revision_changes_rule'").get(),
   "rule history reads are indexed by rule set, rule and sequence"
 );
+
+// Project repositories are keyed by project and repository, re-run safely, and go with their project.
+database.exec(projectRepositoriesMigration);
+database.exec(projectRepositoriesMigration);
+database.prepare(`INSERT INTO ui_review_projects (id, key, name, version, author, created_at, updated_at)
+  VALUES ('prj_web', 'acme.web', 'Web', 1, 'admin', ?, ?)`).run(timestamp, timestamp);
+database.prepare("INSERT INTO ui_review_project_repositories (project_id, repository, last_seen_at) VALUES ('prj_web', 'acme/web', ?)").run(timestamp);
+assert.throws(() => database.prepare("INSERT INTO ui_review_project_repositories (project_id, repository, last_seen_at) VALUES ('prj_web', 'acme/web', ?)")
+  .run(timestamp), "a repository is recorded once per project");
+assert.throws(() => database.prepare("INSERT INTO ui_review_project_repositories (project_id, repository, last_seen_at) VALUES ('prj_gone', 'acme/web', ?)")
+  .run(timestamp), "a repository belongs to an existing project");
+database.prepare("DELETE FROM ui_review_projects WHERE id = 'prj_web'").run();
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ui_review_project_repositories").get()?.count, 0, "deleting a project deletes its repositories");
 
 database.close();
 

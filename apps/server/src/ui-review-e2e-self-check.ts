@@ -18,6 +18,7 @@ import path from "node:path";
 import { chromium, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSnippet } from "../../shared/design-rule-sets.js";
 import { ruleSelectionChangeSchema } from "../../shared/design-rules.js";
 import { listenSelfCheckApp } from "./mcp-gateway-self-check-helpers.js";
 import { createHostedUiReview } from "./ui-review-hosted.js";
@@ -55,7 +56,9 @@ import type { AcornTableProps } from '@esconsulting-io/acorn-ui-vue'
 </style>
 `;
 
-const change = await describeInScratchRepository();
+const described = await describeInScratchRepository();
+const { change } = described;
+assert.deepEqual([described.project, described.repository], ["acorn-app", "acme/webhooks"], "project and repository come from the project link and origin");
 assert.deepEqual(change, {
   changedFiles: ["src/views/Webhooks.vue", "src/views/webhooks.ts"],
   components: ["Button", "ConfirmationDialog"],
@@ -95,8 +98,10 @@ try {
 
   // 2. Which rules apply: decided by the manifest's appliesTo, not by the agent.
   type Selected = { id: string; instructions: { probeId?: string; canonical?: boolean; command?: string | null } };
-  const selection = await tool<{ tiers: Record<"lint" | "probe" | "judge" | "agent", Selected[]>; collect: { text: string[]; images: string[] } }>(
-    "select_ui_rules", { project: "acorn-app", change, manifests });
+  // project, repository and change are passed exactly as the script printed them.
+  const selection = await tool<{ project: string; repository: string; tiers: Record<"lint" | "probe" | "judge" | "agent", Selected[]>; collect: { text: string[]; images: string[] } }>(
+    "select_ui_rules", { ...described, manifests });
+  assert.deepEqual([selection.project, selection.repository], [described.project, described.repository]);
   const tierIds = Object.fromEntries(Object.entries(selection.tiers).map(([tier, rules]) => [tier, rules.map(rule => rule.id)]));
   assert.deepEqual(tierIds, {
     lint: ["composition/native-link-and-button-semantics", "visual-design/approved-palette-only"],
@@ -114,8 +119,10 @@ try {
   for (const variant of ["working", "broken"] as const) {
     const evidence = await collectEvidence(page, `${app.baseUrl}/records/${variant}`, selection.tiers.probe, selection.collect);
     // 5. Grade.
-    type Graded = { results: { id: string; verdict: string; reason?: string }[]; delegated: { lint: { id: string }[]; agent: { id: string }[] }; ruleSources: { provenance: string }[] };
-    const graded: Graded = await tool<Graded>("review_ui", { project: "acorn-app", evidence, change, manifests });
+    type Graded = { project: string; repository: string; results: { id: string; verdict: string; reason?: string }[]; delegated: { lint: { id: string }[]; agent: { id: string }[] };
+      ruleSources: { provenance: string }[] };
+    const graded: Graded = await tool<Graded>("review_ui", { ...described, evidence, manifests });
+    assert.deepEqual([graded.project, graded.repository], [described.project, described.repository]);
     assert.deepEqual(graded.delegated.lint.map(rule => rule.id), tierIds.lint, "lint and agent rules come back for the agent to run itself");
     assert.deepEqual(graded.delegated.agent.map(rule => rule.id), tierIds.agent);
     assert.equal(graded.ruleSources[0].provenance, "submitted");
@@ -211,20 +218,26 @@ async function describeInScratchRepository() {
     await mkdir(path.join(directory, "src/views"), { recursive: true });
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), before);
     await writeFile(path.join(directory, "README.md"), "fixture\n");
+    // The project link names the env-configured project this e2e reviews against.
+    await mkdir(path.join(directory, ".bugspray"));
+    await writeFile(path.join(directory, UI_REVIEW_PROJECT_LINK_PATH), uiReviewProjectLinkSnippet("acorn-app"));
     git("add", ".");
     git("commit", "--quiet", "-m", "base");
-    const describe = (base = "main") => JSON.parse(execFileSync(process.execPath, [describeScript, "--base", base, "--cwd", directory], { encoding: "utf8" }));
+    git("remote", "add", "origin", "https://github.com/acme/webhooks.git");
+    const describe = (base = "main") => JSON.parse(execFileSync(process.execPath, [describeScript, "--base", base, "--cwd", directory], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as
+      { project: string; repository?: string; change: unknown };
 
     // Template-only edit (uncommitted): components and surfaces, no styleChanged.
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), before.replace("<h1>Webhooks</h1>", "<h1>Webhooks</h1><AcornTable />"));
-    assert.deepEqual(describe(), { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"] });
+    assert.deepEqual(describe().change, { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"] });
 
     // The real change: committed on a branch, plus an untracked helper file.
     git("switch", "--quiet", "-c", "feature");
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), after);
     git("commit", "--quiet", "-am", "Add delete");
     await writeFile(path.join(directory, "src/views/webhooks.ts"), "export const deleteLabel = 'Delete webhook';\n");
-    const described = ruleSelectionChangeSchema.parse(describe());
+    const printed = describe();
+    const described = { project: printed.project, repository: printed.repository, change: ruleSelectionChangeSchema.parse(printed.change) };
 
     // No changes is an error, not an empty change.
     git("add", ".");
