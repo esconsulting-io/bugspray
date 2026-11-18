@@ -15,15 +15,13 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import express from "express";
 import { chromium, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ruleSelectionChangeSchema } from "../../shared/design-rules.js";
-import { createBugsprayMcpServer } from "./mcp.js";
 import { listenSelfCheckApp } from "./mcp-gateway-self-check-helpers.js";
 import { createHostedUiReview } from "./ui-review-hosted.js";
+import { serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
 import { fixtureManifestSource, uiReviewFixtureApp, uiReviewFixtureManifest, uiReviewFixtureManifestProjects } from "./ui-review-fixture.js";
 // The consumer-facing module, not the server source it is generated from.
 import { createUiReviewCapture, createUiReviewProbes } from "../../../plugins/bugspray/probes/bugspray-probes.mjs";
@@ -82,22 +80,10 @@ try {
   } };
   const review = createHostedUiReview({ AI: ai, BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(uiReviewFixtureManifestProjects) });
   assert(review);
-  const mcp = express();
-  mcp.use(express.json({ limit: "8mb" }));
-  mcp.post("/mcp", async (req, res) => {
-    const server = createBugsprayMcpServer({ artifactMode: "inline", reviewUi: review.review, selectUiRules: review.select, apiRequest: async () => ({}) });
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-    try {
-      await server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
-    } finally {
-      await server.close();
-    }
-  });
-  const endpoint = await listenSelfCheckApp(mcp);
-  closeMcp = () => new Promise<void>(resolve => endpoint.server.close(() => resolve()));
+  const endpoint = await serveUiReviewMcp(review);
+  closeMcp = endpoint.close;
   client = new Client({ name: "ui-review-e2e", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", endpoint.baseUrl)));
+  await client.connect(new StreamableHTTPClientTransport(endpoint.url));
 
   const manifests = [{ repository: fixtureManifestSource.repository, content: JSON.stringify(uiReviewFixtureManifest) }];
   const tool = async <T>(name: string, args: Record<string, unknown>) => {

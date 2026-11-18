@@ -2,18 +2,16 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import express from "express";
 import { chromium } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { getPlatformProxy } from "wrangler";
 import type { UiReviewEvidence } from "../../shared/ui-review.js";
-import { createBugsprayMcpServer } from "./mcp.js";
 import { listenSelfCheckApp } from "./mcp-gateway-self-check-helpers.js";
 import { createUiReviewCapture } from "./ui-review-browser.js";
 import { createHostedUiReview } from "./ui-review-hosted.js";
 import { createUiReviewProbes } from "./ui-review-probes.js";
+import { serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
 import {
   fixtureManifestCommit, fixtureManifestSource, spaRevision, uiReviewFixtureApp, uiReviewFixtureManifest,
   uiReviewFixtureManifestProjects, uiReviewFixtureProjects as config
@@ -166,21 +164,9 @@ async function runSelfCheck() {
     if (workerUrl) {
       endpointUrl = new URL(workerUrl);
     } else {
-      const mcp = express();
-      mcp.use(express.json());
-      mcp.post("/mcp", async (req, res) => {
-        const server = createBugsprayMcpServer({ artifactMode: "inline", reviewUi: review.review, selectUiRules: review.select, apiRequest: async () => ({}) });
-        const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-        try {
-          await server.connect(transport);
-          await transport.handleRequest(req, res, req.body);
-        } finally {
-          await server.close();
-        }
-      });
-      const endpoint = await listenSelfCheckApp(mcp);
-      endpointUrl = new URL("/mcp", endpoint.baseUrl);
-      cleanupMcp = () => new Promise<void>(resolve => endpoint.server.close(() => resolve()));
+      const endpoint = await serveUiReviewMcp(review);
+      endpointUrl = endpoint.url;
+      cleanupMcp = endpoint.close;
     }
     client = new Client({ name: "ui-review-self-check", version: "1.0.0" });
     await client.connect(new StreamableHTTPClientTransport(endpointUrl, workerUrl ? {
