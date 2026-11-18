@@ -97,6 +97,7 @@ const findingActivitySeverityMigration = await readFile(
 const surfaceCoverageStateMigration = await readFile(
   path.join(rootDir, "migrations/0042_surface_coverage_state.sql"), "utf8"
 );
+const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/0062_design_rule_sets.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -596,6 +597,24 @@ assert.equal(
   null
 );
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM github_webhook_events").get()?.count, 2);
+
+// Design rule sets stand alone (catalog_mutations admits their writes but is not referenced) and re-run safely.
+database.exec(designRuleSetsMigration);
+database.exec(designRuleSetsMigration);
+database.prepare(`INSERT INTO design_rule_sets (id, name, owner, version, author, created_at, updated_at)
+  VALUES ('set_core', 'acorn-ui', 'acorn-ui', 1, 'admin', ?, ?)`).run(timestamp, timestamp);
+assert.throws(() => database.prepare(`INSERT INTO design_rule_sets (id, name, owner, version, author, created_at, updated_at)
+  VALUES ('set_again', 'acorn-ui', 'acorn-ui', 1, 'admin', ?, ?)`).run(timestamp, timestamp), "rule set names are unique");
+assert.throws(() => database.prepare(`INSERT INTO design_rule_sets (id, name, owner, repository, version, author, created_at, updated_at)
+  VALUES ('set_partial', 'partial', 'partial', 'acme/acorn', 1, 'admin', ?, ?)`).run(timestamp, timestamp), "a repository binding is complete or absent");
+database.prepare(`INSERT INTO design_rule_revisions (id, rule_set_id, sequence, operation, author, created_at)
+  VALUES ('rev_1', 'set_core', 1, 'create', 'admin', ?)`).run(timestamp);
+assert.throws(() => database.prepare(`INSERT INTO design_rule_revisions (id, rule_set_id, sequence, operation, author, created_at)
+  VALUES ('rev_dup', 'set_core', 1, 'update', 'admin', ?)`).run(timestamp), "revision sequences are unique per rule set");
+assert.ok(
+  database.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'design_rule_revision_changes_rule'").get(),
+  "rule history reads are indexed by rule set, rule and sequence"
+);
 
 database.close();
 
