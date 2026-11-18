@@ -1,12 +1,14 @@
 import { z } from "zod";
 import type express from "express";
 import type { UiReviewProjectList } from "../../shared/design-rule-sets.js";
+import { uiRuleTraceIdSchema } from "../../shared/ui-review.js";
 import { CatalogError } from "./catalog-common.js";
 import { catalogErrorBody } from "./catalog-routes.js";
 import type { CatalogStore } from "./catalog-store.js";
 import { createDesignRules } from "./design-rules.js";
 import { createDesignRuleRepository, describeEnvironmentProjects } from "./design-rule-repository.js";
 import type { DesignRuleContext, RuleRepositoryAccess } from "./design-rule-types.js";
+import { createUiRuleTraces, type UiRuleTraces } from "./ui-rule-traces.js";
 
 /** Host wiring: the env-var fallback text and, when GitHub is connected, repository access for import and export. */
 export type DesignRuleRouteOptions = {
@@ -14,23 +16,28 @@ export type DesignRuleRouteOptions = {
   environment?: () => string | undefined;
   access?: () => Promise<RuleRepositoryAccess | null> | RuleRepositoryAccess | null;
 };
-type Service = { context: DesignRuleContext; rules: ReturnType<typeof createDesignRules>; repository: () => Promise<ReturnType<typeof createDesignRuleRepository>>; environment?: string };
+type Service = { context: DesignRuleContext; rules: ReturnType<typeof createDesignRules>; traces: UiRuleTraces; repository: () => Promise<ReturnType<typeof createDesignRuleRepository>>; environment?: string };
 type Handler = (service: Service, params: string[], query: Record<string, unknown>, body: unknown) => Promise<unknown>;
 type Route = { pattern: RegExp; methods: Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>; created?: "POST" };
 
-export const designRuleRoutePattern = /^\/api\/(?:ui-review\/projects(?:\/[^/]+(?:\/rules)?)?|design-rule-sets(?:\/[^/]+(?:\/(?:export|export-status|rules(?:\/[^/]+)?|revisions(?:\/[^/]+(?:\/restore)?)?))?)?)$/;
+export const designRuleRoutePattern = /^\/api\/(?:ui-review\/(?:projects(?:\/[^/]+(?:\/rules)?)?|traces(?:\/[^/]+(?:\/rules\/[^/]+)?)?)|design-rule-sets(?:\/[^/]+(?:\/(?:export|export-status|rules(?:\/[^/]+)?|revisions(?:\/[^/]+(?:\/restore)?)?))?)?)$/;
 
-/** One service per request: the domain plus GitHub import/export for the same caller context. */
+/** One service per request: the domain, rule traces, plus GitHub import/export for the same caller context. */
 export function createDesignRuleService(store: CatalogStore, context: DesignRuleContext, options: Omit<DesignRuleRouteOptions, "baseUrl">): Service {
   const rules = createDesignRules(store, context);
   const environment = options.environment?.();
-  return { context, rules, environment, repository: async () => createDesignRuleRepository(rules, context, (await options.access?.()) ?? null, environment) };
+  return { context, rules, traces: createUiRuleTraces(store, { principal: context.principal }), environment, repository: async () => createDesignRuleRepository(rules, context, (await options.access?.()) ?? null, environment) };
 }
 
 const noQuery = (query: Record<string, unknown>) => {
   if (Object.keys(query).length) throw new CatalogError(400, "validation", "This design rule operation accepts no query fields.");
 };
 const ruleQuery = z.strictObject({ revisionId: z.string().min(1).max(64).optional() });
+const traceRuleQuery = z.strictObject({ ruleSet: z.string().min(1).max(512).optional() });
+const traceId = (id: string) => {
+  if (!uiRuleTraceIdSchema.safeParse(id).success) throw new CatalogError(400, "validation", "Rule trace IDs are trc_ followed by 8 to 64 letters, digits, _ or -.");
+  return id;
+};
 const read = (operation: (service: Service, params: string[], query: Record<string, unknown>) => Promise<unknown>): Handler =>
   (service, params, query) => operation(service, params, query);
 const fixed = (operation: (service: Service, params: string[]) => Promise<unknown>): Handler =>
@@ -77,7 +84,15 @@ const routes: Route[] = [
     DELETE: write((s, [set, ruleId], body) => s.rules.deleteRule(set, ruleId, body)) } },
   { pattern: /^design-rule-sets\/([^/]+)\/revisions$/, methods: { GET: read((s, [set], query) => s.rules.listRevisions(set, query)) } },
   { pattern: /^design-rule-sets\/([^/]+)\/revisions\/([^/]+)$/, methods: { GET: fixed((s, [set, revision]) => s.rules.getRevision(set, revision)) } },
-  { pattern: /^design-rule-sets\/([^/]+)\/revisions\/([^/]+)\/restore$/, methods: { POST: write((s, [set, revision], body) => s.rules.restoreRevision(set, revision, body)) } }
+  { pattern: /^design-rule-sets\/([^/]+)\/revisions\/([^/]+)\/restore$/, methods: { POST: write((s, [set, revision], body) => s.rules.restoreRevision(set, revision, body)) } },
+  { pattern: /^ui-review\/traces$/, methods: { GET: read((s, _p, query) => s.traces.list(query)) } },
+  { pattern: /^ui-review\/traces\/([^/]+)$/, methods: { GET: fixed((s, [id]) => s.traces.get(traceId(id))) } },
+  { pattern: /^ui-review\/traces\/([^/]+)\/rules\/([^/]+)$/, methods: {
+    GET: read((s, [id, ruleId], query) => {
+      const parsed = traceRuleQuery.safeParse(query);
+      if (!parsed.success) throw new CatalogError(400, "validation", "Supply only an optional ruleSet (the rule's set key) for a trace rule.");
+      return s.traces.explain(traceId(id), ruleId, parsed.data.ruleSet);
+    }) } }
 ];
 const actions: Record<string, { route: RegExp; run: Handler }> = {
   "import-environment": { route: routes[1].pattern, run: write(async (s, _p, body) => {

@@ -8,7 +8,7 @@ import { catalogDate } from "../catalog-page";
 import { archiveNotices, archiveStatusLabel, copyCatalogLink, useEntityForm, useEntityLifecycle } from "../catalog-product-state";
 import { useWorkflowEditor, useWorkflowLifecycle, type WorkflowDraftField } from "../catalog-workflow-state";
 import { nextPathFor } from "./paths";
-import { ErrorAlert, PageHeading, SearchField, SelectControl, ShellHeader } from "./shared";
+import { ErrorAlert, PageHeading, Pager, SearchField, SelectControl, ShellHeader } from "./shared";
 
 const enc = encodeURIComponent;
 const productHref = (productId: string) => `/next/products/${enc(productId)}`;
@@ -258,19 +258,6 @@ function Empty({ title, description, actions }: { title: string; description: Re
 }
 
 const Pending = ({ label }: { label: string }) => <p role="status" className={`flex items-center gap-2 py-10 text-sm ${secondary}`}><acorn-loading-indicator />{label}</p>;
-
-/** Page footer row: a summary on the left and cursor navigation on the right. */
-function Pager({ summary, label, first, next }: { summary: ReactNode; label: string; first?: () => void; next?: () => void }) {
-  return (
-    <nav aria-label={label} className="flex min-h-8 items-center justify-between gap-4">
-      <span className={`text-[13px] leading-[18px] ${secondary}`}>{summary}</span>
-      <div className="flex gap-2">
-        {first && <Btn onClick={first}>First page</Btn>}
-        {next && <Btn onClick={next} icon={<ArrowRight className={smallIcon} />}>Next page</Btn>}
-      </div>
-    </nav>
-  );
-}
 
 /* ----------------------------------------------------------------------------------------------
  * Product and area tasks

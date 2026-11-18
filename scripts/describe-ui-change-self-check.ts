@@ -48,7 +48,11 @@ try {
   assert.deepEqual(output, {
     project: "web-app",
     repository: "esconsulting-io/syncly-next",
-    change: { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"] }
+    change: { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"], detections: [
+      { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
+      { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
+      { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
+    ] }
   });
   assert.deepEqual(Object.keys(output), ["project", "repository", "change"]);
   selectUiRulesInputSchema.parse(output);

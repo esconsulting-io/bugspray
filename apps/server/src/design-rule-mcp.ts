@@ -4,6 +4,7 @@ import {
   createDesignRuleSchema, deleteDesignRuleSchema, designRuleIdSchema, restoreRuleRevisionSchema,
   uiReviewProjectKeySchema, updateDesignRuleSchema, updateUiReviewProjectSchema
 } from "../../shared/design-rule-sets.js";
+import { uiRuleTraceIdSchema } from "../../shared/ui-review.js";
 import { catalogMcpCall } from "./catalog-mcp-call.js";
 
 const ruleSet = z.string().min(1).max(64).describe("Rule set ID or name, such as acorn-ui.");
@@ -11,6 +12,8 @@ const ruleShape = "rule is one design rule object: id (<area>/<kebab-slug>), sum
 const instant = "Edits take effect immediately for select_ui_rules and review_ui and append an immutable revision; nothing is committed to GitHub until an admin exports the set.";
 const retry = "Reuse requestId when retrying the same change.";
 const page = { limit: z.number().int().min(1).max(200).optional(), cursor: z.string().min(1).max(4096).optional() };
+const traceId = uiRuleTraceIdSchema.describe("The traceId select_ui_rules or review_ui returned.");
+const traceRuleSet = z.string().min(1).max(512).describe("The rule's set key: its rule set ID, or the manifest identity (owner/repo:path) for a rule with no rule set. Only needed when two sets define the same rule ID.");
 
 /** Design rule sets and UI review projects over the same HTTP API the Rules pages use. */
 export function registerDesignRuleTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
@@ -59,6 +62,22 @@ export function registerDesignRuleTools(server: McpServer, api: (path: string, i
     description: "Read a rule set's immutable revisions newest first, each with its operation (create, update, delete, restore, import), author and per-rule before/after diff. Filter to one ruleId; resume with nextCursor.",
     inputSchema: z.strictObject({ ruleSet, ruleId: designRuleIdSchema.optional(), ...page }), annotations: { readOnlyHint: true }
   }, async ({ ruleSet: set, ...input }) => send("GET", `/design-rule-sets/${segment(set)}/revisions${search(input)}`));
+  server.registerTool("list_ui_rule_traces", {
+    description: "List rule traces newest first. A trace records, for one screen, why select_ui_rules recommended or skipped each design rule and what review_ui then found (evidence IDs and verdicts). Filter by screen (exact name), project, or rule (a rule ID, optionally narrowed to one ruleSet set key, and outcome recommended or skipped to find screens where that rule did or did not apply). counts.failed is the number of rules whose latest verdict is fail. facets lists screens and projects with traces. Resume with nextCursor.",
+    inputSchema: z.strictObject({
+      screen: z.string().trim().min(1).max(200).optional(), project: uiReviewProjectKeySchema.optional(), rule: designRuleIdSchema.optional(), ruleSet: traceRuleSet.optional(),
+      outcome: z.enum(["recommended", "skipped"]).optional(), limit: z.number().int().min(1).max(100).optional(), cursor: page.cursor
+    }).refine(input => input.rule || (!input.ruleSet && !input.outcome), "ruleSet and outcome narrow the rule filter; pass rule too."),
+    annotations: { readOnlyHint: true }
+  }, async input => send("GET", `/ui-review/traces${search(input)}`));
+  server.registerTool("get_ui_rule_trace", {
+    description: "Read one rule trace: the screen, the change it was selected for (changed files, components, surfaces, detections with file and line), and every rule considered, recommended and explicit first. Each rule is identified by ruleId plus ruleSet and revisionId (the exact revision used) and carries its explanation (each appliesTo condition, whether it matched, with evidence), its latest verdict, and a timeline of recommended, evidence, verdict and delegated events. Traces hold IDs, verdicts and short reasons only, never URLs, screenshots or visible text.",
+    inputSchema: z.strictObject({ traceId }), annotations: { readOnlyHint: true }
+  }, async ({ traceId: id }) => send("GET", `/ui-review/traces/${segment(id)}`));
+  server.registerTool("explain_rule_for_trace", {
+    description: "Explain why one design rule was or was not recommended for a trace's screen: outcome (recommended, explicit, no_match, or duplicate with hiddenBy naming the earlier rule set that won), a one-sentence summary, and every appliesTo condition checked with what matched (file and line) or what was compared on a miss. others lists rows with the same rule ID from other sets. A rule the trace never considered is unavailable (404).",
+    inputSchema: z.strictObject({ traceId, ruleId: designRuleIdSchema, ruleSet: traceRuleSet.optional() }), annotations: { readOnlyHint: true }
+  }, async ({ traceId: id, ruleId, ruleSet: set }) => send("GET", `/ui-review/traces/${segment(id)}/rules/${segment(ruleId)}${search({ ruleSet: set })}`));
   server.registerTool("restore_rule_revision", {
     description: `Restore the rules a revision touched to their content as of that revision (only ruleId when given). Restoring appends a new revision and never rewrites history. ${instant} ${retry}`,
     inputSchema: restoreRuleRevisionSchema.safeExtend({ ruleSet, revisionId: z.string().min(1).max(64) })

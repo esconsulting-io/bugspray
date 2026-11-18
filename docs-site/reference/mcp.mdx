@@ -16,7 +16,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | History and bounded retrieval | `list_workflow_definitions`, `get_workflow_definition`, `resolve_current_workflows`, `resolve_workflow_definitions` |
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
-| Local UI review | `list_ui_review_projects`, `select_ui_rules`, `review_ui` (hosted workspaces) |
+| Local UI review | `list_ui_review_projects`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -40,8 +40,10 @@ The rules decide which of them apply, not the agent. Each rule's `appliesTo` nam
 Describe the change with the plugin script instead of by hand. It reads `git diff` against the merge base plus untracked files, the repository's [project link](/guides/ai-agents#connect-your-repo-to-ui-review) `.bugspray/ui-review.json`, and the `origin` remote. It prints `project`, `repository` (`owner/name`) and the `change` argument; pass all three unchanged:
 
 ```bash
-node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main
-# {"project":"acorn-app","repository":"example-org/acorn-app","change":{"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true}}
+node <bugspray plugin>/scripts/describe-ui-change.mjs --base origin/main --screen /webhooks --screen-file src/views/Webhooks.vue
+# {"project":"acorn-app","repository":"example-org/acorn-app","change":{"changedFiles":["src/views/Webhooks.vue"],"components":["Button","ConfirmationDialog"],"surfaces":["dialog"],"styleChanged":true,
+#  "screen":{"name":"/webhooks","file":"src/views/Webhooks.vue"},
+#  "detections":[{"kind":"component","name":"Button","file":"src/views/Webhooks.vue","line":7,"match":"<AcornButton>"}, ...]}}
 ```
 
 A missing or invalid project link makes the script exit non-zero with instructions to create the file; call `list_ui_review_projects` for the available keys. The project link holds only `version: 1` and `project`. It is unrelated to a rule set's repository file, the optional `rules.json` snapshot an administrator imports a set from or exports it to.
@@ -49,6 +51,8 @@ A missing or invalid project link makes the script exit non-zero with instructio
 - `components`: Acorn components the changed files render (`<AcornButton>`, `<acorn-button>`) or import from an `@esconsulting-io/acorn-ui-*` package, without the `Acorn` prefix. Type-only imports do not count. The whole file counts, not just the changed lines.
 - `surfaces`: derived from components with the script's documented `SURFACES` map (for example `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`).
 - `styleChanged`: a changed `.vue` or `.svelte` file's diff touches its `<style>` block.
+- `screen` (optional): `{ name, file? }` from `--screen` and `--screen-file`. `name` is a route path or page name of 1 to 200 characters, such as `/knowledge-base`. The script rejects URLs and localhost addresses; pass the route path instead. `file` is the screen's main file, repository-relative, and must be a changed file or exist in the repository. Rule traces are grouped by `screen.name`.
+- `detections` (optional): up to 200 `{ kind, name, via?, file, line, match }` entries saying where each component, surface and style change was found. `kind` is `component`, `surface` or `style`. `line` is 1-based and `match` is the matched snippet, at most 120 characters: `<AcornButton>`, `<acorn-confirmation-dialog>`, or the import specifier such as `import { AcornButton }`. The script keeps the first 3 locations per component in sorted file order. A surface points at the first location of the component that implied it, named in `via`. A style detection points at the first changed `<style>` line, or the `<style>` line of an untracked file. Detections only feed traces; selection still uses `components`, `surfaces` and `styleChanged`.
 
 `appliesTo` conditions are OR-ed: a rule applies when any listed path, component or surface matches, or when it sets `css` and a stylesheet or `<style>` block changed. A rule without conditions applies to every change.
 
@@ -62,7 +66,7 @@ await client.callTool({ name: "select_ui_rules", arguments: {
 
 `select_ui_rules` and `review_ui` take an optional top-level `repository`: the `owner/name` whose project link named `project`. It is not `manifests[].repository`, which names the repository a rule set is bound to. Bugspray records each repository, lowercased, with when it was last seen against the project; `list_ui_review_projects` returns up to 10 as `repositories`, most recent first, and Settings → UI review shows them. An unknown `project` is refused with an error that names `.bugspray/ui-review.json` and lists the available keys.
 
-The response groups the selected rules by tier. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions:
+The response groups the selected rules by tier and returns a `traceId` for the [rule trace](#rule-traces) it recorded. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions:
 
 | Tier | Instructions | Who checks |
 | --- | --- | --- |
@@ -110,13 +114,27 @@ await client.callTool({ name: "review_ui", arguments: {
 
 ### Review
 
-`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
+`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
 - `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
 - `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false.
 
 Clef receives only each rule's required text, as `state`. Element screenshots go to Clef only when a rule lists `requiredImages`. Use synthetic or shareable data for any text or image you submit. The review has no finding or PR side effects.
+
+### Rule traces
+
+A rule trace records, for one screen, why `select_ui_rules` recommended or skipped each considered rule and what `review_ui` did with it afterwards. Each rule row has an outcome: `recommended` (its `appliesTo` matched, or it has none), `explicit` (named in `ruleIds`), `no_match` (no condition matched) or `duplicate` (an earlier set in precedence order has the same rule ID). Each row lists the conditions checked, with evidence such as `component Button, KnowledgeBaseList.vue:42, <AcornButton>` or what was compared on a miss. The row's timeline adds `review_ui` events: the evidence IDs received, each verdict with a short reason and, for judge rules, Clef's choice and confidence, or the hand-back of lint and agent rules. People can browse traces in Bugspray under **Design rules → Rule traces**.
+
+| Tool | Arguments | Returns |
+| --- | --- | --- |
+| `list_ui_rule_traces` | Optional `screen` (exact name), `project`, `rule` (traces that considered that rule ID), `ruleSet` (set key) and `outcome` (`recommended` or `skipped`), which both need `rule`, `limit` (1 to 100), `cursor` | Trace summaries, newest first, with counts of considered, recommended and failed rules, plus `nextCursor` and the screens and projects that have traces |
+| `get_ui_rule_trace` | `traceId` | The trace: its screen, the `change` with detections, and every considered rule with its explanation, latest verdict and timeline |
+| `explain_rule_for_trace` | `traceId`, `ruleId`, optional `ruleSet` when the ID appears in several sets | Why the rule matched, or which conditions were checked and why none matched; for a duplicate, the rule that hid it |
+
+Use `explain_rule_for_trace` to answer "why not?" for a rule instead of re-deriving selection by hand.
+
+Traces store IDs, verdicts, short reasons (at most 240 characters) and file and line references only. They never store localhost or other URLs, screenshots, images, or the text sent to Clef. Bugspray strips anything that looks like a URL or local address from stored reasons. Use a route path for `screen.name`, not the app's URL.
 
 ### Clef capabilities
 

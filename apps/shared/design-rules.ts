@@ -81,7 +81,21 @@ export const ruleSelectionChangeSchema = z.strictObject({
   components: z.array(z.string().regex(/^[A-Z][A-Za-z0-9]{0,63}$/)).max(48).optional(),
   surfaces: z.array(z.enum(["table", "dialog", "form", "settings", "collection", "detail"])).max(6).optional(),
   // Set when a Vue/Svelte single-file component's <style> block changed; stylesheet files are detected by extension.
-  styleChanged: z.boolean().optional()
+  styleChanged: z.boolean().optional(),
+  // The screen the agent is working on: a route or page name, plus its main file. Rule traces are grouped by it.
+  screen: z.strictObject({
+    name: z.string().trim().min(1).max(200),
+    file: changedFile.optional()
+  }).optional(),
+  // Where describe-ui-change found each component, surface and style change, so a trace can cite file and line.
+  detections: z.array(z.strictObject({
+    kind: z.enum(["component", "surface", "style"]),
+    name: z.string().regex(/^[A-Za-z][A-Za-z0-9]{0,63}$/),
+    via: z.string().regex(/^[A-Z][A-Za-z0-9]{0,63}$/).optional(),
+    file: changedFile,
+    line: z.number().int().positive(),
+    match: z.string().max(120)
+  })).max(200).optional()
 });
 
 /** A manifest source for one request: the commit to read, or the manifest text itself (unverified provenance). */

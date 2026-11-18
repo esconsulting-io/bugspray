@@ -8,13 +8,15 @@ import type { TenantRole } from "../../shared/types.js";
 import { withCatalogServer } from "./catalog-api-self-check.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { agentRule } from "./design-rule-repository-self-check.js";
+import { createSqliteCatalogStore } from "./catalog-sqlite.js";
 import { createBugsprayMcpServer, type BugsprayMcpServerOptions } from "./mcp.js";
 import { jsonRequest } from "./self-check-utils.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
+import { createUiRuleTraces } from "./ui-rule-traces.js";
 import { createWorkerMcpApiRequest } from "./worker-app.js";
 
 const toolNames = ["list_ui_review_projects", "update_ui_review_project", "list_design_rules", "get_design_rule", "create_design_rule",
-  "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision"];
+  "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision", "list_ui_rule_traces", "get_ui_rule_trace", "explain_rule_for_trace"];
 type Result = { isError?: boolean; structuredContent?: unknown };
 const content = (result: Result) => result.structuredContent as Record<string, any>;
 
@@ -75,6 +77,10 @@ async function checkTools(call: (name: string, args?: Record<string, unknown>) =
   assert.ok(!renamed.isError, JSON.stringify(renamed));
   assert.equal(content(await call("update_ui_review_project", { key: "acme.forms", requestId: "mcp-project-stale", expectedVersion: 1, name: "Stale" })).code, "version_conflict");
   assert.equal((await read("/ui-review/projects/acme.forms")).name, "Forms (MCP)");
+
+  assert.ok(Array.isArray(content(await call("list_ui_rule_traces", { project: "acme.forms", limit: 5 })).items));
+  assert.equal((await call("list_ui_rule_traces", { outcome: "skipped" })).isError, true, "outcome narrows a rule filter");
+  assert.equal(content(await call("get_ui_rule_trace", { traceId: "trc_unknown123" })).status, 404);
 }
 
 const seed = [
@@ -111,6 +117,20 @@ await withClient({ apiRequest: readOnly }, async call => {
 await withClient({ apiRequest: reviewer }, async call => {
   const denied = await call("update_ui_review_project", { key: "acme.forms", requestId: "reviewer-project", expectedVersion: 1, name: "Nope" });
   assert.equal(denied.isError, true, "project changes are admin work");
+});
+// Rule traces read through the same in-process API for every member, rule IDs with slashes included.
+const traceRule = { ruleId: "forms/primary-button", ruleSet: { id: "rs_forms", name: "forms-ui" }, revisionId: "rev_1", source: "rule-set:forms-ui",
+  enforcement: "agent" as const, priority: "P2" as const, summary: "One primary button.",
+  explanation: { outcome: "no_match" as const, summary: "Not recommended: no appliesTo condition matched (checked component Button).",
+    conditions: [{ kind: "component" as const, value: "Button", matched: false, evidence: [], checked: "The change renders Table; not Button." }] } };
+const seededTrace = await createUiRuleTraces(createSqliteCatalogStore(database)).create({ project: "acme.forms", origin: "select", screen: { name: "Forms" },
+  change: { changedFiles: ["src/Forms.vue"], components: ["Table"] }, considerations: [traceRule] });
+await withClient({ apiRequest: readOnly }, async call => {
+  assert.deepEqual(content(await call("list_ui_rule_traces", { rule: traceRule.ruleId, outcome: "skipped" })).items.map((item: { id: string }) => item.id), [seededTrace]);
+  assert.equal(content(await call("get_ui_rule_trace", { traceId: seededTrace })).screen.name, "Forms");
+  const explained = content(await call("explain_rule_for_trace", { traceId: seededTrace, ruleId: traceRule.ruleId, ruleSet: "rs_forms" }));
+  assert.deepEqual([explained.rule.key, explained.explanation.conditions[0].checked], ["forms/primary-button@rs_forms", "The change renders Table; not Button."]);
+  assert.equal(content(await call("explain_rule_for_trace", { traceId: seededTrace, ruleId: "forms/other-rule" })).status, 404);
 });
 // Service tokens (no member role) administer, like the mcp scope over HTTP.
 await withClient({ apiRequest: hosted() }, (call, names) => checkTools(call, names, route => admin(route)));

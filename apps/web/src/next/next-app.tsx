@@ -9,6 +9,7 @@ import { FindingReviewPage } from "./finding-review";
 import { FindingsHomePage } from "./findings-home";
 import { ProductDetailPage } from "./product-detail";
 import { ProductsPage } from "./products";
+import { RuleTracePage, RuleTracesPage } from "./rule-traces";
 import { SettingsPage } from "./settings";
 import { TestSuitesPage } from "./test-suites";
 import { WorkflowPage } from "./workflow";
@@ -175,6 +176,8 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/products/:productId/workflows/:workflowId" element={<WorkflowPage canAuthor={canAuthor} />} />
                 <Route path="/next/test-suites" element={<TestSuitesPage />} />
                 <Route path="/next/rules" element={<DesignRulesPage canAuthor={canAuthor} />} />
+                <Route path="/next/rules/traces" element={<RuleTracesPage />} />
+                <Route path="/next/rules/traces/:traceId" element={<RuleTracePage />} />
                 <Route path="/next/*" element={<FindingsHomePage />} />
               </Routes>
             </main>

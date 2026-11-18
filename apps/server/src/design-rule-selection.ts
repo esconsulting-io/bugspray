@@ -3,6 +3,7 @@ import {
   type DesignRule, type DesignRuleManifest, type RuleSelectionChange
 } from "../../shared/design-rules.js";
 import type { RuleSetRef } from "../../shared/design-rule-sets.js";
+import type { ConditionCheck, RuleExplanation, TraceRuleRef } from "../../shared/ui-rule-traces.js";
 
 /**
  * Rules plus where they came from. `database` is a workspace rule set (each rule carries the revision that last
@@ -36,37 +37,62 @@ export type SelectedRule = {
   matchedBy: string[];
   instructions: Record<string, unknown>;
 };
-export type RuleSelection = Record<DesignRule["enforcement"], SelectedRule[]> & { considered: number; skipped: number };
+/**
+ * Every rule selectDesignRules looked at, in manifest order, and why it was or was not recommended. `source` is the
+ * manifest identity (RuleSource.manifest).
+ */
+export type RuleConsideration = TraceRuleRef & Pick<DesignRule, "enforcement" | "priority" | "summary"> & {
+  explanation: RuleExplanation;
+  instructions?: Record<string, unknown>;
+};
+export type RuleSelection = Record<DesignRule["enforcement"], SelectedRule[]> & { considered: number; skipped: number; considerations: RuleConsideration[] };
+export type RuleMatch = RuleExplanation & { outcome: "recommended" | "no_match"; reasons: string[]; files: string[] };
 
 const STYLE_FILE = /\.(?:css|scss|sass|less|pcss|styl)$/i;
 const SCRIPT_FILE = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
 const priorityOrder = { P0: 0, P1: 1, P2: 2, P3: 3 } as const;
+const MAX_EVIDENCE = 5;
 
 /**
  * Picks the rules a change can affect and says how to enforce each one. Pure: no I/O, no clock.
  * `appliesTo` conditions are OR-ed; a rule without any condition applies to every change.
  */
 export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelectionChange): RuleSelection {
-  const selection: RuleSelection = { lint: [], probe: [], judge: [], agent: [], considered: 0, skipped: 0 };
-  const seen = new Set<string>();
+  const selection: RuleSelection = { lint: [], probe: [], judge: [], agent: [], considered: 0, skipped: 0, considerations: [] };
+  const seen = new Map<string, { ruleSet: RuleSetRef | null; revisionId: string | null }>();
   for (const loaded of manifests) {
+    const manifest = manifestIdentity(loaded);
     for (const rule of loaded.manifest.rules) {
       selection.considered++;
-      // The first manifest listed wins a duplicated ID, so an app manifest cannot shadow a shared rule silently.
-      if (seen.has(rule.id)) { selection.skipped++; continue; }
-      seen.add(rule.id);
+      const ref = { ruleSet: loaded.ruleSet ?? null, revisionId: loaded.revisionIds?.[rule.id] ?? null };
       const match = matchRule(rule, change);
-      if (!match) { selection.skipped++; continue; }
+      const consideration = { ruleId: rule.id, ...ref, source: manifest, enforcement: rule.enforcement, priority: rule.priority, summary: rule.summary };
+      // The first manifest listed wins a duplicated ID, so an app manifest cannot shadow a shared rule silently.
+      const winner = seen.get(rule.id);
+      if (winner) {
+        selection.skipped++;
+        selection.considerations.push({ ...consideration, explanation: { outcome: "duplicate", conditions: match.conditions, hiddenBy: winner,
+          summary: `Hidden: ${winner.ruleSet ? `rule set ${winner.ruleSet.name}` : "an earlier manifest"} defines ${rule.id} earlier in precedence order.` } });
+        continue;
+      }
+      seen.set(rule.id, ref);
+      const { reasons, files, ...explanation } = match;
+      if (match.outcome !== "recommended") {
+        selection.skipped++;
+        selection.considerations.push({ ...consideration, explanation });
+        continue;
+      }
+      const instructions = instructionsFor(rule, files);
+      selection.considerations.push({ ...consideration, explanation, instructions });
       selection[rule.enforcement].push({
         id: rule.id,
         summary: rule.summary,
         priority: rule.priority,
         enforcement: rule.enforcement,
-        ruleSet: loaded.ruleSet ?? null,
-        revisionId: loaded.revisionIds?.[rule.id] ?? null,
-        source: ruleSource(loaded, rule.source),
-        matchedBy: match.reasons,
-        instructions: instructionsFor(rule, match.files)
+        ...ref,
+        source: ruleSource(loaded, rule.source, manifest),
+        matchedBy: reasons,
+        instructions
       });
     }
   }
@@ -76,16 +102,38 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
   return selection;
 }
 
-export function matchRule(rule: DesignRule, change: RuleSelectionChange): { reasons: string[]; files: string[] } | null {
+/**
+ * Checks every appliesTo condition against the change. `reasons` and `files` drive selection; `conditions` say what
+ * matched (citing describe-ui-change detections by file and line when present) and, on a miss, what was compared.
+ */
+export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMatch {
   const applies = rule.appliesTo;
-  if (!applies || !([applies.components, applies.surfaces, applies.paths].some(list => list?.length) || applies.css)) return { reasons: ["global"], files: [...change.changedFiles] };
+  if (!applies || !([applies.components, applies.surfaces, applies.paths].some(list => list?.length) || applies.css)) {
+    return { outcome: "recommended", reasons: ["global"], files: [...change.changedFiles], summary: "Recommended: the rule has no appliesTo conditions, so it applies to every change.",
+      conditions: [{ kind: "global", value: "global", matched: true, evidence: [{ text: "No appliesTo conditions: applies to every change." }], checked: "The rule has no appliesTo conditions." }] };
+  }
   const reasons: string[] = [];
   const files = new Set<string>();
+  const conditions: ConditionCheck[] = [];
+  const detected = (kind: "component" | "surface" | "style", name?: string) =>
+    (change.detections ?? []).filter(item => item.kind === kind && (name === undefined || item.name === name)).slice(0, MAX_EVIDENCE);
+  const at = (item: { file: string; line: number }) => `${item.file.split("/").at(-1)}:${item.line}`;
+  const named = (list: string[] | undefined, none: string) => list?.length ? list.join(", ") : none;
   for (const component of applies.components ?? []) {
-    if (change.components?.includes(component)) reasons.push(`component:${component}`);
+    const matched = Boolean(change.components?.includes(component));
+    if (matched) reasons.push(`component:${component}`);
+    const hits = detected("component", component);
+    conditions.push({ kind: "component", value: component, matched,
+      evidence: !matched ? [] : hits.length ? hits.map(item => ({ text: `component ${component}, ${at(item)}, ${item.match}`, file: item.file, line: item.line })) : [{ text: `component ${component}` }],
+      checked: `The change renders ${named(change.components, "no design-system components")}${matched ? "" : `; not ${component}`}.` });
   }
   for (const surface of applies.surfaces ?? []) {
-    if (change.surfaces?.includes(surface)) reasons.push(`surface:${surface}`);
+    const matched = Boolean(change.surfaces?.includes(surface));
+    if (matched) reasons.push(`surface:${surface}`);
+    const hits = detected("surface", surface);
+    conditions.push({ kind: "surface", value: surface, matched,
+      evidence: !matched ? [] : hits.length ? hits.map(item => ({ text: `surface ${surface}${item.via ? ` via ${item.via}` : ""}, ${at(item)}, ${item.match}`, file: item.file, line: item.line })) : [{ text: `surface ${surface}` }],
+      checked: `The change's surfaces are ${named(change.surfaces, "none")}${matched ? "" : `; not ${surface}`}.` });
   }
   for (const pattern of applies.paths ?? []) {
     const glob = globToRegExp(pattern);
@@ -94,21 +142,42 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): { reas
       reasons.push(`path:${pattern}`);
       hits.forEach(file => files.add(file));
     }
+    const shown = change.changedFiles.slice(0, MAX_EVIDENCE).join(", ") + (change.changedFiles.length > MAX_EVIDENCE ? ` and ${change.changedFiles.length - MAX_EVIDENCE} more` : "");
+    conditions.push({ kind: "path", value: pattern, matched: hits.length > 0,
+      evidence: hits.slice(0, MAX_EVIDENCE).map(file => ({ text: `path ${pattern} matched ${file}`, file })),
+      checked: hits.length ? `${hits.length} of ${change.changedFiles.length} changed files match ${pattern}.` : `No changed file matches ${pattern}: ${shown || "no files changed"}.` });
   }
   if (applies.css) {
     const styles = change.changedFiles.filter(file => STYLE_FILE.test(file));
-    if (styles.length || change.styleChanged) {
+    const matched = styles.length > 0 || Boolean(change.styleChanged);
+    if (matched) {
       reasons.push("css");
       styles.forEach(file => files.add(file));
     }
+    const blocks = change.styleChanged ? detected("style") : [];
+    const evidence = [
+      ...styles.map(file => ({ text: `css: ${file} changed`, file })),
+      ...blocks.map(item => ({ text: `css: <style> block changed, ${at(item)}`, file: item.file, line: item.line })),
+      ...(change.styleChanged && !blocks.length ? [{ text: "css: <style> block changed" }] : [])
+    ].slice(0, MAX_EVIDENCE);
+    conditions.push({ kind: "css", value: "css", matched, evidence,
+      checked: matched ? `${styles.length} stylesheet${styles.length === 1 ? "" : "s"} changed${change.styleChanged ? " and a <style> block changed" : ""}.` : "No stylesheet changed and no <style> block changed." });
   }
-  if (!reasons.length) return null;
+  if (!reasons.length) {
+    const checked = conditions.map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(", ");
+    return { outcome: "no_match", reasons, files: [], conditions, summary: `Not recommended: no appliesTo condition matched (checked ${checked}).` };
+  }
+  const first = conditions.flatMap(condition => condition.matched ? condition.evidence : []).find(item => item.file);
+  const label = conditions.filter(condition => condition.matched).map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(", ");
+  const location = first ? ` (${first.line ? at({ file: first.file!, line: first.line }) : first.file})` : "";
   // Component and surface matches carry no file list; fall back to every changed file.
-  return { reasons, files: files.size ? [...files] : [...change.changedFiles] };
+  return { outcome: "recommended", reasons, files: files.size ? [...files] : [...change.changedFiles], conditions, summary: `Recommended: ${label} matched${location}.` };
 }
 
-function ruleSource(loaded: LoadedManifest, source: string): RuleSource {
-  const manifest = loaded.repository && loaded.path ? `${loaded.repository}:${loaded.path}` : `rule-set:${loaded.ruleSet?.name ?? loaded.manifest.owner}`;
+const manifestIdentity = (loaded: LoadedManifest) =>
+  loaded.repository && loaded.path ? `${loaded.repository}:${loaded.path}` : `rule-set:${loaded.ruleSet?.name ?? loaded.manifest.owner}`;
+
+function ruleSource(loaded: LoadedManifest, source: string, manifest: string): RuleSource {
   if (source.startsWith("https://")) return { url: source, revision: "external", provenance: loaded.provenance, manifest };
   const [file, anchor] = source.split("#");
   const directory = (loaded.path ?? "").split("/").slice(0, -1);

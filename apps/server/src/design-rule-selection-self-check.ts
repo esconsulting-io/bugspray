@@ -63,6 +63,49 @@ assert.equal(both.considered, 18);
 assert.equal(both.agent.length, 1);
 assert.equal(both.agent[0].source.provenance, "github");
 
+// Explanations: a match cites describe-ui-change detections by file and line, a miss says what was compared, a duplicate names the winner.
+const kb = "src/kb/KnowledgeBaseList.vue";
+const explained = selectDesignRules([loaded], { changedFiles: [kb, "src/app.css"], components: ["Button"], styleChanged: true, detections: [
+  { kind: "component", name: "Button", file: kb, line: 42, match: "<AcornButton>" },
+  { kind: "surface", name: "dialog", via: "ConfirmationDialog", file: "src/Webhooks.vue", line: 7, match: "<AcornConfirmationDialog>" },
+  { kind: "style", name: "style", file: kb, line: 12, match: "<style scoped>" }] });
+const consideration = (id: string) => explained.considerations.find(rule => rule.ruleId === id)!;
+assert.deepEqual(explained.considerations.map(rule => rule.ruleId), uiReviewFixtureManifest.rules.map(rule => rule.id), "one consideration per rule, in manifest order");
+const confirmation = consideration("workflows/irreversible-action-requires-confirmation");
+assert.equal(confirmation.explanation.outcome, "recommended");
+assert.deepEqual(confirmation.explanation.conditions.filter(condition => condition.matched).map(condition => condition.evidence),
+  [[{ text: "component Button, KnowledgeBaseList.vue:42, <AcornButton>", file: kb, line: 42 }]]);
+assert.equal(confirmation.explanation.summary, "Recommended: component Button matched (KnowledgeBaseList.vue:42).");
+assert.deepEqual(confirmation.instructions, explained.probe.find(rule => rule.id === confirmation.ruleId)!.instructions);
+assert.deepEqual(explained.probe.find(rule => rule.id === confirmation.ruleId)!.matchedBy, ["component:Button"], "detections are evidence, not matches");
+assert.deepEqual([confirmation.source, confirmation.ruleSet, confirmation.revisionId], [`${fixtureManifestSource.repository}:${fixtureManifestSource.path}`, null, null]);
+const focus = consideration("composition/dismissal-returns-focus-to-opener");
+assert.equal(focus.explanation.outcome, "no_match");
+assert.equal(focus.instructions, undefined);
+assert.deepEqual(focus.explanation.conditions.map(condition => [condition.kind, condition.value, condition.matched, condition.evidence.length, condition.checked]), [
+  ["component", "Dialog", false, 0, "The change renders Button; not Dialog."],
+  ["surface", "dialog", false, 0, "The change's surfaces are none; not dialog."],
+  ["surface", "settings", false, 0, "The change's surfaces are none; not settings."]]);
+assert.equal(focus.explanation.summary, "Not recommended: no appliesTo condition matched (checked component Dialog, surface dialog, surface settings).");
+assert.deepEqual(consideration("visual-design/approved-palette-only").explanation.conditions[0].evidence.map(item => item.text),
+  ["css: src/app.css changed", "css: <style> block changed, KnowledgeBaseList.vue:12"]);
+assert.deepEqual(consideration("composition/native-link-and-button-semantics").explanation.conditions.map(condition => condition.evidence),
+  [[{ text: `path src/**/*.vue matched ${kb}`, file: kb }], []]);
+assert.match(consideration("composition/native-link-and-button-semantics").explanation.conditions[1].checked, /^No changed file matches src\/\*\*\/\*\.ts: src\/kb/);
+assert.deepEqual(consideration("workflows/inventory-required-behaviors-first").explanation.conditions.map(condition => [condition.kind, condition.matched]), [["global", true]]);
+const surfaceMatch = selectDesignRules([loaded], { changedFiles: ["src/Webhooks.vue"], surfaces: ["dialog"], detections: [
+  { kind: "surface", name: "dialog", via: "ConfirmationDialog", file: "src/Webhooks.vue", line: 7, match: "<AcornConfirmationDialog>" }] });
+assert.equal(surfaceMatch.considerations.find(rule => rule.ruleId === focus.ruleId)!.explanation.conditions[1].evidence[0].text,
+  "surface dialog via ConfirmationDialog, Webhooks.vue:7, <AcornConfirmationDialog>");
+const coreSet = { id: "rs_core", name: "acorn-ui" }, appSet = { id: "rs_app", name: "app-ui" };
+const inventory = "workflows/inventory-required-behaviors-first";
+const layered = selectDesignRules([{ ...loaded, ruleSet: coreSet, revisionIds: { [inventory]: "rev_core_7" } }, { ...shadow, ruleSet: appSet }], { changedFiles: ["x.ts"] });
+const hidden = layered.considerations.filter(rule => rule.ruleId === inventory);
+assert.deepEqual(hidden.map(rule => [rule.ruleSet?.id, rule.explanation.outcome]), [["rs_core", "recommended"], ["rs_app", "duplicate"]]);
+assert.deepEqual(hidden[1].explanation.hiddenBy, { ruleSet: coreSet, revisionId: "rev_core_7" });
+assert.match(hidden[1].explanation.summary, /^Hidden: rule set acorn-ui defines/);
+assert.equal(layered.considerations.length, layered.considered);
+
 // Lenient parsing: unknown keys stripped, null appliesTo tolerated; structural errors still fail.
 const lenient = designRuleManifestSchema.parse({ version: 1, owner: "acorn-ui", extra: true, rules: [
   { id: "layout/x", summary: "S.", source: "examples/layout/a.md#b", priority: "P2", enforcement: "agent", appliesTo: null, agent: { check: "C.", note: "n" }, tags: ["t"] }

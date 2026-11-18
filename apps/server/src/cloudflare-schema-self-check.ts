@@ -99,6 +99,7 @@ const surfaceCoverageStateMigration = await readFile(
 );
 const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/0062_design_rule_sets.sql"), "utf8");
 const projectRepositoriesMigration = await readFile(path.join(rootDir, "migrations/0063_ui_review_project_repositories.sql"), "utf8");
+const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_ui_rule_traces.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -629,6 +630,28 @@ assert.throws(() => database.prepare("INSERT INTO ui_review_project_repositories
   .run(timestamp), "a repository belongs to an existing project");
 database.prepare("DELETE FROM ui_review_projects WHERE id = 'prj_web'").run();
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM ui_review_project_repositories").get()?.count, 0, "deleting a project deletes its repositories");
+// Rule traces re-run safely, keep one row per rule and set, number events once per trace and cascade with the trace.
+database.exec(ruleTracesMigration);
+database.exec(ruleTracesMigration);
+database.prepare(`INSERT INTO ui_rule_traces (id, project, origin, screen_name, change_json, changed_file_count, considered_count, recommended_count, principal, created_at, updated_at)
+  VALUES ('trc_schema01', 'webhooks', 'select', 'Webhooks', '{"changedFiles":[]}', 0, 2, 1, 'user:1', ?, ?)`).run(timestamp, timestamp);
+assert.throws(() => database.prepare(`INSERT INTO ui_rule_traces (id, project, origin, change_json, changed_file_count, considered_count, recommended_count, principal, created_at, updated_at)
+  VALUES ('trc_schema02', 'webhooks', 'replay', '{}', 0, 0, 0, 'user:1', ?, ?)`).run(timestamp, timestamp), "origin is select or review");
+const traceRule = database.prepare(`INSERT INTO ui_rule_trace_rules (trace_id, rule_id, rule_set_key, rule_set_name, rule_source, revision_id, position, enforcement, priority, summary, outcome, explanation_json, created_at)
+  VALUES ('trc_schema01', 'layout/x', ?, ?, 'rule-set:acorn-ui', 'rev_1', ?, 'agent', 'P2', 'S.', ?, '{}', ?)`);
+traceRule.run("set_core", "acorn-ui", 0, "recommended", timestamp);
+traceRule.run("set_app", "app-ui", 1, "duplicate", timestamp);
+assert.throws(() => traceRule.run("set_core", "acorn-ui", 2, "recommended", timestamp), "one row per rule and set key");
+assert.throws(() => traceRule.run("set_other", "other", 3, "skipped", timestamp), "outcomes are recommended, explicit, no_match or duplicate");
+const traceEvent = database.prepare(`INSERT INTO ui_rule_trace_events (id, trace_id, rule_id, rule_set_key, sequence, kind, data_json, at)
+  SELECT ?, 'trc_schema01', 'layout/x', 'set_core', COALESCE(MAX(sequence), 0) + 1, 'recommended', '{}', ? FROM ui_rule_trace_events WHERE trace_id = 'trc_schema01'`);
+traceEvent.run("evt_1", timestamp);
+traceEvent.run("evt_2", timestamp);
+assert.deepEqual(database.prepare("SELECT sequence FROM ui_rule_trace_events ORDER BY sequence").all().map(row => row.sequence), [1, 2]);
+assert.throws(() => database.prepare(`INSERT INTO ui_rule_trace_events (id, trace_id, rule_id, rule_set_key, sequence, kind, data_json, at)
+  VALUES ('evt_dup', 'trc_schema01', 'layout/x', 'set_core', 2, 'verdict', '{}', ?)`).run(timestamp), "event sequences are unique per trace");
+database.prepare("DELETE FROM ui_rule_traces WHERE id = 'trc_schema01'").run();
+assert.equal(database.prepare("SELECT (SELECT COUNT(*) FROM ui_rule_trace_rules) + (SELECT COUNT(*) FROM ui_rule_trace_events) AS count").get()?.count, 0, "trace rows cascade");
 
 database.close();
 

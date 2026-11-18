@@ -7,10 +7,12 @@ import { UI_REVIEW_PROJECT_LINK_PATH } from "../../shared/design-rule-sets.js";
 import type {
   SelectUiRulesInput, UiReviewEvidence, UiReviewInput, UiReviewManifestRequest, UiReviewObservation, UiReviewProjects, UiReviewRule
 } from "../../shared/ui-review.js";
+import { traceRuleKey } from "../../shared/ui-rule-traces.js";
 import { CatalogError } from "./catalog-common.js";
-import { matchRule, selectDesignRules, type LoadedManifest, type SelectedRule } from "./design-rule-selection.js";
+import { matchRule, selectDesignRules, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule } from "./design-rule-selection.js";
 import type { DesignRules } from "./design-rule-types.js";
 import { writeStructuredError } from "./observability.js";
+import type { TraceEventInput, TraceReviewInput, UiRuleTraces } from "./ui-rule-traces.js";
 import { loadDatabaseManifests, loadProjectManifests, type ManifestReader } from "./ui-review-manifests.js";
 
 export const CLEF_MODEL = "@cf/cloudflare/clef";
@@ -29,7 +31,8 @@ type ClefRequest = {
   images?: { content_type: string; base64: string }[];
 };
 export type ClefInvoker = (model: typeof CLEF_MODEL, input: ClefRequest, signal: AbortSignal) => Promise<unknown>;
-export type UiReviewDependencies = { invoke?: ClefInvoker; readManifest?: ManifestReader };
+/** `traces` records why each rule was selected and what review_ui did with it (select_ui_rules returns its traceId). */
+export type UiReviewDependencies = { invoke?: ClefInvoker; readManifest?: ManifestReader; traces?: UiRuleTraces };
 
 /** What UI review reads from the workspace's rule sets (DesignRules, or a fake in self-checks). */
 export type UiRuleSource = Pick<DesignRules, "countProjects" | "listProjects" | "loadProjectRuleSets" | "recordProjectRepository">;
@@ -84,6 +87,7 @@ type JudgeSpec = { criterion: string; requiredText: string[]; requiredImages?: s
 export async function reviewUi(input: UiReviewInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
   const project = await resolveProject(configuration, input.project);
   const { evidence } = input;
+  if (input.traceId) await requireTrace(input.traceId, project.id, deps.traces);
   const notices = [...project.notices, ...await recordRepository(project, input.repository, "review_ui")];
   const minConfidence = project.clefMinConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE;
   const judge = (spec: JudgeSpec) => evaluateJudge(spec, evidence, minConfidence, deps.invoke);
@@ -114,6 +118,7 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
   let manifestResults: Record<string, unknown>[] = [];
   let delegated: { lint: SelectedRule[]; agent: SelectedRule[] } | undefined;
   let ruleSources: ReturnType<typeof describeSources> = [];
+  let traceId = input.traceId;
   if (project.hasRuleSources && (input.change || input.ruleIds)) {
     const loaded = await project.load(input.manifests, deps.readManifest);
     notices.push(...loaded.notices);
@@ -123,14 +128,29 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       : selectDesignRules(loaded.manifests, input.change!);
     delegated = { lint: chosen.lint, agent: chosen.agent };
     const rules = indexRules(loaded.manifests);
+    const graded: TraceReviewInput = [];
+    const considered = new Map(chosen.considerations.filter(rule => rule.explanation.outcome !== "duplicate").map(rule => [traceRuleKey(rule), rule]));
+    const consideration = (selected: SelectedRule) => considered.get(traceRuleKey({ ruleId: selected.id, ruleSet: selected.ruleSet, source: selected.source.manifest }))!;
     manifestResults = await Promise.all([...chosen.probe, ...chosen.judge].map(async selected => {
       const rule = rules.get(selected.id)!;
       const { instructions: _instructions, ...summary } = selected;
-      const outcome = rule.enforcement === "probe"
+      const outcome: Record<string, unknown> = rule.enforcement === "probe"
         ? evaluateCanonicalProbe(rule, evidence)
         : rule.enforcement === "judge" ? await judge(rule.judge) : { verdict: "unverified", reason: "Not evaluable.", evidence: [] };
+      graded.push({ consideration: consideration(selected), verdict: outcome.verdict as Verdict,
+        events: [...rule.enforcement === "probe" || rule.enforcement === "judge" ? [traceEvidence(rule, evidence, selected.revisionId)] : [], traceVerdict(outcome, selected.revisionId)] });
       return { ...summary, ...outcome };
     }));
+    if (deps.traces) {
+      for (const selected of [...chosen.lint, ...chosen.agent]) {
+        graded.push({ consideration: consideration(selected), events: [{ kind: "delegated", tier: selected.enforcement as "lint" | "agent" }] });
+      }
+      traceId ??= await deps.traces.create({ project: project.id, origin: "review", screen: input.change?.screen ?? { name: evidence.screen },
+        change: traceChange(input.change), considerations: traceOrder(chosen) });
+      // Promise.all resolves in input order, but graded was filled as each evaluation finished.
+      const order = new Map([...chosen.probe, ...chosen.judge, ...chosen.lint, ...chosen.agent].map((rule, index) => [consideration(rule), index]));
+      await deps.traces.appendReview(traceId, graded.sort((a, b) => order.get(a.consideration)! - order.get(b.consideration)!));
+    }
   } else if (project.hasRuleSources) {
     notices.push("Pass change (changed files, components, surfaces) or ruleIds to evaluate this project's design rules.");
   } else if (input.change || input.ruleIds || input.manifests) {
@@ -148,7 +168,8 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     clefMinConfidence: minConfidence,
     notices,
     results: [...configured, ...manifestResults],
-    ...(delegated ? { delegated } : {})
+    ...(delegated ? { delegated } : {}),
+    ...(traceId ? { traceId } : {})
   };
 }
 
@@ -167,15 +188,18 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     for (const id of rule.instructions.requiredText as string[]) collect.text.add(id);
     for (const id of (rule.instructions.requiredImages as string[] | undefined) ?? []) collect.images.add(id);
   }
+  const traceId = deps.traces && await deps.traces.create({ project: project.id, origin: "select", screen: input.change.screen ?? null,
+    change: traceChange(input.change), considerations: traceOrder(selection) });
   return {
     ...identify(project, input.repository),
+    ...(traceId ? { traceId } : {}),
     ruleSources: describeSources(loaded.manifests),
     notices: [...project.notices, ...recorded, ...loaded.notices],
     considered: selection.considered,
     skipped: selection.skipped,
     tiers: { lint: selection.lint, probe: selection.probe, judge: selection.judge, agent: selection.agent },
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images] },
-    next: "Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any) plus the evidence bundle. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId."
+    next: `Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any) plus the evidence bundle${traceId ? ` and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
   };
 }
 
@@ -253,19 +277,76 @@ function indexRules(manifests: LoadedManifest[]) {
   return rules;
 }
 
-function pickRules(manifests: LoadedManifest[], ids: string[], change: UiReviewInput["change"], notices: string[]) {
+function pickRules(manifests: LoadedManifest[], ids: string[], change: UiReviewInput["change"], notices: string[]): Omit<RuleSelection, "considered" | "skipped"> {
   const wanted = new Set(ids);
   const originals = indexRules(manifests);
   // Explicit IDs bypass appliesTo: select the named rules as if they applied to every change.
   const named = manifests.map(loaded => ({ ...loaded, manifest: { ...loaded.manifest,
     rules: loaded.manifest.rules.filter(rule => wanted.has(rule.id)).map(rule => ({ ...rule, appliesTo: undefined })) } }));
   const selection = selectDesignRules(named, change ?? { changedFiles: [] });
-  const relabel = (rules: SelectedRule[]) => rules.map(rule => ({ ...rule,
-    matchedBy: (change && matchRule(originals.get(rule.id)!, change)?.reasons) || ["explicit"] }));
-  const result = { lint: relabel(selection.lint), probe: relabel(selection.probe), judge: relabel(selection.judge), agent: relabel(selection.agent) };
+  const explain = (id: string) => change ? matchRule(originals.get(id)!, change) : undefined;
+  const relabel = (rules: SelectedRule[]) => rules.map(rule => {
+    const reasons = explain(rule.id)?.reasons ?? [];
+    return { ...rule, matchedBy: reasons.length ? reasons : ["explicit"] };
+  });
+  // The trace explains the original rule (with its appliesTo) against the change, if one was given.
+  const considerations = selection.considerations.map((rule): RuleConsideration => {
+    if (rule.explanation.outcome === "duplicate") return rule;
+    const match = explain(rule.ruleId);
+    return { ...rule, explanation: { outcome: "explicit", conditions: match?.conditions ?? [],
+      summary: `Named explicitly in review_ui ruleIds${match ? `; appliesTo ${match.outcome === "recommended" ? "also matched" : "did not match"}` : ""}.` } };
+  });
+  const result = { lint: relabel(selection.lint), probe: relabel(selection.probe), judge: relabel(selection.judge), agent: relabel(selection.agent), considerations };
   const unknown = ids.filter(id => !originals.has(id));
   if (unknown.length) notices.push(`Unknown rule IDs ignored: ${unknown.join(", ")}.`);
   return result;
+}
+
+async function requireTrace(traceId: string, project: string, traces: UiRuleTraces | undefined) {
+  if (!traces) throw new Error("This workspace does not record rule traces. Call review_ui without traceId.");
+  let trace: Awaited<ReturnType<UiRuleTraces["summary"]>>;
+  try {
+    trace = await traces.summary(traceId);
+  } catch (error) {
+    if (error instanceof CatalogError && error.status === 404) {
+      throw new CatalogError(404, "not_found", `No rule trace ${traceId} exists. Pass the traceId select_ui_rules returned, or omit it.`);
+    }
+    throw error;
+  }
+  if (trace.project !== project) throw new CatalogError(400, "validation", `Rule trace ${traceId} belongs to project ${trace.project}, not ${project}.`);
+}
+
+/** Recommended and explicit rules in the order the response lists them, then skipped rules in manifest order. */
+function traceOrder(selection: Omit<RuleSelection, "considered" | "skipped">) {
+  const order = new Map([...selection.lint, ...selection.probe, ...selection.judge, ...selection.agent]
+    .map((rule, index) => [traceRuleKey({ ruleId: rule.id, ruleSet: rule.ruleSet, source: rule.source.manifest }), index]));
+  const rank = (rule: RuleConsideration) => order.get(traceRuleKey(rule)) ?? order.size;
+  return [...selection.considerations].sort((a, b) => rank(a) - rank(b));
+}
+
+const traceChange = ({ screen: _screen, ...change }: UiReviewInput["change"] = { changedFiles: [] }) => change;
+
+/** Evidence IDs only: never the visible text, images or probe facts sent with them. */
+function traceEvidence(rule: Extract<DesignRule, { enforcement: "probe" | "judge" }>, evidence: UiReviewEvidence, revisionId: string | null): TraceEventInput {
+  if (rule.enforcement === "probe") {
+    const id = rule.probe.id;
+    const expected = isCanonicalProbe(id) ? canonicalProbes[id].expect.map(item => probeObservationId(id, item.observation)) : [];
+    const observed = evidence.observations.filter(observation => expected.includes(observation.id));
+    const missing = expected.filter(item => !observed.some(observation => observation.id === item));
+    return { kind: "evidence", revisionId, text: [], images: [], ...(missing.length ? { missing } : {}),
+      observations: observed.map(({ id, probe }) => ({ id, stamped: Boolean(probe), ...(probe ? { probe: { id: probe.id, version: probe.version } } : {}) })) };
+  }
+  const text = rule.judge.requiredText.filter(id => evidence.text.some(item => item.id === id));
+  const images = (rule.judge.requiredImages ?? []).filter(id => evidence.images?.some(item => item.id === id));
+  const missing = [...rule.judge.requiredText, ...rule.judge.requiredImages ?? []].filter(id => !text.includes(id) && !images.includes(id));
+  return { kind: "evidence", revisionId, observations: [], text, images, ...(missing.length ? { missing } : {}) };
+}
+
+function traceVerdict(outcome: Record<string, unknown>, revisionId: string | null): TraceEventInput {
+  const judge = outcome.judge as { choice: string; confidence: number; threshold: number; applies?: number; model: string } | undefined;
+  return { kind: "verdict", revisionId, verdict: outcome.verdict as Verdict,
+    ...(typeof outcome.reason === "string" ? { reason: outcome.reason } : {}),
+    ...(judge ? { judge: { choice: judge.choice, confidence: judge.confidence, threshold: judge.threshold, ...(judge.applies !== undefined ? { applies: judge.applies } : {}), model: judge.model } } : {}) };
 }
 
 async function evaluateConfiguredRule(rule: UiReviewRule, evidence: UiReviewEvidence, judge: (spec: JudgeSpec) => Promise<Record<string, unknown>>) {
