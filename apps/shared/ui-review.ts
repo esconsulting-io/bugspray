@@ -2,6 +2,8 @@ import { z } from "zod";
 import { repositoryNameSchema, ruleSetNameSchema } from "./design-rule-sets.js";
 import { expectedTransition, manifestRequestSchema, observedStateSchema, ruleSelectionChangeSchema } from "./design-rules.js";
 
+/** Trace IDs are `trc_` plus a random suffix. */
+export const uiRuleTraceIdSchema = z.string().regex(/^trc_[A-Za-z0-9_-]{8,64}$/);
 const key = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
 const label = z.string().trim().min(1).max(200);
 const visibleText = z.string().trim().min(1).max(1000);
@@ -75,7 +77,9 @@ export const uiReviewInputSchema = z.strictObject({
   // Rule-set and manifest-backed projects: the change selects which rules apply, or ruleIds names them.
   change: ruleSelectionChangeSchema.optional(),
   ruleIds: z.array(z.string().min(1).max(120)).min(1).max(32).optional(),
-  manifests: manifestRequests.optional()
+  manifests: manifestRequests.optional(),
+  // The traceId select_ui_rules returned; review_ui appends its evidence and verdicts to that trace.
+  traceId: uiRuleTraceIdSchema.optional()
 });
 
 export const selectUiRulesInputSchema = z.strictObject({
