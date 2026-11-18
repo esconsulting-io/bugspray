@@ -1,6 +1,6 @@
 import { ruleSetNameSchema, type ProjectDesignRule, type ProjectDesignRuleList, type RuleRevision, type StoredDesignRule, type UiReviewProjectList } from "@shared/design-rule-sets";
 import { designRuleSchema, type DesignRule } from "@shared/design-rules";
-import { ArrowLeft, ChevronRight, Clock3, Pencil, Plus, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock3, History, Pencil, Plus, RotateCcw, X } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, errorMessage } from "../api";
@@ -10,6 +10,7 @@ import {
   AcornButton,
   Callout,
   ErrorAlert,
+  FilterSelect,
   FormCheckbox,
   FormSelect,
   FormText,
@@ -20,6 +21,7 @@ import {
   SavedSnapshot,
   SelectControl,
   ShellHeader,
+  Tag,
   formatRelativeTime,
   secondaryText,
   useFieldErrors,
@@ -27,14 +29,15 @@ import {
   useSubmission
 } from "./shared";
 import type { BadgeTone, FieldErrors } from "./shared";
+import { RecentTraces } from "./rule-trace-common";
 import { schemaErrors, uiReviewApi, type RevisionList } from "./ui-review-settings";
 
-type Kind = DesignRule["enforcement"];
+export type Kind = DesignRule["enforcement"];
 type Priority = DesignRule["priority"];
 type Surface = NonNullable<NonNullable<DesignRule["appliesTo"]>["surfaces"]>[number];
 type RuleKey = { ruleSet: string; ruleId: string };
 
-const kinds: Array<{ value: Kind; label: string }> = [
+export const kinds: Array<{ value: Kind; label: string }> = [
   { value: "lint", label: "Lint" },
   { value: "probe", label: "Probe" },
   { value: "judge", label: "Judge" },
@@ -43,38 +46,19 @@ const kinds: Array<{ value: Kind; label: string }> = [
 const priorities: Priority[] = ["P0", "P1", "P2", "P3"];
 const surfaces: Surface[] = ["table", "dialog", "form", "settings", "collection", "detail"];
 const surfaceLabels: Record<Surface, string> = { table: "Table", dialog: "Dialog", form: "Form", settings: "Settings page", collection: "Collection list", detail: "Detail page" };
-const priorityTones: Record<Priority, BadgeTone> = { P0: "danger", P1: "warning", P2: "neutral", P3: "neutral" };
+export const priorityTones: Record<Priority, BadgeTone> = { P0: "danger", P1: "warning", P2: "neutral", P3: "neutral" };
 const operationLabels: Record<RuleRevision["operation"], string> = { create: "Created", update: "Edited", delete: "Deleted", restore: "Restored", import: "Imported" };
 /** What each kind means for whoever reads or writes a rule; the same lines explain the editor's Kind choice. */
-const kindDescriptions: Record<Kind, string> = {
+export const kindDescriptions: Record<Kind, string> = {
   lint: "A linter checks it. The coding agent runs the linter locally; Bugspray only records which linter rule applies.",
   probe: "Bugspray measures it in the browser with a probe helper the coding agent runs.",
   judge: "Clef decides it from visible text and screenshots the coding agent captures.",
   agent: "The coding agent checks it by inspecting the screen and reports what it found."
 };
-const kindLabel = (kind: Kind) => kinds.find((entry) => entry.value === kind)?.label ?? kind;
+export const kindLabel = (kind: Kind) => kinds.find((entry) => entry.value === kind)?.label ?? kind;
 const settingsPath = "/next/settings?section=ui-review";
 const FILTERS = ["kind", "priority", "component", "surface"] as const;
 type FilterKey = (typeof FILTERS)[number];
-
-const Tag = ({ tone = "neutral", children }: { tone?: BadgeTone; children: ReactNode }) => <acorn-badge tone={tone}><span data-acorn-badge-label>{children}</span></acorn-badge>;
-
-/** A compact Acorn select for the filter bar; the first option ("All …") clears the filter. */
-function FilterSelect({ label, value, options, onChange }: { label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void }) {
-  // Acorn names its trigger from label elements or aria-labelledby, not aria-label.
-  const labelId = useId();
-  return (
-    <>
-    <span id={labelId} className="sr-only">{label}</span>
-    <acorn-select size="sm" fitContent controlled value={value || null} onselect-change-request={(event: Event) => {
-      const next = (event as CustomEvent<{ value: string | null }>).detail.value ?? "";
-      if (next !== value) onChange(next);
-    }}>
-      <SelectControl aria-labelledby={labelId} options={options} />
-    </acorn-select>
-    </>
-  );
-}
 
 function appliesToText(rule: DesignRule) {
   const scope = rule.appliesTo;
@@ -147,7 +131,7 @@ export function DesignRulesPage({ canAuthor }: { canAuthor: boolean }) {
   );
 }
 
-function LoadingRules({ label }: { label: string }) {
+export function LoadingRules({ label }: { label: string }) {
   return (
     <div role="status" aria-label={label} className="flex flex-col gap-3">
       <acorn-skeleton style={{ inlineSize: "35%", blockSize: "32px" }}></acorn-skeleton>
@@ -201,7 +185,7 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
       <PageHeading
         title="Design rules"
         description={<>Every rule review_ui applies for <strong className="font-medium text-[#171717]">{list.project.name}</strong>. Rule sets in precedence order: {order}.</>}
-        actions={<>{projectChoice}{canEdit && <AcornButton variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>New rule</AcornButton>}</>}
+        actions={<>{projectChoice}<acorn-button variant="secondary" size="sm"><Link to={`/next/rules/traces?${new URLSearchParams({ project: list.project.key })}`}><History aria-hidden="true" className="h-3.5 w-3.5" />Rule traces</Link></acorn-button>{canEdit && <AcornButton variant="primary" icon={<Plus className="h-3.5 w-3.5" />} onClick={() => setCreating(true)}>New rule</AcornButton>}</>}
       />
       {!canEdit && <p className={`text-[13px] leading-[18px] ${secondaryText}`}>You can view these rules. Editing requires a role that can change the catalog.</p>}
       {hiddenCount > 0 && (
@@ -332,6 +316,7 @@ function RuleView({ list, selected, canEdit, onChanged }: { list: ProjectDesignR
           {displayed.state === "loading" && <acorn-skeleton role="status" aria-label="Loading rule" style={{ inlineSize: "100%", blockSize: "240px" }}></acorn-skeleton>}
           {displayed.state === "missing" && <Callout tone="warning" title="Content unavailable."><p>{displayed.message}</p></Callout>}
           {stored && <RuleFacts rule={stored.rule} />}
+          <RecentTraces ruleId={selected.ruleId} setKey={item?.ruleSet.id ?? selected.ruleSet} />
         </div>
         <aside aria-label="Revisions" className="flex w-full shrink-0 flex-col gap-2 lg:w-[300px]">
           <RevisionRail history={history} ruleId={selected.ruleId} current={item?.revisionId ?? null} chosen={revisionId ?? item?.revisionId ?? null} onChoose={(id) => choose(id === item?.revisionId ? null : id)} />
@@ -346,11 +331,11 @@ function RuleView({ list, selected, canEdit, onChanged }: { list: ProjectDesignR
   );
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return <div className="flex flex-col gap-1"><dt className={`text-[13px] leading-4 ${secondaryText}`}>{label}</dt><dd className="whitespace-pre-wrap break-words text-sm leading-[21px] text-[#171717]">{children}</dd></div>;
 }
 
-function FactSection({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
+export function FactSection({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-3 border-t border-[#e5e5e5] pt-5">
       <div className="flex flex-col gap-1">

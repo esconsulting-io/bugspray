@@ -2,7 +2,7 @@ import { createIconScope } from "@esconsulting-io/acorn-ui-core";
 import searchInputIcons from "@esconsulting-io/acorn-ui-elements/search-input-icons.svg?url&no-inline";
 import type { FindingStatus, ReproOutcome } from "@shared/types";
 import { findingSeverityLevel, type FindingSeverityLevel } from "@shared/severity";
-import { MoreHorizontal, X } from "lucide-react";
+import { ArrowRight, MoreHorizontal, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useRef, useState, type DependencyList, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -105,12 +105,13 @@ export function ShellHeader({ crumbs, actions }: { crumbs: Crumb[]; actions?: Re
 /** Page title block shared by the new view's collection pages. */
 export function PageHeading({ title, description, actions }: { title: string; description: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="flex items-end justify-between gap-6">
-      <div className="flex min-w-0 flex-col gap-1">
+    // Actions move below the title only when the two cannot share a row (narrow viewports).
+    <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+      <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-1">
         <acorn-heading size="2xl"><h1 className="tracking-[-0.02em]">{title}</h1></acorn-heading>
         <p className="text-sm text-[#6b6b6b]">{description}</p>
       </div>
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
     </div>
   );
 }
@@ -198,6 +199,39 @@ export function StatusBadge({ tone, label }: { tone: BadgeTone; label: string })
     <acorn-badge variant="dot" tone={tone}>
       <span data-acorn-badge-label>{label}</span>
     </acorn-badge>
+  );
+}
+
+/** A neutral or toned Acorn badge without a status dot. */
+export const Tag = ({ tone = "neutral", children }: { tone?: BadgeTone; children: ReactNode }) => <acorn-badge tone={tone}><span data-acorn-badge-label>{children}</span></acorn-badge>;
+
+/** A compact Acorn select for filter bars; an option with value "" ("All …") clears the filter. */
+export function FilterSelect({ label, value, options, onChange }: { label: string; value: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void }) {
+  // Acorn names its trigger from label elements or aria-labelledby, not aria-label.
+  const labelId = useId();
+  return (
+    <>
+    <span id={labelId} className="sr-only">{label}</span>
+    <acorn-select size="sm" fitContent controlled value={value || null} onselect-change-request={(event: Event) => {
+      const next = (event as CustomEvent<{ value: string | null }>).detail.value ?? "";
+      if (next !== value) onChange(next);
+    }}>
+      <SelectControl aria-labelledby={labelId} options={options} />
+    </acorn-select>
+    </>
+  );
+}
+
+/** Page footer row: a summary on the left and cursor navigation on the right. */
+export function Pager({ summary, label, first, next }: { summary: ReactNode; label: string; first?: () => void; next?: () => void }) {
+  return (
+    <nav aria-label={label} className="flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <span className={`text-[13px] leading-[18px] ${secondaryText}`}>{summary}</span>
+      <div className="flex flex-wrap gap-2">
+        {first && <AcornButton onClick={first}>First page</AcornButton>}
+        {next && <AcornButton onClick={next} icon={<ArrowRight className="h-3.5 w-3.5" />}>Next page</AcornButton>}
+      </div>
+    </nav>
   );
 }
 
