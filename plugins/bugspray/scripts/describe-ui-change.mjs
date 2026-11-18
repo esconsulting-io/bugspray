@@ -3,9 +3,18 @@
 //
 //   node describe-ui-change.mjs [--base origin/main] [--cwd <repo>]
 //
-// Prints the `change` argument (RuleSelectionChange) as JSON on stdout. Pass it to select_ui_rules and
-// review_ui unchanged; do not add or remove components or surfaces by hand.
+// Prints { "project": "<key>", "repository": "owner/name", "change": { ... } } as JSON on stdout. Pass
+// project, repository and change unchanged to select_ui_rules and review_ui; do not add or remove
+// components or surfaces by hand.
 //
+// - project: the key in the repository's project link, `.bugspray/ui-review.json` at the git toplevel,
+//   which is exactly { "version": 1, "project": "<project key>" }. It names the UI review project; the
+//   rules themselves live in Bugspray Settings, never in the repository. A missing or invalid project link
+//   exits non-zero with the problem and the file to write on stderr, and nothing on stdout.
+// - repository: owner/name parsed from the GitHub `origin` remote. Omitted (with a note on stderr) when
+//   there is no origin or it is not a GitHub owner/name URL. Credentials in the URL are never printed.
+//
+// `change` (RuleSelectionChange):
 // - changedFiles: files that differ between the merge base with --base and the working tree, plus
 //   untracked files (git's exclude rules apply). Repository-relative, sorted, at most 300.
 // - components: design-system components that changed .vue/.ts/.tsx/.js files render or import, named
@@ -90,6 +99,107 @@ export function componentsIn(source) {
   return names;
 }
 
+/** Where the project link lives, relative to the git toplevel. Mirrors UI_REVIEW_PROJECT_LINK_PATH. */
+export const PROJECT_LINK_PATH = ".bugspray/ui-review.json";
+// Mirrors uiReviewProjectKeySchema and repositoryNameSchema in apps/shared/design-rule-sets.ts.
+const PROJECT_KEY = /^[a-z0-9][a-z0-9._-]{0,79}$/;
+const REPOSITORY_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+const toplevel = cwd => execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/**
+ * Why a parsed project link is invalid, or undefined when it is valid. Same rules as uiReviewProjectLinkSchema:
+ * an object with exactly `version` (1) and `project` (a project key).
+ */
+export function projectLinkProblem(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return `${PROJECT_LINK_PATH} must be a JSON object with "version" and "project", not ${Array.isArray(value) ? "an array" : value === null ? "null" : `a ${typeof value}`}.`;
+  }
+  const unexpected = Object.keys(value).filter(key => key !== "version" && key !== "project");
+  if (unexpected.length) {
+    return `${PROJECT_LINK_PATH} has unexpected ${unexpected.length === 1 ? "key" : "keys"} ${unexpected.map(key => JSON.stringify(key)).join(", ")}. `
+      + `The project link holds only "version" and "project"; rules live in Bugspray Settings, not the repository.`;
+  }
+  if (!("version" in value)) return `${PROJECT_LINK_PATH} is missing "version". Set "version": 1.`;
+  if (value.version !== 1) return `${PROJECT_LINK_PATH} has "version": ${JSON.stringify(value.version)}. Set "version": 1.`;
+  if (!("project" in value)) return `${PROJECT_LINK_PATH} is missing "project".`;
+  if (typeof value.project !== "string" || !PROJECT_KEY.test(value.project)) {
+    return `${PROJECT_LINK_PATH} has invalid project key ${JSON.stringify(value.project)}. A project key is 1-80 characters: `
+      + `a lowercase letter or digit, then lowercase letters, digits, dots, underscores or hyphens (e.g. "web-app").`;
+  }
+  return undefined;
+}
+
+/** The problem plus exactly how to create the project link at `file`. */
+const projectLinkHelp = (problem, file) => [
+  problem,
+  "",
+  `Write ${file} with exactly this content:`,
+  "",
+  `${JSON.stringify({ version: 1, project: "<project key>" }, null, 2)}`,
+  "",
+  "Call list_ui_review_projects on the Bugspray MCP server to find the project key (or create the project in Bugspray Settings → UI review), commit the file, and rerun this script."
+].join("\n");
+
+/**
+ * The repository's project link, read from `.bugspray/ui-review.json` at the git toplevel of `cwd`. Throws an Error
+ * naming the problem and the file to write when the link is missing or invalid.
+ */
+export function readProjectLink(cwd = process.cwd()) {
+  const file = path.join(toplevel(cwd), PROJECT_LINK_PATH);
+  if (!existsSync(file)) {
+    throw new Error(projectLinkHelp(`No project link: ${file} does not exist. It names the Bugspray UI review project this repository reviews against.`, file));
+  }
+  let value;
+  try {
+    value = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new Error(projectLinkHelp(`${PROJECT_LINK_PATH} is not valid JSON (${error instanceof Error ? error.message : String(error)}).`, file));
+  }
+  const problem = projectLinkProblem(value);
+  if (problem) throw new Error(projectLinkHelp(problem, file));
+  return { version: 1, project: value.project };
+}
+
+/** owner/name from a GitHub remote URL (scp-like, https with or without credentials, ssh://), or undefined. */
+export function parseRepositoryUrl(url) {
+  const value = url.trim();
+  let host, pathname;
+  const scp = /^(?:[^@/:]+@)?([^/:]+):(?!\/\/)(.+)$/.exec(value);
+  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    [, host, pathname] = scp;
+  } else {
+    try {
+      const parsed = new URL(value);
+      if (!["https:", "http:", "ssh:", "git:"].includes(parsed.protocol)) return undefined;
+      host = parsed.hostname;
+      pathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      return undefined;
+    }
+  }
+  if (host.toLowerCase() !== "github.com") return undefined;
+  const name = pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  return REPOSITORY_NAME.test(name) && name.length <= 200 ? name : undefined;
+}
+
+/** A remote URL with any user:password@ removed, safe to print. */
+const withoutCredentials = url => url.trim().replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1");
+
+/** owner/name of the GitHub `origin` remote of `cwd`'s repository, or undefined with a note on stderr. */
+export function originRepository(cwd = process.cwd()) {
+  let url;
+  try {
+    url = execFileSync("git", ["remote", "get-url", "origin"], { cwd: toplevel(cwd), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  } catch {
+    process.stderr.write("describe-ui-change: no origin remote; omitting repository.\n");
+    return undefined;
+  }
+  const repository = parseRepositoryUrl(url);
+  if (!repository) process.stderr.write(`describe-ui-change: origin ${withoutCredentials(url)} is not a GitHub owner/name URL; omitting repository.\n`);
+  return repository;
+}
+
 const pascal = kebab => kebab.split("-").map(part => part[0].toUpperCase() + part.slice(1)).join("");
 
 /** 1-based inclusive line ranges of top-level <style> blocks in a single-file component. */
@@ -137,7 +247,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     if (options.help) {
       process.stdout.write("Usage: node describe-ui-change.mjs [--base origin/main] [--cwd <repo>]\n");
     } else {
-      process.stdout.write(`${JSON.stringify(describeUiChange(options), null, 2)}\n`);
+      const cwd = options.cwd ?? process.cwd();
+      const { project } = readProjectLink(cwd);
+      const change = describeUiChange({ ...options, cwd });
+      const repository = originRepository(cwd);
+      process.stdout.write(`${JSON.stringify({ project, ...(repository ? { repository } : {}), change }, null, 2)}\n`);
     }
   } catch (error) {
     process.stderr.write(`describe-ui-change: ${error instanceof Error ? error.message : String(error)}\n`);

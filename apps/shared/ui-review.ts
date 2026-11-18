@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ruleSetNameSchema } from "./design-rule-sets.js";
+import { repositoryNameSchema, ruleSetNameSchema } from "./design-rule-sets.js";
 import { expectedTransition, manifestRequestSchema, observedStateSchema, ruleSelectionChangeSchema } from "./design-rules.js";
 
 const key = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -61,8 +61,15 @@ const manifestRequests = z.array(uiReviewManifestRequestSchema).min(1).max(4)
   .refine(items => distinctBy(items, item => item.ruleSet), "List each rule set once.")
   .refine(items => distinctBy(items, item => item.repository?.toLowerCase()), "List each repository once.");
 
+/**
+ * The repository (owner/name) whose project link named `project`, as describe-ui-change.mjs prints it. Bugspray
+ * records it on the project as last seen. Unrelated to manifests[].repository, which names a rule set's repository file.
+ */
+const linkedRepository = repositoryNameSchema.optional();
+
 export const uiReviewInputSchema = z.strictObject({
   project: key,
+  repository: linkedRepository,
   evidence: uiReviewEvidenceSchema,
   focus: label.optional(),
   // Rule-set and manifest-backed projects: the change selects which rules apply, or ruleIds names them.
@@ -73,6 +80,7 @@ export const uiReviewInputSchema = z.strictObject({
 
 export const selectUiRulesInputSchema = z.strictObject({
   project: key,
+  repository: linkedRepository,
   change: ruleSelectionChangeSchema,
   manifests: manifestRequests.optional()
 });

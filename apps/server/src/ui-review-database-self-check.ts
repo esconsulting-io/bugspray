@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import type { RuleSetRef } from "../../shared/design-rule-sets.js";
+import { UI_REVIEW_PROJECT_LINK_PATH, UI_REVIEW_PROJECT_REPOSITORY_LIMIT, type RuleSetRef } from "../../shared/design-rule-sets.js";
 import { designRuleManifestSchema, type DesignRule } from "../../shared/design-rules.js";
 import { uiReviewEvidenceSchema } from "../../shared/ui-review.js";
 import { DatabaseSync } from "node:sqlite";
@@ -10,7 +10,7 @@ import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js
 import type { ProjectRuleSets } from "./design-rule-types.js";
 import { createDesignRules } from "./design-rules.js";
 import { initializeDesignRules } from "./design-rules-sqlite.js";
-import { ENVIRONMENT_FALLBACK_NOTICE, selectUiRules, type UiRuleSource } from "./ui-review.js";
+import { ENVIRONMENT_FALLBACK_NOTICE, ENVIRONMENT_REPOSITORY_NOTICE, reviewUi, selectUiRules, type UiRuleSource } from "./ui-review.js";
 import { createHostedUiReview } from "./ui-review-hosted.js";
 import { serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
 import { fixtureManifestCommit, fixtureManifestSource, uiReviewFixtureManifest, uiReviewFixtureManifestProjects } from "./ui-review-fixture.js";
@@ -28,7 +28,7 @@ const shadowRule: DesignRule = { id: inventoryRule, summary: "App copy of the in
 const coreRevision = (index: number) => `rev_core_${index % 3 + 1}`;
 
 const project: ProjectRuleSets["project"] = { id: "prj_1", key: "webhooks", name: "Webhooks", clefMinConfidence: 0.8, version: 1, author: "user:1",
-  createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", ruleSets: [{ ...core, position: 0 }, { ...app, position: 1 }] };
+  createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", ruleSets: [{ ...core, position: 0 }, { ...app, position: 1 }], repositories: [] };
 const webhooks: ProjectRuleSets = { project, ruleSets: [
   { ...core, owner: "acorn-ui", headRevisionId: "rev_core_3",
     repository: { repository: fixtureManifestSource.repository, repositoryId: fixtureManifestSource.repositoryId, path: fixtureManifestSource.path, branch: "main" },
@@ -38,11 +38,16 @@ const webhooks: ProjectRuleSets = { project, ruleSets: [
 ] };
 
 /** The injected source: what createDesignRules provides, over an in-memory map. */
-function fakeRules(projects: ProjectRuleSets[]): UiRuleSource & { calls: string[] } {
+function fakeRules(projects: ProjectRuleSets[], options: { failRecord?: boolean } = {}): UiRuleSource & { calls: string[] } {
   const calls: string[] = [];
   return {
     calls,
     async countProjects() { calls.push("count"); return projects.length; },
+    async listProjects() { calls.push("list"); return projects.map(item => item.project); },
+    async recordProjectRepository(key, repository) {
+      calls.push(`record:${key}:${repository}`);
+      if (options.failRecord) throw new Error("D1 is unavailable.");
+    },
     async loadProjectRuleSets(key) {
       calls.push(`load:${key}`);
       const found = projects.find(item => item.project.key === key);
@@ -93,8 +98,48 @@ const ignoredEnvironment = () => { throw new Error("The env var must not be read
 const fromDatabase = await selectUiRules({ project: "webhooks", change }, { rules, environment: ignoredEnvironment });
 assert.equal(fromDatabase.configurationSource, "database");
 assert.deepEqual(fromDatabase.notices, []);
-await assert.rejects(selectUiRules({ project: "acorn-app", change }, { rules, environment }), /No UI review project acorn-app exists in this workspace/,
-  "an env-only project key is not found once the database is the source");
+await assert.rejects(selectUiRules({ project: "acorn-app", change }, { rules, environment }), (error: Error) => {
+  assert.equal(error.message, `No UI review project "acorn-app" exists in this workspace. Check "project" in ${UI_REVIEW_PROJECT_LINK_PATH} `
+    + "(the repository's project link). Available projects: webhooks. Call list_ui_review_projects to see them.");
+  return true;
+}, "an env-only project key is not found once the database is the source");
+// The environment branch refuses an unknown key the same way, listing the env keys.
+await assert.rejects(selectUiRules({ project: "nope", change }, { rules: empty, environment }), (error: Error) => {
+  assert.match(error.message, /No UI review project "nope" exists in this workspace\. Check "project" in \.bugspray\/ui-review\.json/);
+  assert.ok(error.message.includes(`Available projects: ${uiReviewFixtureManifestProjects.map(item => item.id).join(", ")}.`), error.message);
+  return true;
+});
+
+// The project link's repository is recorded on database projects only, and echoed back.
+rules.calls.length = 0;
+const linked = await selectUiRules({ project: "webhooks", change, repository: "Acme/Webhooks" }, { rules });
+assert.equal(linked.repository, "Acme/Webhooks");
+assert.deepEqual(rules.calls.filter(call => call.startsWith("record")), ["record:webhooks:Acme/Webhooks"]);
+rules.calls.length = 0;
+assert.equal((await selectUiRules({ project: "webhooks", change }, { rules })).repository, undefined);
+assert.deepEqual(rules.calls.filter(call => call.startsWith("record")), [], "nothing is recorded without repository");
+const environmentLinked = await selectUiRules({ project: "acorn-app", change, repository: "acme/web",
+  manifests: [{ repository: fixtureManifestSource.repository, commit: fixtureManifestCommit }] }, { rules: empty, environment }, { readManifest });
+assert.ok(environmentLinked.notices.includes(ENVIRONMENT_REPOSITORY_NOTICE));
+assert.ok(!empty.calls.some(call => call.startsWith("record")), "environment projects record nothing");
+// A failure to record is logged and never fails the call.
+const failing = fakeRules([webhooks], { failRecord: true });
+const logged: unknown[] = [];
+const consoleError = console.error;
+console.error = (entry: unknown) => { logged.push(entry); };
+try {
+  const minimal = uiReviewEvidenceSchema.parse({ screen: "Webhooks", scope: "records", viewport: { width: 1280, height: 800 }, observations: [], text: [] });
+  assert.equal((await selectUiRules({ project: "webhooks", change, repository: "acme/web" }, { rules: failing })).configurationSource, "database");
+  assert.equal((await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: [appRule.id], repository: "acme/web" }, { rules: failing })).repository, "acme/web");
+} finally {
+  console.error = consoleError;
+}
+assert.deepEqual(failing.calls.filter(call => call.startsWith("record")), ["record:webhooks:acme/web", "record:webhooks:acme/web"]);
+assert.deepEqual(logged.map(entry => {
+  const { event, tool, project, repository, error } = entry as { event: string; tool: string; project: string; repository: string; error: { message: string } };
+  return [event, tool, project, repository, error.message];
+}), [["ui_review_repository_record_failed", "select_ui_rules", "webhooks", "acme/web", "D1 is unavailable."],
+  ["ui_review_repository_record_failed", "review_ui", "webhooks", "acme/web", "D1 is unavailable."]]);
 // Tools are registered without the env var whenever a rule source exists.
 assert.equal(createHostedUiReview({}), undefined);
 const hosted = createHostedUiReview({ AI: { async run() {
@@ -184,6 +229,15 @@ try {
     { ruleSet: "acorn-ui", content: JSON.stringify(uiReviewFixtureManifest) }, { repository: fixtureManifestSource.repository, commit: fixtureManifestCommit }] }),
   /Two manifests\[\] entries replace rule set acorn-ui/);
   assert.match(await callError("select_ui_rules", { project: "webhooks", change, manifests: [{ content: "{}" }] }), /Name the rule set \(ruleSet\) or its repository/);
+  // The project link's repository: owner/name only, recorded and echoed by review_ui over MCP.
+  for (const repository of ["webhooks", "acme/web/extra", "acme web/x"]) {
+    assert.match(await callError("select_ui_rules", { project: "webhooks", change, repository }), /Use owner\/name/);
+    assert.match(await callError("review_ui", { project: "webhooks", evidence, repository }), /Use owner\/name/);
+  }
+  rules.calls.length = 0;
+  assert.equal((await call<Review & { repository: string }>("review_ui", { project: "webhooks", evidence, ruleIds: [appRule.id], repository: "acme/web" })).repository, "acme/web");
+  assert.deepEqual(rules.calls.filter(item => item.startsWith("record")), ["record:webhooks:acme/web"]);
+  assert.match(await callError("review_ui", { project: "nope", evidence }), /No UI review project \W+nope\W+ exists in this workspace\. Check \W+project\W+ in \.bugspray\/ui-review\.json .*Available projects: webhooks\./);
   assert.match(await callError("select_ui_rules", { project: "webhooks", change, manifests: [{ ruleSet: "webhooks-app", content: "{\"version\":2}" }] }),
     /does not match design rule manifest version 1/);
 } finally {
@@ -219,7 +273,39 @@ try {
   assert.equal(real.tiers.agent.find(rule => rule.id === inventoryRule)?.ruleSet?.name, "acorn-ui", "the first set wins in the real store too");
   assert.deepEqual(real.ruleSources.map(source => [source.ruleSet?.name, source.headRevisionId]),
     await Promise.all(["acorn-ui", "webhooks-app"].map(async name => [name, (await readOnly.getRuleSet(name)).headRevisionId])));
-  await assert.rejects(selectUiRules({ project: "acorn-app", change }, configuration), /No UI review project acorn-app exists/);
+  await assert.rejects(selectUiRules({ project: "acorn-app", change }, configuration),
+    /No UI review project "acorn-app" exists in this workspace\. Check "project" in \.bugspray\/ui-review\.json .*Available projects: webhooks\./);
+
+  // Repositories recorded by the read-only tools: lowercased, newest first, refreshed on repeat, capped.
+  const repositories = async () => (await readOnly.getProject("webhooks")).repositories;
+  const pause = () => new Promise(resolve => setTimeout(resolve, 3));
+  assert.deepEqual(await repositories(), []);
+  await selectUiRules({ project: "webhooks", change }, configuration);
+  assert.deepEqual(await repositories(), [], "nothing is recorded without repository");
+  await selectUiRules({ project: "webhooks", change, repository: "Acme/Web" }, configuration);
+  const first = await repositories();
+  assert.deepEqual(first.map(item => item.repository), ["acme/web"]);
+  await pause();
+  const minimal = uiReviewEvidenceSchema.parse({ screen: "Webhooks", scope: "records", viewport: { width: 1280, height: 800 }, observations: [], text: [] });
+  await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: [appRule.id], repository: "acme/billing" }, configuration);
+  assert.deepEqual((await repositories()).map(item => item.repository), ["acme/billing", "acme/web"], "review_ui records too, most recent first");
+  await pause();
+  await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: [appRule.id], repository: "ACME/web" }, configuration);
+  const repeated = await repositories();
+  assert.deepEqual(repeated.map(item => item.repository), ["acme/web", "acme/billing"], "a repeat moves the repository first without a duplicate");
+  assert.ok(repeated[0].lastSeenAt > first[0].lastSeenAt, "a repeat refreshes lastSeenAt");
+  for (let i = 0; i < UI_REVIEW_PROJECT_REPOSITORY_LIMIT + 2; i++) {
+    await pause();
+    await selectUiRules({ project: "webhooks", change, repository: `acme/app-${String(i).padStart(2, "0")}` }, configuration);
+  }
+  const capped = await repositories();
+  assert.deepEqual(capped.map(item => item.repository),
+    Array.from({ length: UI_REVIEW_PROJECT_REPOSITORY_LIMIT }, (_, i) => `acme/app-${String(UI_REVIEW_PROJECT_REPOSITORY_LIMIT + 1 - i).padStart(2, "0")}`));
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM ui_review_project_repositories").get()?.n), UI_REVIEW_PROJECT_REPOSITORY_LIMIT, "older rows are pruned, not just hidden");
+  assert.deepEqual((await readOnly.listProjects())[0].repositories, capped);
+  const project = await readOnly.getProject("webhooks");
+  await admin.deleteProject("webhooks", { requestId: "delete", expectedVersion: project.version });
+  assert.equal(Number(db.prepare("SELECT COUNT(*) AS n FROM ui_review_project_repositories").get()?.n), 0, "deleting the project deletes its repositories");
 } finally {
   db.close();
 }

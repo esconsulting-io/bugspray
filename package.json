@@ -66,7 +66,7 @@
     "test:discovery": "tsx apps/server/src/suite-discovery-self-check.ts",
     "operations:export": "tsx scripts/operations-export.ts",
     "cloudflare:build-upload": "tsx scripts/cloudflare-build.ts",
-    "test:ui-review": "tsx scripts/build-plugin-probes.ts --check && tsx apps/server/src/design-rule-selection-self-check.ts && tsx apps/server/src/ui-review-self-check.ts && tsx apps/server/src/ui-review-e2e-self-check.ts && tsx apps/server/src/ui-review-database-self-check.ts && tsx apps/server/src/design-rules-self-check.ts && tsx apps/server/src/design-rule-repository-self-check.ts && tsx apps/server/src/design-rule-api-self-check.ts && tsx apps/server/src/design-rule-mcp-self-check.ts && tsx apps/web/src/design-rules-browser-self-check.ts",
+    "test:ui-review": "tsx scripts/build-plugin-probes.ts --check && tsx scripts/describe-ui-change-self-check.ts &&tsx apps/server/src/design-rule-selection-self-check.ts && tsx apps/server/src/ui-review-self-check.ts && tsx apps/server/src/ui-review-e2e-self-check.ts && tsx apps/server/src/ui-review-database-self-check.ts && tsx apps/server/src/design-rules-self-check.ts && tsx apps/server/src/design-rule-repository-self-check.ts && tsx apps/server/src/design-rule-api-self-check.ts && tsx apps/server/src/design-rule-mcp-self-check.ts && tsx apps/web/src/design-rules-browser-self-check.ts",
     "build:plugin-probes": "tsx scripts/build-plugin-probes.ts",
     "eval:design-rule-coverage": "tsx scripts/design-rule-coverage-eval.ts",
     "test:worker-providers": "tsx scripts/worker-provider-requests-self-check.ts",

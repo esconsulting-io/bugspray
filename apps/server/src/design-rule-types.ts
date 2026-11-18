@@ -61,6 +61,11 @@ export interface DesignRules {
   listProjectRules(key: string): Promise<ProjectDesignRuleList>;
   /** What selection reads: the project's sets in precedence order with their current rules. */
   loadProjectRuleSets(key: string): Promise<ProjectRuleSets>;
+  /**
+   * Marks a repository (owner/name, stored lowercased) as last seen now on the project its project link names, keeping
+   * the newest UI_REVIEW_PROJECT_REPOSITORY_LIMIT. Not a catalog mutation: no request ID or role, so read-only callers record.
+   */
+  recordProjectRepository(key: string, repository: string): Promise<void>;
 }
 
 export type ProjectRuleSets = {

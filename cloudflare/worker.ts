@@ -552,7 +552,8 @@ async function handleMcpRequest(
 }
 
 function hostedUiReviewTools(requestBindings: WorkerBindings, principal: string) {
-  // Read-only: UI review selects from the workspace's rule sets and never edits them.
+  // UI review selects from the workspace's rule sets and never edits them; it only records the repository it was called
+  // for on the project, which needs no write role.
   const rules = createDesignRules(createD1CatalogStore(requestBindings.DB),
     { principal, canWrite: false, administer: false, baseUrl: requestBindings.QA_SUITE_PUBLIC_URL });
   const uiReview = createHostedUiReview(requestBindings, { rules, readManifest: workerUiRuleManifestReader(requestBindings) });
