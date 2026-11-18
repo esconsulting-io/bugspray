@@ -9,5 +9,7 @@ export function nextPathFor(classicPath: string) {
 export function classicPathFor(nextPath: string) {
   const path = nextPath.replace(/^\/next/, "");
   if (path === "/test-suites") return "/suite-inventory";
+  // Design rules exist only in the new view.
+  if (path === "/rules" || path.startsWith("/rules/")) return "/";
   return path === "" ? "/" : path;
 }

@@ -18,9 +18,10 @@ import {
   withLinearTeam,
   withSlackChannel
 } from "../settings-state";
-import { ErrorAlert, PageHeading, ShellHeader, type BadgeTone } from "./shared";
+import { AcornButton, ErrorAlert, PageHeading, SettingRow, ShellHeader, StatusBadge, WarningAlert, secondaryText, type BadgeTone } from "./shared";
+import { UiReviewSection } from "./ui-review-settings";
 
-type SectionId = "general" | "integrations" | "auth-profiles" | "mcp" | "members";
+type SectionId = "general" | "integrations" | "auth-profiles" | "mcp" | "ui-review" | "members";
 type SessionInfo = { authMode?: "cloudflare-access"; user?: { email: string; name: string | null; role?: TenantRole } | null };
 type SelectableElement = HTMLElement & { value: string | null };
 
@@ -29,13 +30,12 @@ const sections: Array<{ id: SectionId; label: string }> = [
   { id: "integrations", label: "Integrations" },
   { id: "auth-profiles", label: "Auth profiles" },
   { id: "mcp", label: "MCP access" },
+  { id: "ui-review", label: "UI review" },
   { id: "members", label: "Members" }
 ];
 
 // Acorn Input enhances text/password/number inputs only, so URL fields use text + a URL pattern for native validation.
 const urlPattern = "https?://\\S+";
-const secondaryText = "text-[#6b6b6b]";
-const disabledText = "text-[#9e9e9e]";
 
 const authStatusTones: Record<AuthProfile["status"], BadgeTone> = {
   not_authenticated: "neutral",
@@ -48,38 +48,6 @@ const authStatusTones: Record<AuthProfile["status"], BadgeTone> = {
 /* ----------------------------------------------------------------------------------------------
  * Small Acorn compositions
  * -------------------------------------------------------------------------------------------- */
-
-function AcornButton({ children, variant = "secondary", size = "sm", disabled, loading, type = "button", onClick }: {
-  children: ReactNode;
-  variant?: "primary" | "secondary" | "ghost" | "destructive" | "link";
-  size?: "xs" | "sm" | "md" | "lg";
-  disabled?: boolean;
-  loading?: boolean;
-  type?: "button" | "submit";
-  onClick?: () => void;
-}) {
-  return (
-    <acorn-button variant={variant} size={size} loading={Boolean(loading)}>
-      <button type={type} disabled={disabled} onClick={onClick}>{children}</button>
-    </acorn-button>
-  );
-}
-
-function StatusBadge({ tone, label }: { tone: BadgeTone; label: string }) {
-  return (
-    <acorn-badge variant="dot" tone={tone}>
-      <span data-acorn-badge-label>{label}</span>
-    </acorn-badge>
-  );
-}
-
-function WarningAlert({ children }: { children: ReactNode }) {
-  return (
-    <acorn-inline-alert tone="warning">
-      <div data-acorn-inline-alert-message><p>{children}</p></div>
-    </acorn-inline-alert>
-  );
-}
 
 /** Integration card: icon + name + summary in the header row, status and action on the right, settings below. */
 function IntegrationPanel({ name, icon, summary, actions, children, inactive }: {
@@ -104,26 +72,6 @@ function IntegrationPanel({ name, icon, summary, actions, children, inactive }: 
         <div className={`flex flex-col gap-4 p-4 ${inactive ? "bg-[#fafafa]" : ""}`}>{children}</div>
       )}
     </acorn-panel>
-  );
-}
-
-/** Label/description on the left, control on the right — the row layout used throughout the design. */
-function SettingRow({ id, label, description, disabled, wide = true, children }: {
-  id: string;
-  label: string;
-  description?: ReactNode;
-  disabled?: boolean;
-  wide?: boolean;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-6">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <label id={`${id}-label`} htmlFor={id} className={`text-sm font-medium leading-5 ${disabled ? disabledText : ""}`}>{label}</label>
-        {description && <span id={`${id}-help`} className={`text-[13px] leading-[18px] ${disabled ? disabledText : secondaryText}`}>{description}</span>}
-      </div>
-      <div className={wide ? "w-[260px] shrink-0" : "flex shrink-0"}>{children}</div>
-    </div>
   );
 }
 
@@ -289,6 +237,8 @@ export function SettingsPage() {
         </div>
       </>
     );
+  } else if (section === "ui-review") {
+    content = <UiReviewSection />;
   } else if (section === "members") {
     content = (
       <>

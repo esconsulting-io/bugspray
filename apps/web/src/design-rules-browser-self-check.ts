@@ -1,0 +1,560 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { chromium, expect, type Locator, type Page, type Route } from "@playwright/test";
+import { withCatalogServer } from "../../server/src/catalog-api-self-check.js";
+import { jsonRequest } from "../../server/src/self-check-utils.js";
+import type {
+  DesignRuleMutation, EnvironmentUiReviewProject, ProjectDesignRuleList, RuleRevision, RuleSetExportState, RuleSetSummary, StoredDesignRule, UiReviewProject, UiReviewProjectList
+} from "../../shared/design-rule-sets.js";
+import type { DesignRule } from "../../shared/design-rules.js";
+
+// Setup: pnpm exec playwright install chromium
+// Drives Settings → UI review and /next/rules with synthetic data only, against two backends in one invocation:
+// - real: the actual server and design rule routes, seeded through public APIs, with a synthetic
+//   BUGSPRAY_UI_REVIEW_PROJECTS so the environment fallback shows until a project exists;
+// - mock: a stateful, contract-typed fake of the design rule routes for states the server cannot produce locally
+//   (GitHub export drift, lost responses), plus the 390px layout check. The rest of that app is the real server.
+// DESIGN_RULES_API=real or =mock runs one of them.
+const screenshots = process.env.DESIGN_RULES_QA_OUTPUT || path.join(tmpdir(), "bugspray-design-rules-qa");
+const backendNames = (process.env.DESIGN_RULES_API ?? "real,mock").split(",").map((name) => name.trim()).filter(Boolean);
+await mkdir(screenshots, { recursive: true });
+
+
+const now = "2026-11-18T10:00:00.000Z";
+const author = "user:synthetic";
+type Request = { method: string; path: string; body: Record<string, unknown> };
+
+/* ----------------------------------------------------------------------------------------------
+ * Contract-shaped fake of the design rule API
+ * -------------------------------------------------------------------------------------------- */
+
+function judgeRule(id: string, summary: string, components: string[] = ["Dialog"]): DesignRule {
+  return { id, summary, source: "design/rules.md#dialogs", priority: "P1", appliesTo: { components, surfaces: ["dialog"] }, enforcement: "judge", judge: { criterion: "Dialogs name their primary action.", requiredText: ["dialog-title"] } };
+}
+const lintRule: DesignRule = { id: "color/no-raw-hex", summary: "Use color tokens instead of raw hex values.", source: "design/color.md", priority: "P2", appliesTo: { css: true }, enforcement: "lint", lint: { tool: "stylelint", rule: "acorn/no-raw-hex" } };
+const probeRule: DesignRule = { id: "dialogs/escape-closes", summary: "Escape closes a dialog and returns focus.", source: "design/rules.md#escape", priority: "P0", appliesTo: { components: ["Dialog"], surfaces: ["dialog"] }, enforcement: "probe", probe: { id: "dialog-escape", steps: "Open the dialog and press Escape." } };
+const tableRule: DesignRule = { id: "tables/numeric-alignment", summary: "Numbers align to the end of table cells.", source: "design/tables.md", priority: "P3", appliesTo: { components: ["Table"], surfaces: ["table"] }, enforcement: "agent", agent: { check: "Inspect numeric columns." } };
+
+class DesignRuleFake {
+  readonly requests: Request[] = [];
+  /** Fails the next matching mutation once: an ambiguous 503 or a version conflict. */
+  readonly failNext = new Map<string, "unavailable" | "conflict">();
+  projects: UiReviewProject[] = [];
+  environment: EnvironmentUiReviewProject[] = [{ key: "legacy-web", manifests: [{ repository: "example/web", repositoryId: 11, path: "design/rules.json", commit: "a".repeat(40) }], legacyRuleCount: 3, clefMinConfidence: 0.8 }];
+  revisions: RuleRevision[] = [];
+  rules = new Map<string, StoredDesignRule[]>();
+  ruleSets: RuleSetSummary[];
+  exportStates: Record<string, RuleSetExportState>;
+  private sequence = 0;
+
+  constructor() {
+    const set = (id: string, name: string, repository: RuleSetSummary["repository"]): RuleSetSummary => ({
+      id, name, description: null, owner: name, repository, version: 1, headRevisionId: null, ruleCount: 0, author, createdAt: now, updatedAt: now,
+      export: { status: repository ? "never_exported" : "not_bound", lastExport: null }, projects: [], capabilities: { canEdit: true, canAdminister: true }
+    });
+    this.ruleSets = [
+      set("rs-core", "core", { repository: "example/design", repositoryId: 7, path: "rules/core.json" }),
+      set("rs-app", "app", { repository: "example/web", repositoryId: 11, path: "design/rules.json", branch: "main" })
+    ];
+    const lastExport = { revisionId: "rev-1", commit: "b".repeat(40), blobSha: "c".repeat(40), branch: "main", exportedAt: now, author };
+    this.exportStates = {
+      "rs-core": { status: "repository_changed", lastExport, repository: { commit: "d".repeat(40), blobSha: "e".repeat(40), checkedAt: now } },
+      "rs-app": { status: "in_sync", lastExport, repository: { commit: "b".repeat(40), blobSha: "c".repeat(40), checkedAt: now } }
+    };
+    this.seed("rs-core", [judgeRule("dialogs/primary-action", "Dialogs name their primary action."), probeRule, lintRule]);
+    this.seed("rs-app", [judgeRule("dialogs/primary-action", "App dialogs end with a verb.", ["Modal"]), tableRule]);
+  }
+
+  private seed(ruleSet: string, rules: DesignRule[]) {
+    for (const rule of rules) this.record(ruleSet, "import", rule.id, null, rule);
+  }
+
+  private ref(ruleSet: string) {
+    const found = this.ruleSets.find((candidate) => candidate.id === ruleSet || candidate.name === ruleSet);
+    assert.ok(found, `unknown rule set ${ruleSet}`);
+    return { id: found.id, name: found.name };
+  }
+
+  /** Appends a revision and applies it, as the server does for every change. */
+  private record(ruleSet: string, operation: RuleRevision["operation"], ruleId: string, before: DesignRule | null, after: DesignRule | null, restoredFrom: string | null = null) {
+    const id = `rev-${++this.sequence}`;
+    const keys = [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])];
+    const diff = before && after ? keys.filter((key) => JSON.stringify((before as Record<string, unknown>)[key]) !== JSON.stringify((after as Record<string, unknown>)[key]))
+      .map((key) => ({ path: key, before: (before as Record<string, unknown>)[key], after: (after as Record<string, unknown>)[key] })) : [];
+    this.revisions.unshift({ id, ruleSet: this.ref(ruleSet), sequence: this.sequence, operation, author, createdAt: now, restoredFrom, source: null, changes: [{ ruleId, before, after, diff }] });
+    const list = (this.rules.get(ruleSet) ?? []).filter((stored) => stored.rule.id !== ruleId);
+    if (after) list.push({ ruleSet: this.ref(ruleSet), rule: after, revisionId: id, author, updatedAt: now });
+    this.rules.set(ruleSet, list);
+    const summary = this.ruleSets.find((candidate) => candidate.id === ruleSet)!;
+    summary.ruleCount = list.length;
+    summary.headRevisionId = id;
+    return id;
+  }
+
+  /** Content of a rule as of a revision: the newest change to it at or before that revision. */
+  private asOf(ruleSet: string, ruleId: string, revisionId: string) {
+    const target = this.revisions.find((revision) => revision.id === revisionId);
+    const change = this.revisions.filter((revision) => revision.ruleSet.id === ruleSet && target && revision.sequence <= target.sequence)
+      .flatMap((revision) => revision.changes.filter((entry) => entry.ruleId === ruleId).map((entry) => ({ revision, entry })))[0];
+    return change?.entry.after ? { rule: change.entry.after, revisionId: change.revision.id } : null;
+  }
+
+  private projectRules(project: UiReviewProject): ProjectDesignRuleList {
+    const seen = new Map<string, { id: string; name: string }>();
+    const items = [...project.ruleSets].sort((a, b) => a.position - b.position).flatMap((ruleSet) => (this.rules.get(ruleSet.id) ?? []).map((stored) => {
+      const hiddenBy = seen.get(stored.rule.id) ?? null;
+      if (!hiddenBy) seen.set(stored.rule.id, { id: ruleSet.id, name: ruleSet.name });
+      return { ...stored, position: ruleSet.position, hiddenBy };
+    }));
+    return { project, items, capabilities: { canEdit: true } };
+  }
+
+  private list(): UiReviewProjectList {
+    return {
+      source: this.projects.length ? "database" : this.environment.length ? "environment" : "none",
+      projects: this.projects,
+      environment: { configured: this.environment.length > 0, valid: true, projects: this.environment },
+      capabilities: { canAdminister: true }
+    };
+  }
+
+  async handle(route: Route) {
+    const request = route.request();
+    const url = new URL(request.url());
+    // Split before decoding: rule IDs arrive as one %2F-encoded segment.
+    const segments = url.pathname.split("/").filter(Boolean).slice(1).map(decodeURIComponent);
+    const method = request.method();
+    const body = (request.postData() ? request.postDataJSON() : {}) as Record<string, unknown>;
+    const key = `${method} ${segments.join("/")}`;
+    if (method !== "GET") this.requests.push({ method, path: segments.join("/"), body });
+    const failure = method === "GET" ? undefined : [...this.failNext.keys()].find((pattern) => new RegExp(pattern).test(key));
+    if (failure) {
+      const kind = this.failNext.get(failure)!;
+      this.failNext.delete(failure);
+      return kind === "unavailable"
+        ? route.fulfill({ status: 503, json: { error: "Synthetic lost response" } })
+        : route.fulfill({ status: 409, json: { error: "This rule changed since you opened it.", code: "version_conflict", conflict: { currentRevisionId: "rev-elsewhere" } } });
+    }
+    const reply = (json: unknown, status = 200) => route.fulfill({ status, json });
+    const missing = () => reply({ error: "Not found", code: "not_found" }, 404);
+    const [area, first, second, third, fourth] = segments;
+
+    if (area === "ui-review") {
+      if (segments.length === 2 && method === "GET") return reply(this.list());
+      if (segments.length === 2 && method === "POST") {
+        const project: UiReviewProject = {
+          id: `project-${this.projects.length + 1}`, key: String(body.key), name: String(body.name), version: 1, author, createdAt: now, updatedAt: now,
+          clefMinConfidence: (body.clefMinConfidence as number | null) ?? null,
+          ruleSets: (body.ruleSets as string[]).map((id, position) => ({ ...this.ref(id), position }))
+        };
+        this.projects.push(project);
+        return reply({ result: { projectId: project.id, key: project.key, revisionId: null, version: 1 }, replayed: false }, 201);
+      }
+      const project = this.projects.find((candidate) => candidate.key === second);
+      if (!project) return missing();
+      if (third === "rules") return reply(this.projectRules(project));
+      return reply(project);
+    }
+
+    if (!first) return reply({ items: this.ruleSets, capabilities: { canAdminister: true } });
+    if (first === "import" && method === "POST") return reply({ result: { ruleSetId: "rs-app", revisionId: null, version: 1 }, replayed: false });
+    const ruleSet = this.ref(first).id;
+    if (second === "export-status") return reply(this.exportStates[ruleSet]);
+    if (second === "revisions" && !third) return reply({ ruleSet: this.ref(ruleSet), items: this.revisions.filter((revision) => revision.ruleSet.id === ruleSet && revision.changes.some((change) => change.ruleId === url.searchParams.get("ruleId"))), nextCursor: null });
+    if (second === "revisions" && fourth === "restore") {
+      const ruleId = String(body.ruleId);
+      const content = this.asOf(ruleSet, ruleId, third);
+      const current = this.rules.get(ruleSet)!.find((stored) => stored.rule.id === ruleId) ?? null;
+      const revisionId = this.record(ruleSet, "restore", ruleId, current?.rule ?? null, content?.rule ?? null, third);
+      return reply({ result: { ruleSetId: ruleSet, ruleId, revisionId, version: 1 }, replayed: false });
+    }
+    if (second === "rules" && third) {
+      const current = this.rules.get(ruleSet)!.find((stored) => stored.rule.id === third);
+      if (method === "GET") {
+        const revisionId = url.searchParams.get("revisionId");
+        const exact = revisionId ? this.asOf(ruleSet, third, revisionId) : current;
+        return exact ? reply({ ruleSet: this.ref(ruleSet), author, updatedAt: now, ...exact, current: !revisionId || exact.revisionId === current?.revisionId }) : missing();
+      }
+      if (!current) return missing();
+      if (body.expectedRevisionId !== current.revisionId) return reply({ error: "This rule changed since you opened it.", code: "version_conflict", conflict: { currentRevisionId: current.revisionId } }, 409);
+      const revisionId = this.record(ruleSet, method === "DELETE" ? "delete" : "update", third, current.rule, method === "DELETE" ? null : body.rule as DesignRule);
+      return reply({ result: { ruleSetId: ruleSet, ruleId: third, revisionId, version: 1 }, replayed: false });
+    }
+    if (second === "rules" && method === "POST") {
+      const rule = body.rule as DesignRule;
+      const revisionId = this.record(ruleSet, "create", rule.id, null, rule);
+      return reply({ result: { ruleSetId: ruleSet, ruleId: rule.id, revisionId, version: 1 }, replayed: false }, 201);
+    }
+    return missing();
+  }
+
+  /** Simulates a concurrent edit from another session. */
+  editElsewhere(ruleSet: string, ruleId: string, summary: string) {
+    const current = this.rules.get(ruleSet)!.find((stored) => stored.rule.id === ruleId)!;
+    this.record(ruleSet, "update", ruleId, current.rule, { ...current.rule, summary });
+  }
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * Helpers
+ * -------------------------------------------------------------------------------------------- */
+
+async function shoot(page: Page, name: string) {
+  await page.screenshot({ animations: "disabled", path: path.join(screenshots, `${name}.png`) });
+}
+
+/** Chooses an option in an Acorn Select: its trigger is a combobox named by the label, its options a listbox. */
+async function choose(page: Page, scope: Page | Locator, name: string, option: string) {
+  const trigger = scope.getByRole("combobox", { name, exact: true });
+  await trigger.click();
+  // The trigger controls Acorn's listbox; the hidden native select has same-named options too.
+  const listbox = page.locator(`[id="${await trigger.getAttribute("aria-controls")}"]`);
+  await listbox.getByRole("option", { name: option, exact: true }).click();
+}
+
+const horizontalOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+
+async function assertNoAddedOverflow(page: Page, label: string, shellOverflow: number) {
+  const overflow = await horizontalOverflow(page);
+  assert.ok(overflow <= Math.max(0, shellOverflow), `${label} overflows horizontally by ${overflow}px at 390px (shell alone: ${shellOverflow}px)`);
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * Flow
+ * -------------------------------------------------------------------------------------------- */
+
+async function mockFlow(base: string, page: Page) {
+  const fake = new DesignRuleFake();
+  await page.route("**/api/ui-review/**", (route) => fake.handle(route));
+  await page.route(/\/api\/design-rule-sets(\/|\?|$)/, (route) => fake.handle(route));
+
+
+  // Environment fallback, drift, and the env projects listed read-only.
+  await page.goto(`${base}/next/settings?section=ui-review`);
+  await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toBeVisible();
+  await expect(page.getByRole("table", { name: /BUGSPRAY_UI_REVIEW_PROJECTS/ })).toContainText("legacy-web");
+  await expect(page.getByRole("button", { name: "Import configured projects" })).toBeVisible();
+  await expect(page.getByText("The repository file differs from the latest export.").first()).toBeVisible();
+  await expect(page.getByRole("table", { name: "Design rule sets" })).toContainText("In sync");
+  await shoot(page, "settings-environment-fallback");
+
+  // Import dialog: client validation names the fields before anything is sent.
+  await page.getByRole("button", { name: "Import from repository" }).click();
+  const importDialog = page.getByRole("dialog", { name: "Import from repository" });
+  await expect(importDialog).toBeVisible();
+  await importDialog.getByRole("textbox", { name: "Repository" }).fill("not a repository");
+  await importDialog.getByRole("textbox", { name: "Manifest path" }).fill("../rules.yaml");
+  await importDialog.getByRole("button", { name: "Import rules" }).click();
+  await expect(importDialog.getByText("Use owner/name.")).toBeVisible();
+  await expect(importDialog.getByRole("textbox", { name: "Repository" })).toBeFocused();
+  await expect(importDialog.getByText("Use a repository-relative .json path.")).toBeVisible();
+  assert.equal(fake.requests.filter((request) => request.path === "design-rule-sets/import").length, 0, "invalid imports are not sent");
+  await shoot(page, "settings-import-validation");
+  await page.keyboard.press("Escape");
+  await expect(importDialog).toHaveCount(0);
+
+  // Create a project, choosing sets and ordering them with the keyboard (core first).
+  await page.getByRole("button", { name: "New project" }).click();
+  const projectDialog = page.getByRole("dialog", { name: "New project" });
+  await projectDialog.getByRole("textbox", { name: "Project key" }).fill("web-app");
+  await projectDialog.getByRole("textbox", { name: "Name" }).fill("Web app");
+  await projectDialog.getByRole("button", { name: "Create project" }).click();
+  await expect(projectDialog.getByText("Choose at least one rule set.")).toBeVisible();
+  await choose(page, projectDialog, "Add a rule set", "app · 2 rules");
+  await choose(page, projectDialog, "Add a rule set", "core · 3 rules");
+  const order = projectDialog.getByRole("list", { name: "Chosen rule sets, highest precedence first" });
+  await expect(order.getByRole("listitem")).toHaveText([/app/, /core/]);
+  await projectDialog.getByRole("button", { name: "Move core up" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(order.getByRole("listitem")).toHaveText([/core.*Wins duplicate IDs/, /app/]);
+  await expect(projectDialog.getByRole("button", { name: "Move core down" })).toBeFocused();
+  await projectDialog.getByRole("spinbutton", { name: /Clef minimum confidence/ }).fill("0.85");
+  await shoot(page, "settings-project-dialog");
+  await projectDialog.getByRole("button", { name: "Create project" }).click();
+  await expect(projectDialog).toHaveCount(0);
+  const created = fake.requests.find((request) => request.method === "POST" && request.path === "ui-review/projects");
+  assert.deepEqual(created?.body.ruleSets, ["rs-core", "rs-app"]);
+  assert.equal(created?.body.clefMinConfidence, 0.85);
+  await expect(page.getByRole("status").filter({ hasText: "Created project web-app." })).toBeVisible();
+  await expect(page.getByRole("table", { name: "UI review projects" })).toContainText("Web app");
+  await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toHaveCount(0);
+  await shoot(page, "settings-projects");
+
+  // Rules list: every rule, the duplicate marked hidden, filters kept in the URL.
+  await page.goto(`${base}/next/rules`);
+  const table = page.getByRole("table", { name: "Design rules for Web app" });
+  await expect(table.getByRole("row")).toHaveCount(6);
+  const hidden = table.getByRole("row").filter({ hasText: "App dialogs end with a verb." });
+  await expect(hidden).toContainText("Hidden by core");
+  await shoot(page, "rules-list");
+  await choose(page, page, "Kind", "Lint");
+  await expect(page).toHaveURL(/kind=lint/);
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await page.reload();
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(table).toContainText("color/no-raw-hex");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await choose(page, page, "Component", "Dialog");
+  await choose(page, page, "Surface", "dialog");
+  await expect(page).toHaveURL(/component=Dialog/);
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await shoot(page, "rules-filtered");
+  await page.getByRole("button", { name: "Clear filters" }).click();
+
+  // Edit with a validation error, then an instant save that creates a revision.
+  await table.getByRole("link", { name: "dialogs/primary-action" }).first().click();
+  await expect(page.getByRole("heading", { name: "dialogs/primary-action", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  let editor = page.getByRole("dialog", { name: "Edit rule" });
+  await editor.getByRole("textbox", { name: "Summary" }).fill("   ");
+  await editor.getByRole("textbox", { name: "Text to capture" }).fill("");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByRole("textbox", { name: "Summary" })).toBeFocused();
+  await expect(editor.getByRole("textbox", { name: "Summary" })).toHaveAttribute("aria-invalid", "true");
+  await expect(editor.getByRole("textbox", { name: "Text to capture" })).toHaveAttribute("aria-invalid", "true");
+  await shoot(page, "rule-validation");
+  await editor.getByRole("textbox", { name: "Summary" }).fill("Dialogs name their primary action with a verb.");
+  await editor.getByRole("textbox", { name: "Text to capture" }).fill("dialog-title, dialog-primary");
+  // An ambiguous failure, then a retry that reuses the same request ID.
+  fake.failNext.set("^PATCH design-rule-sets/rs-core/rules/dialogs/primary-action$", "unavailable");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByText(/Your draft is preserved/)).toBeVisible();
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  const saves = fake.requests.filter((request) => request.method === "PATCH");
+  assert.equal(saves.length, 2);
+  assert.equal(saves[0].body.requestId, saves[1].body.requestId, "an ambiguous save retry reuses its request ID");
+  await expect(page.getByText("Dialogs name their primary action with a verb.").first()).toBeVisible();
+  const rail = page.getByRole("list", { name: "Rule versions" });
+  await expect(rail.getByRole("button").first()).toContainText(/Edited summary.*Current/);
+  // The rule page shows the whole rule, never a per-field diff.
+  await expect(page.getByText(/Changes in revision/)).toHaveCount(0);
+  await shoot(page, "rule-saved");
+
+  // History: view the exact earlier content, then restore it with confirmation.
+  await rail.getByRole("button", { name: /Imported/ }).click();
+  await expect(page).toHaveURL(/revision=rev-/);
+  await expect(page.getByText(/This is the whole rule as it was/)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Rule content" })).toContainText("Dialogs name their primary action.");
+  await expect(page.getByRole("button", { name: "Edit rule" })).toHaveCount(0);
+  await shoot(page, "rule-history");
+  await page.getByRole("button", { name: "Restore this version" }).click();
+  const restore = page.getByRole("dialog", { name: "Restore this version?" });
+  await restore.getByRole("button", { name: "Restore version" }).click();
+  await expect(restore).toHaveCount(0);
+  await expect(page).not.toHaveURL(/revision=/);
+  await expect(rail.getByRole("button").first()).toContainText(/Restored an earlier version\s*Current/);
+  await expect(page.getByRole("region", { name: "Rule content" })).toContainText("Dialogs name their primary action.");
+  assert.ok(fake.requests.some((request) => /revisions\/rev-\d+\/restore$/.test(request.path) && request.body.ruleId === "dialogs/primary-action"));
+
+  // A concurrent edit: the save conflicts, the draft survives, reload then save.
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  editor = page.getByRole("dialog", { name: "Edit rule" });
+  await editor.getByRole("textbox", { name: "Summary" }).fill("My preserved draft");
+  fake.editElsewhere("rs-core", "dialogs/primary-action", "Edited in another session.");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByText("This rule changed.", { exact: true })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Summary" })).toHaveValue("My preserved draft");
+  await expect(editor.getByRole("button", { name: "Save rule" })).toBeDisabled();
+  await shoot(page, "rule-conflict");
+  await editor.getByRole("button", { name: "Reload saved rule" }).click();
+  await expect(editor.getByRole("region", { name: "Current saved rule" })).toContainText("Edited in another session.");
+  await expect(editor.getByRole("textbox", { name: "Summary" })).toHaveValue("My preserved draft");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByText("My preserved draft").first()).toBeVisible();
+
+  // Narrow viewport: the page never scrolls sideways; the rules table scrolls inside its card.
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The new view's shell (fixed sidebar and header actions) is wider than 390px on every page; measure it on a
+  // page without design rule content and require these pages to add no overflow of their own.
+  await page.goto(`${base}/next/test-suites`);
+  await expect(page.getByRole("navigation", { name: "Bugspray" })).toBeVisible();
+  const shellOverflow = await horizontalOverflow(page);
+  await page.goto(`${base}/next/rules?project=web-app`);
+  await expect(table).toBeVisible();
+  await assertNoAddedOverflow(page, "Rules page", shellOverflow);
+  await shoot(page, "rules-narrow");
+  await page.goto(`${base}/next/settings?section=ui-review`);
+  await expect(page.getByRole("table", { name: "UI review projects" })).toBeVisible();
+  await assertNoAddedOverflow(page, "UI review settings", shellOverflow);
+  console.log(`390px: the shell overflows by ${shellOverflow}px; the design rule pages add none`);
+  await shoot(page, "settings-narrow");
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * Real server: public API seeding and the same UI journeys end to end
+ * -------------------------------------------------------------------------------------------- */
+
+/** A synthetic BUGSPRAY_UI_REVIEW_PROJECTS value (legacy rules only, so no repository is read). */
+const environmentProjects = [{
+  id: "synthetic-env",
+  rules: [{ id: "forms-labels", scope: "forms", method: "judge", criterion: "Every field has a visible label.", source: { url: "https://example.com/design.md", revision: "v1" }, requiredText: ["field-label"] }],
+  clefMinConfidence: 0.8
+}];
+
+async function call<T>(base: string, method: string, route: string, body?: unknown): Promise<T> {
+  const response = await fetch(`${base}/api/${route}`, body === undefined ? { method } : jsonRequest(method, body));
+  const text = await response.text();
+  assert.ok(response.ok, `${method} /api/${route} failed with ${response.status}: ${text}`);
+  return JSON.parse(text) as T;
+}
+
+const rulePath = (ruleSet: string, ruleId: string) => `design-rule-sets/${encodeURIComponent(ruleSet)}/rules/${encodeURIComponent(ruleId)}`;
+const revisionsOf = (base: string, ruleSet: string, ruleId: string) =>
+  call<{ items: RuleRevision[] }>(base, "GET", `design-rule-sets/${encodeURIComponent(ruleSet)}/revisions?${new URLSearchParams({ ruleId })}`).then((list) => list.items);
+
+/** Two rule sets sharing one rule ID, created only through the public routes. */
+async function seed(base: string) {
+  const ids: Record<string, string> = {};
+  const contents: Record<string, DesignRule[]> = {
+    core: [judgeRule("dialogs/primary-action", "Dialogs name their primary action."), probeRule, lintRule],
+    app: [judgeRule("dialogs/primary-action", "App dialogs end with a verb.", ["Modal"]), tableRule]
+  };
+  for (const [name, rules] of Object.entries(contents)) {
+    const created = await call<DesignRuleMutation>(base, "POST", "design-rule-sets", { requestId: `seed-${name}`, name, description: `Synthetic ${name} rules` });
+    ids[name] = created.result.ruleSetId!;
+    for (const rule of rules) await call(base, "POST", `design-rule-sets/${ids[name]}/rules`, { requestId: `seed-${name}-${rule.id}`, rule });
+  }
+  return ids;
+}
+
+async function realFlow(base: string, page: Page) {
+  const ids = await seed(base);
+  const ruleId = "dialogs/primary-action";
+
+  // The environment fallback shows while no project exists; seeded sets are listed.
+  await page.goto(`${base}/next/settings?section=ui-review`);
+  await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toBeVisible();
+  await expect(page.getByRole("table", { name: /BUGSPRAY_UI_REVIEW_PROJECTS/ })).toContainText("synthetic-env");
+  const sets = page.getByRole("table", { name: "Design rule sets" });
+  await expect(sets).toContainText("core");
+  await expect(sets).toContainText("Not bound");
+  await shoot(page, "real-settings-fallback");
+
+  // Create the project in the UI, ordering core first with the keyboard; the fallback banner then disappears.
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByRole("textbox", { name: "Project key" }).fill("web-app");
+  await dialog.getByRole("textbox", { name: "Name" }).fill("Web app");
+  await choose(page, dialog, "Add a rule set", "app · 2 rules");
+  await choose(page, dialog, "Add a rule set", "core · 3 rules");
+  await dialog.getByRole("button", { name: "Move core up" }).focus();
+  await page.keyboard.press("Enter");
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "UI review projects" })).toContainText("Web app");
+  await expect(page.getByText("Using the BUGSPRAY_UI_REVIEW_PROJECTS fallback.")).toHaveCount(0);
+  const project = await call<UiReviewProject>(base, "GET", "ui-review/projects/web-app");
+  assert.deepEqual([...project.ruleSets].sort((a, b) => a.position - b.position).map((ruleSet) => ruleSet.id), [ids.core, ids.app]);
+  await shoot(page, "real-settings-projects");
+
+  // Every rule, the duplicate hidden by core, and a filter kept in the URL.
+  await page.goto(`${base}/next/rules`);
+  const table = page.getByRole("table", { name: "Design rules for Web app" });
+  await expect(table.getByRole("row")).toHaveCount(6);
+  await expect(table.getByRole("row").filter({ hasText: "App dialogs end with a verb." })).toContainText("Hidden by core");
+  await shoot(page, "real-rules-list");
+  await choose(page, page, "Kind", "Lint");
+  await expect(page).toHaveURL(/kind=lint/);
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+
+  // Validation error, then an instant save that creates a new revision.
+  const before = await call<StoredDesignRule>(base, "GET", rulePath(ids.core, ruleId));
+  await table.getByRole("link", { name: ruleId }).first().click();
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  let editor = page.getByRole("dialog", { name: "Edit rule" });
+  await editor.getByRole("textbox", { name: "Summary" }).fill(" ");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByRole("textbox", { name: "Summary" })).toHaveAttribute("aria-invalid", "true");
+  await editor.getByRole("textbox", { name: "Summary" }).fill("Dialogs name their primary action with a verb.");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByText("Dialogs name their primary action with a verb.").first()).toBeVisible();
+  const saved = await call<StoredDesignRule>(base, "GET", rulePath(ids.core, ruleId));
+  assert.notEqual(saved.revisionId, before.revisionId, "saving creates a new revision");
+  assert.equal(saved.rule.summary, "Dialogs name their primary action with a verb.");
+
+  // History shows the exact earlier content; restoring appends a revision.
+  const rail = page.getByRole("list", { name: "Rule versions" });
+  await expect(rail.getByRole("button").first()).toContainText(/Edited summary.*Current/);
+  const historyBefore = await revisionsOf(base, ids.core, ruleId);
+  await rail.getByRole("button", { name: /Created/ }).click();
+  await expect(page.getByRole("region", { name: "Rule content" })).toContainText("Dialogs name their primary action.");
+  await shoot(page, "real-rule-history");
+  await page.getByRole("button", { name: "Restore this version" }).click();
+  await page.getByRole("dialog", { name: "Restore this version?" }).getByRole("button", { name: "Restore version" }).click();
+  await expect(page).not.toHaveURL(/revision=/);
+  await expect(rail.getByRole("button").first()).toContainText(/Restored an earlier version\s*Current/);
+  const historyAfter = await revisionsOf(base, ids.core, ruleId);
+  assert.equal(historyAfter.length, historyBefore.length + 1, "restore appends a revision");
+  assert.equal(historyAfter[0].operation, "restore");
+  assert.equal((await call<StoredDesignRule>(base, "GET", rulePath(ids.core, ruleId))).rule.summary, "Dialogs name their primary action.");
+
+  // A concurrent API edit: the UI save conflicts, keeps the draft, reloads, then saves.
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  editor = page.getByRole("dialog", { name: "Edit rule" });
+  await editor.getByRole("textbox", { name: "Summary" }).fill("My preserved draft");
+  const current = await call<StoredDesignRule>(base, "GET", rulePath(ids.core, ruleId));
+  await call(base, "PATCH", rulePath(ids.core, ruleId), { requestId: "concurrent-edit", expectedRevisionId: current.revisionId, rule: { ...current.rule, summary: "Edited in another session." } });
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor.getByText("This rule changed.", { exact: true })).toBeVisible();
+  await expect(editor.getByRole("textbox", { name: "Summary" })).toHaveValue("My preserved draft");
+  await shoot(page, "real-rule-conflict");
+  await editor.getByRole("button", { name: "Reload saved rule" }).click();
+  await expect(editor.getByRole("region", { name: "Current saved rule" })).toContainText("Edited in another session.");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  assert.equal((await call<StoredDesignRule>(base, "GET", rulePath(ids.core, ruleId))).rule.summary, "My preserved draft");
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * Runner
+ * -------------------------------------------------------------------------------------------- */
+
+async function withBrowser(base: string, flow: (base: string, page: Page) => Promise<void>) {
+  const browser = await chromium.launch();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    page.setDefaultTimeout(15_000);
+    page.on("pageerror", (error) => console.error("page error:", error.message));
+    // Outside Playwright's runner nothing bounds a whole run; a hang fails here so the server is still stopped.
+    const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("design rules browser self-check timed out")), 240_000); });
+    await Promise.race([flow(base, page), deadline]);
+  } catch (error) {
+    // Report before cleanup, which waits for the server to stop.
+    console.error(error);
+    process.exitCode = 1;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    await browser.close();
+  }
+}
+
+const backends: Record<string, () => Promise<void>> = {
+  async real() {
+    // The test server inherits this process's environment.
+    const previous = process.env.BUGSPRAY_UI_REVIEW_PROJECTS;
+    process.env.BUGSPRAY_UI_REVIEW_PROJECTS = JSON.stringify(environmentProjects);
+    try {
+      await withCatalogServer((base) => withBrowser(base, realFlow), false, true);
+    } finally {
+      if (previous === undefined) delete process.env.BUGSPRAY_UI_REVIEW_PROJECTS;
+      else process.env.BUGSPRAY_UI_REVIEW_PROJECTS = previous;
+    }
+  },
+  mock: () => withCatalogServer((base) => withBrowser(base, mockFlow), false, true)
+};
+
+for (const name of backendNames) {
+  const run = backends[name];
+  assert.ok(run, `Unknown DESIGN_RULES_API backend "${name}"; available: ${Object.keys(backends).join(", ")}`);
+  await run();
+  console.log(`design rules browser self-check passed (${name} API)`);
+}
+console.log(`screenshots in ${screenshots}`);
