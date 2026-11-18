@@ -72,6 +72,9 @@ import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js
 import { cleanupCatalogVideos } from "./catalog-videos.js";
 import { localCatalogVideoStorage } from "./catalog-video-local-storage.js";
 import { registerCatalogRoutes } from "./catalog-routes.js";
+import { registerDesignRuleRoutes } from "./design-rule-routes.js";
+import { directRuleRepositoryAccess } from "./design-rule-repository.js";
+import { initializeDesignRules } from "./design-rules-sqlite.js";
 import { runAutomaticIssueWorkflow } from "./automatic-issues.js";
 import {
   prPreviewUrlTemplateSetting,
@@ -387,6 +390,7 @@ fs.chmodSync(AUTH_PROFILE_DIR, 0o700);
 
 const db = new DatabaseSync(DB_PATH);
 initializeCatalog(db);
+initializeDesignRules(db);
 initializeSuiteRegistry(db);
 initializeSuiteCiDelivery(db);
 initializeSuitePlans(db);
@@ -2032,6 +2036,12 @@ registerPrSuiteReportRoute(app, { store: createSqliteSuiteRegistryStore(db), imp
 const catalogStore = createSqliteCatalogStore(db);
 const catalogStorage = localCatalogVideoStorage(DATA_DIR);
 registerCatalogRoutes(app, catalogStore, PUBLIC_URL, { videoStorage: catalogStorage, downloadKey: API_TOKEN || crypto.randomUUID() });
+registerDesignRuleRoutes(app, catalogStore, { baseUrl: PUBLIC_URL, environment: () => process.env.BUGSPRAY_UI_REVIEW_PROJECTS,
+  // Import, export and drift checks go through the Settings installation when the GitHub App is configured.
+  access: () => {
+    const installationId = Number((db.prepare("SELECT github_installation_id FROM settings WHERE id = 1").get() as Record<string, unknown> | undefined)?.github_installation_id);
+    return GITHUB_CONFIG && Number.isSafeInteger(installationId) && installationId > 0 ? directRuleRepositoryAccess(GITHUB_CONFIG, installationId) : null;
+  } });
 const cleanCatalogVideos = () => cleanupCatalogVideos(catalogStore, catalogStorage).catch(error => console.error("Catalog upload cleanup failed", error));
 void cleanCatalogVideos();
 setInterval(() => void cleanCatalogVideos(), 5 * 60 * 1000).unref();

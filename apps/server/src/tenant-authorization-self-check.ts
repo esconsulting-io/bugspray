@@ -64,3 +64,35 @@ console.log("tenant authorization self-check passed");
 assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/product-workflows/w/videos/a/download"), true);
 assert.equal(tenantRoleAllowsRequest("read_only", "POST", "/api/product-workflows/w/videos"), false);
 assert.equal(tenantRoleAllowsRequest("reviewer", "POST", "/api/product-workflows/w/videos"), true);
+
+// Design rules: reads for everyone, rule edits and restores for reviewers, sets/projects/import/export for admins.
+const designRuleRoles: [method: string, path: string, minimum: "read_only" | "reviewer" | "admin" | "owner"][] = [
+  ["GET", "/api/ui-review/projects", "read_only"],
+  ["GET", "/api/ui-review/projects/acme.web", "read_only"],
+  ["GET", "/api/ui-review/projects/import-environment", "read_only"],
+  ["GET", "/api/ui-review/projects/acme.web/rules", "read_only"],
+  ["GET", "/api/design-rule-sets", "read_only"],
+  ["GET", "/api/design-rule-sets/import", "read_only"],
+  ["GET", "/api/design-rule-sets/acorn-ui/export-status", "read_only"],
+  ["GET", "/api/design-rule-sets/acorn-ui/rules/forms%2Fprimary-button", "read_only"],
+  ["GET", "/api/design-rule-sets/acorn-ui/revisions/r1", "read_only"],
+  ["POST", "/api/design-rule-sets/acorn-ui/rules", "reviewer"],
+  ["PATCH", "/api/design-rule-sets/acorn-ui/rules/forms%2Fprimary-button", "reviewer"],
+  ["DELETE", "/api/design-rule-sets/acorn-ui/rules/forms%2Fprimary-button", "reviewer"],
+  ["POST", "/api/design-rule-sets/acorn-ui/revisions/r1/restore", "reviewer"],
+  ["POST", "/api/design-rule-sets", "admin"],
+  ["PATCH", "/api/design-rule-sets/acorn-ui", "admin"],
+  ["POST", "/api/design-rule-sets/import", "admin"],
+  ["POST", "/api/design-rule-sets/acorn-ui/export", "admin"],
+  ["POST", "/api/ui-review/projects", "admin"],
+  ["POST", "/api/ui-review/projects/import-environment", "admin"],
+  ["PATCH", "/api/ui-review/projects/acme.web", "admin"],
+  ["DELETE", "/api/ui-review/projects/acme.web", "admin"],
+  ["DELETE", "/api/design-rule-sets/acorn-ui", "owner"],
+  ["PATCH", "/api/design-rule-sets/acorn-ui/revisions/r1", "owner"]
+];
+const roleOrder = ["read_only", "reviewer", "admin", "owner"] as const;
+for (const [method, path, minimum] of designRuleRoles) for (const role of roleOrder) {
+  assert.equal(tenantRoleAllowsRequest(role, method, path), roleOrder.indexOf(role) >= roleOrder.indexOf(minimum), `${role} ${method} ${path}`);
+}
+console.log("design rule authorization self-check passed");

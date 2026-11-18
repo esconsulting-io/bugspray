@@ -112,6 +112,7 @@ let nextCheckRunId = 900;
 let nextCommentId = 500;
 const changedFilePages: number[] = [];
 let updatedIssueBody: Record<string, unknown> | null = null;
+const rulesWrites: Record<string, unknown>[] = [];
 
 // The archive body, handed out one chunk at a time so the self-check can tell a stream that was
 // passed through from one that was read into memory first.
@@ -186,6 +187,15 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
   if (url.pathname === "/app/installations/123/access_tokens") {
     tokenRequests.push(body);
     return Response.json({ token: "installation-token" }, { status: 201 });
+  }
+  if (url.pathname === "/installation/repositories" && method === "GET") return Response.json({ repositories: [{ id: 456, full_name: "acme/widgets", private: true, default_branch: "main" }] });
+  if (url.pathname === "/repos/acme/widgets" && method === "GET") return Response.json({ id: 456, full_name: "acme/widgets", default_branch: "main" });
+  if (url.pathname === "/repos/acme/widgets/git/ref/heads/main" && method === "GET") return Response.json({ object: { sha: "a".repeat(40), type: "commit" } });
+  if (url.pathname.startsWith("/repos/acme/widgets/git/ref/heads/") && method === "GET") return Response.json({ message: "Not Found" }, { status: 404 });
+  if (url.pathname === "/repos/acme/widgets/contents/design/rules.json" && method === "PUT") {
+    rulesWrites.push(body!);
+    if (body?.branch === "protected") return Response.json({ message: "Changes must be made through a pull request." }, { status: 409 });
+    return Response.json({ content: { sha: "d".repeat(40) }, commit: { sha: "e".repeat(40) } }, { status: 201 });
   }
   if (url.pathname === `/repos/acme/widgets/git/trees/${"a".repeat(40)}`) return Response.json({ tree: [{ path: "suites.json", type: "blob", mode: "100644", sha: "b".repeat(40), size: 2 }] });
   if (url.pathname === `/repos/acme/widgets/git/blobs/${"b".repeat(40)}`) return new Response("{}");
@@ -580,7 +590,7 @@ try {
 
   const importedManifest = await gate("/internal/github/repository/manifest", { ...target, candidate: headSha, path: "suites.json" });
   assert.equal(importedManifest.status, 200);
-  assert.deepEqual(importedManifest.body, { status: "found", text: "{}" });
+  assert.deepEqual(importedManifest.body, { status: "found", text: "{}", blobSha: "b".repeat(40) });
   assert.equal((await gate("/internal/github/repository/manifest", { ...target, candidate: "main", path: "suites.json" })).status, 400);
 
   const plannerEvidence = await gate("/internal/github/pull-request/suite-evidence", { ...target, pullRequestNumber: 79, candidate: headSha });
@@ -601,7 +611,10 @@ try {
     "/internal/github/pull-request/suite-evidence",
     "/internal/github/pull-request/files",
     "/internal/github/repository/tarball",
-    "/internal/github/repository/manifest"
+    "/internal/github/repository/manifest",
+    "/internal/github/repository/lookup",
+    "/internal/github/repository/head",
+    "/internal/github/repository/rules-export"
   ]) {
     const borrowed = await gate(pathname, {
       ...target,
@@ -621,6 +634,59 @@ try {
     assert.equal(borrowed.status, 403, `${pathname} refuses another tenant's installation`);
     assert.match(String(borrowed.body.error), /does not belong to this tenant/);
   }
+
+  // -------------------------------------------------------------------------
+  // Design rule sets: repository lookup, branch head, and the one rules.json write.
+  // -------------------------------------------------------------------------
+  const lookedUp = await gate("/internal/github/repository/lookup", { installationId: 123, repository: "ACME/Widgets" });
+  assert.deepEqual(lookedUp, { status: 200, body: { id: 456, fullName: "acme/widgets", defaultBranch: "main" } });
+  assert.equal((await gate("/internal/github/repository/lookup", { installationId: 123, repository: "acme/other" })).status, 404);
+  assert.deepEqual((await gate("/internal/github/repository/head", target)).body, { commit: headSha, branch: "main" });
+  const missingBranch = await gate("/internal/github/repository/head", { ...target, branch: "gone" });
+  assert.equal(missingBranch.status, 404);
+  assert.match(String(missingBranch.body.error), /Branch gone does not exist in acme\/widgets/);
+
+  const rulesManifest = JSON.stringify({ version: 1, owner: "acorn-ui", rules: [{ id: "forms/primary-button", summary: "One primary action per form.", source: "forms.md#primary", priority: "P1", enforcement: "agent", agent: { check: "Count primary buttons." } }] });
+  const rulesExport = { ...target, branch: "main", path: "design/rules.json", content: rulesManifest, message: "Update rules.json from Bugspray (acorn-ui @ r1)", expectedBlobSha: null };
+  const tokensBeforeExport = tokenRequests.length;
+  const exported = await gate("/internal/github/repository/rules-export", rulesExport);
+  assert.deepEqual(exported, { status: 200, body: { commit: "e".repeat(40), blobSha: "d".repeat(40) } });
+  assert.equal(rulesWrites.length, 1);
+  assert.equal(Buffer.from(String(rulesWrites[0].content), "base64").toString("utf8"), rulesManifest, "content is sent as UTF-8 base64");
+  assert.equal(rulesWrites[0].sha, undefined, "a new file is created without a blob SHA");
+  const exportTokens = tokenRequests.slice(tokensBeforeExport);
+  assert.deepEqual(exportTokens, [{ repository_ids: [456], permissions: { contents: "write" } }], "one contents: write token, minted for the export alone and pinned to the repository");
+
+  const replaced = await gate("/internal/github/repository/rules-export", { ...rulesExport, expectedBlobSha: "d".repeat(40) });
+  assert.equal(replaced.status, 200);
+  assert.equal(rulesWrites[1].sha, "d".repeat(40), "a replacement names the blob it replaces");
+  const protectedBranch = await gate("/internal/github/repository/rules-export", { ...rulesExport, branch: "protected" });
+  assert.equal(protectedBranch.status, 409);
+  assert.match(String(protectedBranch.body.error), /branch protected of acme\/widgets.*pull request/);
+
+  // Nothing but a design rule manifest at a .json path in a repository of this installation is ever written.
+  const writesBeforeRefusals = rulesWrites.length, tokensBeforeRefusals = tokenRequests.length;
+  for (const refused of [
+    { ...rulesExport, path: ".github/workflows/ci.yml" },
+    { ...rulesExport, path: "../rules.json" },
+    { ...rulesExport, content: "{\"version\":1}" },
+    { ...rulesExport, content: "not json" },
+    { ...rulesExport, branch: "../main" },
+    { ...rulesExport, expectedBlobSha: "main" }
+  ]) assert.equal((await gate("/internal/github/repository/rules-export", refused)).status, 400, JSON.stringify({ ...refused, content: refused.content.slice(0, 20) }));
+  const foreignRepository = await gate("/internal/github/repository/rules-export", { ...rulesExport, repositoryId: 999 });
+  assert.equal(foreignRepository.status, 403, "a repository ID outside the installation's repository is refused");
+  assert.equal(rulesWrites.length, writesBeforeRefusals, "refused exports never reach the Contents API");
+  assert.ok(tokenRequests.slice(tokensBeforeRefusals).every(token => JSON.stringify(token) === JSON.stringify({ repository_ids: [999], permissions: { contents: "write" } })), "only the repository-mismatch probe minted a token");
+  assert.deepEqual(
+    database.prepare("SELECT target, status FROM broker_audit_events WHERE tenant_id = 'abc-corp' AND action = 'EXPORT_DESIGN_RULES' ORDER BY rowid").all()
+      .map((row) => `${row.target} ${row.status}`),
+    ["acme/widgets:design/rules.json@main 200", "acme/widgets:design/rules.json@main 200", "acme/widgets:design/rules.json@protected 409",
+      "acme/widgets:.github/workflows/ci.yml@main 400", "acme/widgets:../rules.json@main 400", "acme/widgets:design/rules.json@main 400",
+      "acme/widgets:design/rules.json@main 400", "acme/widgets:design/rules.json@../main 400", "acme/widgets:design/rules.json@main 400",
+      "acme/widgets:design/rules.json@main 403"],
+    "every export attempt on the tenant's installation is audited with its outcome, refused or not"
+  );
 
   // Input is validated before anything reaches GitHub.
   assert.equal((await gate("/internal/github/check-runs/create", {

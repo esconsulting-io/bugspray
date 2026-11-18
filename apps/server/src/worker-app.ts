@@ -212,6 +212,8 @@ import { r2CatalogVideoStorage } from "./catalog-video-storage.js";
 import { createD1CatalogStore } from "./catalog-d1.js";
 import { createCatalog } from "./catalog.js";
 import { registerCatalogRoutes, dispatchCatalog, catalogRoutePattern } from "./catalog-routes.js";
+import { createDesignRuleService, designRuleRoutePattern, dispatchDesignRules, registerDesignRuleRoutes } from "./design-rule-routes.js";
+import { workerRuleRepositoryAccess } from "./suite-inventory-provider.js";
 import {
   authenticateManagedServiceToken,
   serviceTokenScopes
@@ -885,6 +887,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   registerPublicLinearRoutes(app, env);
   app.use("/api", accessControl.requireApiAccess);
   registerCatalogRoutes(app, createD1CatalogStore(env.DB), env.QA_SUITE_PUBLIC_URL, { videoStorage: r2CatalogVideoStorage(env), downloadKey: env.QA_SUITE_TOKEN });
+  registerDesignRuleRoutes(app, createD1CatalogStore(env.DB), { baseUrl: env.QA_SUITE_PUBLIC_URL, environment: () => env.BUGSPRAY_UI_REVIEW_PROJECTS, access: () => workerRuleRepositoryAccess(env) });
 
   registerApplicationRoutes(app, env, upload, {
     getFinding,
@@ -2237,6 +2240,14 @@ export function createWorkerMcpApiRequest(
     if (method === "GET" && planningMatch) return workerSuitePlanningCoordinator(env).prepare(
       planningRouteInput(decodeRouteSegment(planningMatch[1]), Object.fromEntries(url.searchParams)));
     if (method === "GET" && url.pathname === "/api/findings/schema") return ingestionGuide();
+    if (designRuleRoutePattern.test(url.pathname)) {
+      // Hosted MCP reaches design rules in-process; service tokens (no member role) administer like admins.
+      const service = createDesignRuleService(createD1CatalogStore(env.DB), {
+        principal: `${activityActor.type}:${activityActor.id}`, author: activityActor.name, canWrite: actorRole !== "read_only",
+        administer: !actorRole || actorRole === "admin" || actorRole === "owner", baseUrl: env.QA_SUITE_PUBLIC_URL
+      }, { environment: () => env.BUGSPRAY_UI_REVIEW_PROJECTS, access: () => workerRuleRepositoryAccess(env) });
+      return dispatchDesignRules(service, method, url.pathname, Object.fromEntries(url.searchParams), ["POST", "PATCH", "DELETE"].includes(method) ? parseMcpJsonBody(init?.body) : undefined);
+    }
     if (catalogRoutePattern.test(url.pathname)) {
       if (method === "POST" && url.pathname.endsWith("/videos") && typeof init?.body === "string" && Buffer.byteLength(init.body, "utf8") > 40 * 1024 * 1024) throw new HttpError(413, "The video request must be at most 40 MiB.");
       const catalog = createCatalog(createD1CatalogStore(env.DB), {
