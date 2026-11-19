@@ -31,8 +31,9 @@ const traceRule = (seed: RuleSeed): TraceRule => {
   return { verdict: null, timeline: [], ...seed, source, key: traceRuleKey({ ...seed, source }) };
 };
 
+const verbExplanation = "A button says what it will do. People should not have to guess what happens when they click. For example, “Create article” instead of “Article list”.";
 const verbLabels = traceRule({
-  ruleId: "buttons/verb-labels", ruleSet: core, revisionId: "rev-12", enforcement: "judge", priority: "P1", summary: "Buttons start with a verb.", verdict: "fail",
+  ruleId: "buttons/verb-labels", ruleSet: core, revisionId: "rev-12", enforcement: "judge", priority: "P1", summary: "Buttons start with a verb.", ruleExplanation: verbExplanation, verdict: "fail",
   explanation: { outcome: "recommended", summary: "Recommended: component Button matched (KnowledgeBaseList.vue:42).", conditions: [condition("component", "Button", true, ["component Button, KnowledgeBaseList.vue:42, <AcornButton>"])] },
   timeline: [
     { kind: "recommended", at: at(1), instructions: { requiredText: ["primary-action"], requiredImages: ["toolbar"], criterion: "Buttons start with a verb." } },
@@ -179,9 +180,9 @@ class TraceApiFake {
   private explain(found: UiRuleTrace, ruleId: string, setKey: string | null): RuleTraceExplanation | null {
     const rule = found.rules.find((candidate) => candidate.ruleId === ruleId && traceSetKey(candidate) === setKey);
     if (!rule) return null;
-    const { key, ruleSet, revisionId, source, summary, enforcement, explanation } = rule;
+    const { key, ruleSet, revisionId, source, summary, ruleExplanation, enforcement, explanation } = rule;
     const others = found.rules.filter((candidate) => candidate.ruleId === ruleId && candidate.key !== key).map((other) => ({ key: other.key, ruleSet: other.ruleSet, outcome: other.explanation.outcome }));
-    return { traceId: found.id, screen: found.screen, rule: { ruleId, ruleSet, revisionId, source, key, summary, enforcement }, explanation, others };
+    return { traceId: found.id, screen: found.screen, rule: { ruleId, ruleSet, revisionId, source, key, summary, ...(ruleExplanation ? { ruleExplanation } : {}), enforcement }, explanation, others };
   }
 
   private projectRules(): ProjectDesignRuleList {
@@ -427,6 +428,8 @@ async function detailJourney(base: string, page: Page) {
   const detail = page.getByRole("region", { name: "Rule detail" });
   const article = detail.getByRole("article", { name: focusRing.summary });
   await expect(article.getByRole("heading", { level: 2 })).toHaveText(focusRing.summary);
+  // A rule without a plain-English explanation shows only its summary heading.
+  assert.equal(await article.getByRole("heading", { level: 2 }).evaluate((heading) => heading.nextElementSibling), null);
   await expect(article).toContainText("1 of 6");
   await expect(article.getByRole("button", { name: "Previous rule" })).toBeDisabled();
   const observations = article.getByRole("region", { name: "Evidence" }).getByRole("list", { name: "Observations" });
@@ -566,6 +569,9 @@ async function detailJourney(base: string, page: Page) {
   await expect(sectionTab(page, "Rules")).toHaveAttribute("aria-selected", "true");
   await expect(ruleRow(page, verbLabels.key)).toHaveAttribute("aria-current", "true");
   await expect(detail.getByRole("heading", { level: 2 })).toHaveText(verbLabels.summary);
+  // The rule's explanation reads under its summary, beside the verdict.
+  await expect(detail.getByRole("heading", { level: 2 }).locator("xpath=following-sibling::p[1]")).toHaveText(verbExplanation);
+  await expect(detail).toContainText("Why it failed");
   await detail.getByRole("button", { name: "Explain buttons/verb-labels" }).click();
   await expect(page).toHaveURL(/[?&]tab=skipped(&|$)/);
   await expect(page).toHaveURL(new RegExp(`[?&]why=${escapeRegExp(encodeURIComponent(verbLabels.key))}`));
@@ -573,6 +579,7 @@ async function detailJourney(base: string, page: Page) {
   await expect(page.getByRole("tabpanel")).toHaveAttribute("id", "trace-panel-skipped");
   const matched = page.getByRole("region", { name: "Explanation for buttons/verb-labels" });
   await expect(matched).toContainText("Why it applied");
+  await expect(matched.getByRole("heading", { level: 2 }).locator("xpath=following-sibling::p[1]")).toHaveText(verbExplanation);
   await expect(matched).toContainText("Recommended: component Button matched (KnowledgeBaseList.vue:42).");
   await expect(matched.getByRole("list", { name: "Conditions checked" })).toContainText("Matched");
   await expect(matched.getByRole("list", { name: "Evidence for Button" })).toContainText("component Button, KnowledgeBaseList.vue:42, <AcornButton>");
@@ -591,6 +598,7 @@ async function detailJourney(base: string, page: Page) {
   await expect(page.getByRole("button", { name: "Why not dialogs/escape-closes from core?" })).toHaveAttribute("aria-current", "true");
   const escape = whyNot.getByRole("region", { name: "Explanation for dialogs/escape-closes" });
   await expect(escape).toContainText("Skipped · no match");
+  assert.equal(await escape.getByRole("heading", { level: 2 }).evaluate((heading) => heading.nextElementSibling), null, "no explanation: the summary heading stands alone");
   await expect(escape).toContainText("Why it didn’t apply");
   await expect(escape).toContainText("0 of 2 matched");
   const escapeConditions = escape.getByRole("list", { name: "Conditions checked" });

@@ -101,6 +101,7 @@ const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/00
 const projectRepositoriesMigration = await readFile(path.join(rootDir, "migrations/0063_ui_review_project_repositories.sql"), "utf8");
 const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_ui_rule_traces.sql"), "utf8");
 const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0065_ui_review_change_detection.sql"), "utf8");
+const traceRuleExplanationMigration = await readFile(path.join(rootDir, "migrations/0066_ui_rule_trace_rule_explanation.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -660,6 +661,18 @@ const insertProject = database.prepare(`INSERT INTO ui_review_projects (id, key,
 insertProject.run("prj_none", "none", null, timestamp, timestamp);
 insertProject.run("prj_acorn", "acorn", "{\"preset\":\"acorn\"}", timestamp, timestamp);
 assert.throws(() => insertProject.run("prj_bad", "bad", "not json", timestamp, timestamp), "change detection settings are valid JSON");
+
+// 0066 keeps a traced rule's plain-English explanation beside its summary; rows traced before it read null.
+database.exec(`INSERT INTO ui_rule_traces (id, project, origin, change_json, changed_file_count, considered_count, recommended_count, principal, created_at, updated_at)
+  VALUES ('trc_schema02', 'webhooks', 'select', '{"changedFiles":[]}', 0, 2, 2, 'mcp', '${timestamp}', '${timestamp}')`);
+const earlierTraceRule = database.prepare(`INSERT INTO ui_rule_trace_rules (trace_id, rule_id, rule_set_key, rule_set_name, rule_source, revision_id, position, enforcement, priority, summary, outcome, explanation_json, created_at)
+  VALUES ('trc_schema02', 'layout/before', 'set_core', 'acorn-ui', 'rule-set:acorn-ui', 'rev_1', 0, 'agent', 'P2', 'S.', 'recommended', '{}', ?)`);
+earlierTraceRule.run(timestamp);
+database.exec(traceRuleExplanationMigration);
+database.prepare(`INSERT INTO ui_rule_trace_rules (trace_id, rule_id, rule_set_key, rule_set_name, rule_source, revision_id, position, enforcement, priority, summary, rule_explanation, outcome, explanation_json, created_at)
+  VALUES ('trc_schema02', 'layout/after', 'set_core', 'acorn-ui', 'rule-set:acorn-ui', 'rev_1', 1, 'agent', 'P2', 'S.', 'Plain words. For example, this.', 'recommended', '{}', ?)`).run(timestamp);
+assert.deepEqual(database.prepare("SELECT rule_id, rule_explanation FROM ui_rule_trace_rules WHERE trace_id = 'trc_schema02' ORDER BY position").all().map(row => ({ ...row })),
+  [{ rule_id: "layout/before", rule_explanation: null }, { rule_id: "layout/after", rule_explanation: "Plain words. For example, this." }]);
 
 database.close();
 

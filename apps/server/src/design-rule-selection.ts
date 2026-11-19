@@ -45,6 +45,8 @@ export type SelectedRule = {
  * manifest identity (RuleSource.manifest).
  */
 export type RuleConsideration = TraceRuleRef & Pick<DesignRule, "enforcement" | "priority" | "summary"> & {
+  // The rule's own plain-English explanation (DesignRule.explanation). `explanation` is why it was or was not recommended.
+  ruleExplanation?: string;
   explanation: RuleExplanation;
   instructions?: Record<string, unknown>;
 };
@@ -70,7 +72,8 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
       selection.considered++;
       const ref = { ruleSet: loaded.ruleSet ?? null, revisionId: loaded.revisionIds?.[rule.id] ?? null };
       const match = matchRule(rule, change);
-      const consideration = { ruleId: rule.id, ...ref, source: manifest, enforcement: rule.enforcement, priority: rule.priority, summary: rule.summary };
+      const consideration = { ruleId: rule.id, ...ref, source: manifest, enforcement: rule.enforcement, priority: rule.priority, summary: rule.summary,
+        ...(rule.explanation ? { ruleExplanation: rule.explanation } : {}) };
       // The first manifest listed wins a duplicated ID, so an app manifest cannot shadow a shared rule silently.
       const winner = seen.get(rule.id);
       if (winner) {

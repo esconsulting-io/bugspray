@@ -19,15 +19,16 @@ const toolNames = ["list_ui_review_projects", "update_ui_review_project", "list_
   "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision", "list_ui_rule_traces", "get_ui_rule_trace", "explain_rule_for_trace",
   "get_ui_change_detection"];
 type Result = { isError?: boolean; structuredContent?: unknown };
+type Tool = { name: string; description?: string };
 const content = (result: Result) => result.structuredContent as Record<string, any>;
 
-async function withClient(options: BugsprayMcpServerOptions, check: (call: (name: string, args?: Record<string, unknown>) => Promise<Result>, names: string[]) => Promise<void>) {
+async function withClient(options: BugsprayMcpServerOptions, check: (call: (name: string, args?: Record<string, unknown>) => Promise<Result>, tools: Tool[]) => Promise<void>) {
   const server = createBugsprayMcpServer(options);
   const client = new Client({ name: "design-rule-check", version: "1.0" });
   const [local, remote] = InMemoryTransport.createLinkedPair();
   await server.connect(remote); await client.connect(local);
   try {
-    await check(async (name, args = {}) => await client.callTool({ name, arguments: args }) as Result, (await client.listTools()).tools.map(tool => tool.name));
+    await check(async (name, args = {}) => await client.callTool({ name, arguments: args }) as Result, (await client.listTools()).tools);
   } finally { await client.close(); await server.close(); }
 }
 
@@ -35,8 +36,12 @@ async function withClient(options: BugsprayMcpServerOptions, check: (call: (name
  * The tools end to end against a workspace holding rule set `forms-ui` and project `acme.forms` (version 1).
  * `read` fetches the same record through the HTTP API the Rules pages use, for UI/MCP parity.
  */
-async function checkTools(call: (name: string, args?: Record<string, unknown>) => Promise<Result>, names: string[], read: (path: string) => Promise<any>) {
+async function checkTools(call: (name: string, args?: Record<string, unknown>) => Promise<Result>, tools: Tool[], read: (path: string) => Promise<any>) {
+  const names = tools.map(tool => tool.name);
   for (const name of toolNames) assert.ok(names.includes(name), `${name} is registered`);
+  const described = Object.fromEntries(tools.map(tool => [tool.name, tool.description ?? ""]));
+  for (const name of ["create_design_rule", "update_design_rule"]) assert.match(described[name], /optional explanation \(two to four short plain-English sentences/, `${name} documents explanation`);
+  for (const name of ["get_ui_rule_trace", "explain_rule_for_trace"]) assert.match(described[name], /ruleExplanation/, `${name} documents ruleExplanation`);
   const projects = content(await call("list_ui_review_projects"));
   assert.equal(projects.source, "database"); assert.equal(projects.projects[0].key, "acme.forms");
 
@@ -50,13 +55,17 @@ async function checkTools(call: (name: string, args?: Record<string, unknown>) =
   assert.equal(invalid.isError, true); assert.equal(content(invalid).code, "validation"); assert.ok(content(invalid).fieldErrors);
   assert.equal((await read(`/design-rule-sets/forms-ui/rules/${encodeURIComponent(rule.id)}`)).rule.agent.check, rule.agent.check, "MCP edits are visible to the UI API");
 
-  const updated = await call("update_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, requestId: "mcp-update", expectedRevisionId: revisionId, rule: { ...rule, agent: { check: "One primary button." } } });
+  const explanation = "Each group has one main button. People find the next step at a glance. For example, Save is primary and Cancel is not.";
+  const updated = await call("update_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, requestId: "mcp-update", expectedRevisionId: revisionId, rule: { ...rule, explanation, agent: { check: "One primary button." } } });
   assert.ok(!updated.isError, JSON.stringify(updated));
   const stale = await call("update_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, requestId: "mcp-stale", expectedRevisionId: revisionId, rule });
   assert.equal(content(stale).code, "version_conflict");
   const old = content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id, revisionId }));
   assert.deepEqual([old.rule.agent.check, old.current], [rule.agent.check, false]);
   assert.equal(content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id })).rule.agent.check, "One primary button.");
+  assert.equal(content(await call("get_design_rule", { ruleSet: "forms-ui", ruleId: rule.id })).rule.explanation, explanation, "the explanation round-trips over MCP");
+  assert.equal((await read(`/design-rule-sets/forms-ui/rules/${encodeURIComponent(rule.id)}`)).rule.explanation, explanation, "and reaches the Rules page API");
+  assert.equal(old.rule.explanation, undefined, "the earlier revision had none");
 
   const bySet = content(await call("list_design_rules", { ruleSet: "forms-ui", limit: 10 }));
   assert.deepEqual(bySet.items.map((item: { rule: { id: string } }) => item.rule.id), [rule.id]);
@@ -105,8 +114,8 @@ const seed = [
 // Local: the stdio/HTTP MCP server against a spawned Express + SQLite server (index.ts wiring).
 await withCatalogServer(async base => {
   for (const [route, body] of seed) assert.equal((await fetch(`${base}/api${route}`, jsonRequest("POST", body))).status, 201);
-  await withClient({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false }, (call, names) =>
-    checkTools(call, names, async route => (await fetch(`${base}/api${route}`)).json()));
+  await withClient({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false }, (call, tools) =>
+    checkTools(call, tools, async route => (await fetch(`${base}/api${route}`)).json()));
 });
 
 // Hosted: MCP tools dispatch in-process through createWorkerMcpApiRequest on D1, with member roles enforced.
@@ -147,5 +156,5 @@ await withClient({ apiRequest: readOnly }, async call => {
   assert.equal(content(await call("explain_rule_for_trace", { traceId: seededTrace, ruleId: "forms/other-rule" })).status, 404);
 });
 // Service tokens (no member role) administer, like the mcp scope over HTTP.
-await withClient({ apiRequest: hosted() }, (call, names) => checkTools(call, names, route => admin(route)));
+await withClient({ apiRequest: hosted() }, (call, tools) => checkTools(call, tools, route => admin(route)));
 console.log("design rule MCP tools passed locally and through the hosted in-process API, with roles enforced");

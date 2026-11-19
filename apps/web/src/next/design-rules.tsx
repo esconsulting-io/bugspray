@@ -154,7 +154,7 @@ function matchesFilters(item: ProjectDesignRule, filters: Record<FilterKey, stri
     && (!filters.surface || Boolean(rule.appliesTo?.surfaces?.includes(filters.surface)));
 }
 
-/** The text a search looks through: what the rule asks, how it is checked, and the components and surfaces it names. */
+/** The text a search looks through: what the rule asks and its plain-English explanation, how it is checked, and the components and surfaces it names. */
 function searchableText(rule: DesignRule) {
   const checked = (() => {
     switch (rule.enforcement) {
@@ -164,7 +164,7 @@ function searchableText(rule: DesignRule) {
       case "agent": return [rule.agent.check];
     }
   })();
-  return [rule.id, rule.summary, ...checked, ...(rule.appliesTo?.components ?? []), ...(rule.appliesTo?.surfaces ?? [])].join("\n").toLowerCase();
+  return [rule.id, rule.summary, rule.explanation ?? "", ...checked, ...(rule.appliesTo?.components ?? []), ...(rule.appliesTo?.surfaces ?? [])].join("\n").toLowerCase();
 }
 
 /** A rule matches when any word of the query appears in its searchable text, ignoring case. */
@@ -269,7 +269,7 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
               <th scope="row">
                 <div className="flex min-w-0 flex-col gap-0.5 py-2">
                   <Link to={ruleLink(item)} className="bugspray-next-mono break-words text-[13px] font-medium leading-5 text-[#171717] hover:underline">{item.rule.id}</Link>
-                  <span className={`line-clamp-2 text-xs font-normal leading-4 ${secondaryText}`} title={item.rule.summary}>{item.rule.summary}</span>
+                  <span className={`line-clamp-2 text-xs font-normal leading-4 ${secondaryText}`} title={ruleExplanation(item.rule)}>{ruleExplanation(item.rule)}</span>
                 </div>
               </th>
               <td><Tag tone={priorityTones[item.rule.priority]}>{item.rule.priority}</Tag></td>
@@ -434,16 +434,22 @@ function KindFacts({ rule }: { rule: DesignRule }) {
   }
 }
 
+/** The rule's plain-English explanation for people, or its summary when it has none. */
+export const ruleExplanation = (rule: Pick<DesignRule, "summary" | "explanation">) => rule.explanation ?? rule.summary;
+
 /** The whole rule, read top to bottom: what it asks, how it is checked, where it applies, and where the prose lives. */
 function RuleFacts({ rule }: { rule: DesignRule }) {
   const scope = rule.appliesTo, scoped = Boolean(scope?.components?.length || scope?.surfaces?.length || scope?.paths?.length || scope?.css);
   return (
     <div aria-label="Rule content" role="region" className="flex flex-col gap-5">
       <div className="flex flex-col gap-3">
-        <p className="whitespace-pre-wrap break-words text-base leading-6">{rule.summary}</p>
+        <p className="whitespace-pre-wrap break-words text-base leading-6">{ruleExplanation(rule)}</p>
         <div className="flex flex-wrap items-center gap-2"><Tag tone={priorityTones[rule.priority]}>{rule.priority}</Tag><Tag>{kindLabel(rule.enforcement)}</Tag></div>
       </div>
-      <FactSection title="How it’s checked" description={kindDescriptions[rule.enforcement]}><KindFacts rule={rule} /></FactSection>
+      <FactSection title="How it’s checked" description={kindDescriptions[rule.enforcement]}>
+        {rule.explanation && <div className="sm:col-span-2"><Fact label="Summary for agents">{rule.summary}</Fact></div>}
+        <KindFacts rule={rule} />
+      </FactSection>
       {scoped ? (
         <FactSection title="Where it applies" description={scope?.match === "all" ? "Selected only when every kind listed here matches." : "Selected for a change that matches any of these."}>
           {scope?.components?.length ? <Fact label="Components">{listText(scope.components)}</Fact> : null}
@@ -460,7 +466,7 @@ function RuleFacts({ rule }: { rule: DesignRule }) {
 }
 
 const fieldLabels: Record<string, string> = {
-  summary: "summary", priority: "priority", enforcement: "kind", source: "source",
+  summary: "summary", explanation: "explanation", priority: "priority", enforcement: "kind", source: "source",
   appliesTo: "where it applies", lint: "how it’s checked", probe: "how it’s checked", judge: "how it’s checked", agent: "how it’s checked", id: "ID"
 };
 
@@ -537,7 +543,7 @@ function RevisionRail({ history, ruleId, current, chosen, onChoose }: { history:
 
 type ExpectDraft = { observation: string; state: string; before: boolean; after: boolean };
 type RuleDraft = {
-  ruleSet: string; id: string; summary: string; priority: Priority; source: string; enforcement: Kind;
+  ruleSet: string; id: string; summary: string; explanation: string; priority: Priority; source: string; enforcement: Kind;
   // Checked built-in surfaces, other keys as typed, and the stored order (kept so an unrelated edit is not a scope change).
   components: string; surfaces: string[]; otherSurfaces: string; surfaceOrder: string[]; paths: string; css: boolean; matchAll: boolean;
   lintTool: "eslint" | "stylelint"; lintRule: string; lintPackage: string; lintVersion: string;
@@ -555,6 +561,7 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
     ruleSet,
     id: rule?.id ?? "",
     summary: rule?.summary ?? "",
+    explanation: rule?.explanation ?? "",
     priority: rule?.priority ?? "P2",
     source: rule?.source ?? "",
     enforcement: rule?.enforcement ?? "judge",
@@ -606,6 +613,7 @@ function ruleFrom(draft: RuleDraft): Record<string, unknown> {
   return {
     id: draft.id.trim(),
     summary: draft.summary,
+    ...(draft.explanation.trim() ? { explanation: draft.explanation } : {}),
     source: draft.source.trim(),
     priority: draft.priority,
     ...(Object.keys(appliesTo).length ? { appliesTo } : {}),
@@ -729,6 +737,7 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
             {creatingSet && <div className="col-span-2 grid grid-cols-2 gap-x-4"><FormText id={fieldId("id")} label="Rule ID" mono placeholder="forms/visible-labels" value={draft.id} onChange={(value) => change("id", value)} maxLength={120} required error={error("id")} help="area/name in lowercase with hyphens. It can’t be changed later." /></div>}
           </div>
         )}
+        <FormText id={fieldId("explanation")} label="Explanation (optional)" rows={3} value={draft.explanation} onChange={(value) => change("explanation", value)} maxLength={1000} error={error("explanation")} help="For people reading this page. Two to four short sentences in everyday words: what the rule asks for, why it matters to the user, and one “for example”. Without one, the page shows the summary." />
         <FormText id={fieldId("summary")} label="Summary" rows={2} value={draft.summary} onChange={(value) => change("summary", value)} maxLength={4000} required error={error("summary")} help="One or two sentences on what the rule asks for. Agents see this in review results." />
         <div className="grid grid-cols-2 gap-x-4 gap-y-5">
           <FormSelect id={fieldId("priority")} label="Priority" value={draft.priority} options={priorities.map((value) => ({ value, label: value }))} onChange={(value) => change("priority", value as Priority)} error={error("priority")} help="P0 is the most important, P3 the least." />

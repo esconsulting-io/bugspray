@@ -34,7 +34,8 @@ function judgeRule(id: string, summary: string, components: string[] = ["Dialog"
   return { id, summary, source: "design/rules.md#dialogs", priority: "P1", appliesTo: { components, surfaces: ["dialog"] }, enforcement: "judge", judge: { criterion: "Dialogs name their primary action.", requiredText: ["dialog-title"] } };
 }
 const lintRule: DesignRule = { id: "color/no-raw-hex", summary: "Use color tokens instead of raw hex values.", source: "design/color.md", priority: "P2", appliesTo: { css: true }, enforcement: "lint", lint: { tool: "stylelint", rule: "acorn/no-raw-hex" } };
-const probeRule: DesignRule = { id: "dialogs/escape-closes", summary: "Escape closes a dialog and returns focus.", source: "design/rules.md#escape", priority: "P0", appliesTo: { components: ["Dialog"], surfaces: ["dialog"] }, enforcement: "probe", probe: { id: "dialog-escape", steps: "Open the dialog and press Escape." } };
+const probeExplanation = "Pressing Escape closes a dialog and puts you back where you were. Keyboard users are never stuck in a dialog. For example, Escape on a delete confirmation returns focus to the Delete button.";
+const probeRule: DesignRule = { id: "dialogs/escape-closes", summary: "Escape closes a dialog and returns focus.", explanation: probeExplanation, source: "design/rules.md#escape", priority: "P0", appliesTo: { components: ["Dialog"], surfaces: ["dialog"] }, enforcement: "probe", probe: { id: "dialog-escape", steps: "Open the dialog and press Escape." } };
 const tableRule: DesignRule = { id: "tables/numeric-alignment", summary: "Numbers align to the end of table cells.", source: "design/tables.md", priority: "P3", appliesTo: { components: ["Table"], surfaces: ["table"] }, enforcement: "agent", agent: { check: "Inspect numeric columns." } };
 
 class DesignRuleFake {
@@ -461,6 +462,7 @@ async function mockFlow(base: string, page: Page) {
   await expect(page.getByText("My preserved draft").first()).toBeVisible();
 
   await lintVersionAndSurfaceFlow(base, page, fake);
+  await explanationFlow(base, page, fake);
 
   // Narrow viewport: the page never scrolls sideways; the rules table scrolls inside its card.
   await page.setViewportSize({ width: 390, height: 844 });
@@ -690,6 +692,53 @@ async function lintVersionAndSurfaceFlow(base: string, page: Page, fake: DesignR
   await expect(table.getByRole("row")).toHaveCount(2);
   await expect(table).toContainText("wizard surface");
   await page.getByRole("button", { name: "Clear filters" }).click();
+}
+
+/** The plain-English explanation leads the table row and the rule page, the summary moves under How it's checked, and a rule without one shows its summary. */
+async function explanationFlow(base: string, page: Page, fake: DesignRuleFake) {
+  await page.goto(`${base}/next/rules?project=web-app`);
+  const table = page.getByRole("table", { name: "Design rules for Web app" });
+  const row = (id: string) => table.getByRole("row").filter({ has: page.getByRole("link", { name: id, exact: true }) });
+  await expect(row(probeRule.id)).toContainText(probeExplanation);
+  await expect(row(probeRule.id)).not.toContainText(probeRule.summary);
+  await expect(row(lintRule.id)).toContainText(/Use color tokens/);
+  // Search also reads the explanation: "stuck" appears nowhere else.
+  await page.getByRole("searchbox", { name: "Search rules" }).fill("stuck");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(row(probeRule.id)).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search rules" }).fill("");
+  await expect(row(lintRule.id)).toBeVisible();
+
+  await row(probeRule.id).getByRole("link", { name: probeRule.id }).click();
+  const content = page.getByRole("region", { name: "Rule content" });
+  await expect(content.locator("p").first()).toHaveText(probeExplanation);
+  const checked = content.locator("section").filter({ has: page.getByRole("heading", { name: "How it’s checked" }) });
+  await expect(checked).toContainText(`Summary for agents${probeRule.summary}`);
+  await expect(checked).toContainText("Open the dialog and press Escape.");
+  await shoot(page, "rule-explanation");
+
+  // Editing: the explanation field holds the saved text, a blank one is left out of the rule, and the page falls back to the summary.
+  const saves = () => fake.requests.filter((request) => request.method === "PATCH" && request.path === `design-rule-sets/rs-core/rules/${probeRule.id}`);
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  let editor = page.getByRole("dialog", { name: "Edit rule" });
+  const field = editor.getByRole("textbox", { name: "Explanation (optional)" });
+  await expect(field).toHaveValue(probeExplanation);
+  await field.fill("  ");
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  assert.ok(!("explanation" in (saves().at(-1)?.body.rule as Record<string, unknown>)), "a blank explanation is not sent");
+  await expect(content.locator("p").first()).toHaveText(probeRule.summary);
+  await expect(content).not.toContainText("Summary for agents");
+  const rail = page.getByRole("list", { name: "Rule versions" });
+  await expect(rail.getByRole("button").first()).toContainText(/Edited explanation.*Current/);
+
+  await page.getByRole("button", { name: "Edit rule" }).click();
+  editor = page.getByRole("dialog", { name: "Edit rule" });
+  await editor.getByRole("textbox", { name: "Explanation (optional)" }).fill(probeExplanation);
+  await editor.getByRole("button", { name: "Save rule" }).click();
+  await expect(editor).toHaveCount(0);
+  assert.equal((saves().at(-1)?.body.rule as DesignRule).explanation, probeExplanation);
+  await expect(content.locator("p").first()).toHaveText(probeExplanation);
 }
 
 /* ----------------------------------------------------------------------------------------------

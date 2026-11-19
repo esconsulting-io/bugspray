@@ -80,6 +80,9 @@ export type TraceRule = TraceRuleRef & {
   enforcement: DesignRule["enforcement"];
   priority: DesignRule["priority"];
   summary: string;
+  /** The rule's plain-English explanation as it was when traced; absent for rules without one. Show summary instead. */
+  ruleExplanation?: string;
+  /** Why the rule was or was not recommended (not the rule's own explanation, which is ruleExplanation). */
   explanation: RuleExplanation;
   /** Latest verdict, if review_ui graded it. */
   verdict: "pass" | "fail" | "unverified" | "not_applicable" | null;
@@ -130,7 +133,7 @@ export type UiRuleTraceQuery = { screen?: string; project?: string; rule?: strin
 export type RuleTraceExplanation = {
   traceId: string;
   screen: TraceScreen;
-  rule: TraceRuleRef & { key: string; summary: string; enforcement: DesignRule["enforcement"] };
+  rule: TraceRuleRef & { key: string; summary: string; ruleExplanation?: string; enforcement: DesignRule["enforcement"] };
   explanation: RuleExplanation;
   /** Other rows with the same rule ID in this trace (e.g. a duplicate hidden by an earlier set). */
   others: { key: string; ruleSet: RuleSetRef | null; outcome: RuleOutcome }[];

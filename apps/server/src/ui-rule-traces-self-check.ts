@@ -32,7 +32,9 @@ await admin.createRuleSet({ requestId: "core-set", name: "acorn-ui", repository:
   repositoryId: fixtureManifestSource.repositoryId, path: fixtureManifestSource.path } });
 await admin.importRules("acorn-ui", uiReviewFixtureManifest, { repository: fixtureManifestSource.repository, path: fixtureManifestSource.path, commit: fixtureManifestCommit }, "import");
 await admin.createRuleSet({ requestId: "app-set", name: "webhooks-app" });
-for (const rule of [agent(inventory, "App copy, hidden by acorn-ui."), agent(appRule, "Retry a delivery; its log row stays listed.")]) {
+// Longer than the 500 characters other trace text keeps, so the trace must hold it whole.
+const appExplanation = `A delivery you retry stays in the log. ${"People rely on the log to see every attempt. ".repeat(11)}For example, retrying one at http://localhost:5173/webhooks keeps its row.`;
+for (const rule of [agent(inventory, "App copy, hidden by acorn-ui."), { ...agent(appRule, "Retry a delivery; its log row stays listed."), explanation: appExplanation }]) {
   await admin.createRule("webhooks-app", { requestId: `app-${rule.id}`, rule });
 }
 for (const [key, ruleSets] of [["webhooks", ["acorn-ui", "webhooks-app"]], ["billing", ["webhooks-app"]]] as const) {
@@ -71,6 +73,15 @@ assert.equal(selected.counts.considered, selection.considered);
 assert.deepEqual(selected.change.detections?.[0].match, "<AcornButton href=\"[url]\">");
 assert.deepEqual(selected.rules.slice(0, 6).map(item => item.explanation.outcome), Array(6).fill("recommended"), "recommended first");
 assert.deepEqual(new Set(selected.rules.slice(6).map(item => item.explanation.outcome)), new Set(["no_match", "duplicate"]));
+
+// The rule's own plain-English explanation is kept beside its summary (URLs redacted); a rule without one has none.
+assert.ok(appExplanation.length > 500 && appExplanation.length <= 1000);
+assert.equal(rule(selected, appRule, app.id).ruleExplanation, appExplanation.replace("http://localhost:5173/webhooks", "[url]"));
+assert.equal(rule(selected, appRule, app.id).summary, `${appRule} summary.`);
+assert.ok(!("ruleExplanation" in rule(selected, inventory, app.id)), "no explanation, no field: pages fall back to the summary");
+const explainedApp = await traces.explain(selection.traceId, appRule, app.id);
+assert.equal(explainedApp.rule.ruleExplanation, rule(selected, appRule, app.id).ruleExplanation);
+assert.equal(explainedApp.explanation.outcome, "recommended", "explanation stays the selection reasoning");
 
 // Identity: rule ID plus the rule set revision it was read at; the deep link names that exact revision.
 const destructive = rule(selected, destructiveRule);

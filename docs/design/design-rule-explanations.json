@@ -1,0 +1,228 @@
+{
+  "about": "Draft plain-English explanations for review by the rule owner. Each draft is written from the rule's linked prose source at the commit below, not from its summary. Nothing here is applied to a workspace; ids, appliesTo and tiers are unchanged.",
+  "format": "Two to four short sentences: what the rule asks for in everyday words, why it matters to the user, and one \"For example\".",
+  "manifests": [
+    {
+      "repository": "esconsulting-io/agentflow-ui-neutral",
+      "path": "context/product-design/rules.json",
+      "commit": "683fb98862d776e78b6d5556da82fd47864f8acb",
+      "explanations": {
+        "visual-design/approved-palette-only": {
+          "source": "visual-design.md#use-only-the-approved-palette",
+          "explanation": "Every color on screen comes from the design system's existing palette, chosen by what it means, such as body text, secondary text, border or warning, rather than picked by eye. Off-palette shades make the product look inconsistent and can become hard to read in another theme. For example, table headers use the standard secondary text color instead of a slightly lighter gray made for one table."
+        },
+        "visual-design/spacing-uses-named-scale": {
+          "source": "visual-design.md#use-spacing-and-type-to-show-structure",
+          "explanation": "Space between and around things uses the shared sizes, from extra small to extra large, instead of hand-typed pixel values. Consistent spacing shows people which items belong together, and one theme change updates every screen at once. For example, a group of related buttons uses the small gap, so adjusting that gap later changes every button group together."
+        },
+        "visual-design/no-component-internal-overrides": {
+          "source": "visual-design.md#style-components-through-supported-boundaries",
+          "explanation": "A screen changes a design-system component only through the settings the component offers, never by reaching into its inner parts with its own styles. Those inner parts change between releases, so such patches break quietly and often undo states like focus or loading that people rely on. For example, a page sets a button's published color settings on its wrapper instead of overriding the button's internal focus style."
+        },
+        "visual-design/one-primary-action-per-group": {
+          "source": "visual-design.md#give-color-and-emphasis-a-clear-meaning",
+          "explanation": "In a group of actions, only the single most important one gets the strong primary style. When every button is emphasized, nothing stands out and people have to read them all to find the main next step. For example, in a settings form Save is primary while Cancel and Reset use quieter styles."
+        },
+        "visual-design/destructive-variant-means-destructive": {
+          "source": "visual-design.md#give-color-and-emphasis-a-clear-meaning",
+          "explanation": "The red destructive button style is only for actions that remove or destroy something, and an action that deletes permanently always uses it. People learn that red means danger; red on harmless actions weakens the warning, and a plain-looking delete hides the risk. For example, Delete project is red, while Export never borrows the red style just to stand out."
+        },
+        "composition/icon-only-control-has-accessible-name": {
+          "source": "composition.md#use-native-semantics-and-accessible-interaction",
+          "explanation": "A button that shows only an icon still has a name that screen readers announce, and the icon itself is hidden from them as decoration. Without a name, people using assistive technology hear nothing useful, or an unrelated symbol, and cannot tell what the button does. For example, an X button is announced as “Close details” rather than just “button”."
+        },
+        "composition/native-link-and-button-semantics": {
+          "source": "composition.md#use-native-semantics-and-accessible-interaction",
+          "explanation": "Going somewhere uses a real link, and doing something on the current screen uses a real button of the right type. Real links keep open-in-new-tab and the Back button working, and real buttons work with the keyboard and assistive technology; a clickable box does neither. For example, a record's name in a list is a link to its page, while a Show filters toggle is a button that does not submit the surrounding form."
+        },
+        "composition/action-footer-contains-only-buttons": {
+          "source": "composition.md#compose-action-footers",
+          "explanation": "The bar at the bottom of a panel, drawer or dialog holds only its action buttons; status, errors and explanations go in the body, next to the work they describe. A footer crowded with messages is harder to scan, and details placed there are easy to miss or get cut off. For example, a delete confirmation explains the consequence in its body, and its footer offers just Keep editing and Delete."
+        },
+        "composition/switch-label-names-the-setting": {
+          "source": "composition.md#choose-a-field-format-and-form-defaults",
+          "explanation": "An on/off switch keeps one label that names the setting, and the switch itself shows whether it is on. A label that flips between “Enable” and “Disable”, or extra state text beside the switch, leaves people unsure whether the words describe the current state or what will happen next. For example, a switch stays labeled “Agent availability” whether it is on or off."
+        },
+        "composition/row-action-column-has-no-visible-header": {
+          "source": "composition.md#render-record-collections",
+          "explanation": "Buttons that act on one row, such as Remove, sit in the table's last column, and that column has no visible heading like “Actions”. The buttons already say what they do, so the heading only adds clutter, while each button's screen-reader name still includes its record. For example, a team table ends each row with a Remove button under a blank heading, announced as “Remove Dana Lee”."
+        },
+        "composition/native-controls-use-acorn-enhancers": {
+          "source": "visual-design.md#style-components-through-supported-boundaries",
+          "explanation": "Buttons, inputs, dropdowns, text areas and tables are wrapped in the design-system component made for each of them, rather than left plain or styled by hand. The shared components bring consistent sizing and focus, disabled and error states, which hand-styled copies tend to get wrong or drift away from. For example, a search field uses the design system's input component instead of a bare input with its own border and focus color."
+        },
+        "composition/supplied-text-uses-acorn-typography": {
+          "source": "visual-design.md#style-components-through-supported-boundaries",
+          "explanation": "Headings and body copy that a screen adds are wrapped in the design system's heading and text components. That keeps sizes, weights and line spacing consistent from screen to screen, so people can tell a section heading from minor details at a glance. For example, a settings section title uses the shared heading component instead of a plain heading with its own font size."
+        },
+        "composition/button-icons-use-icon-marker": {
+          "source": "visual-design.md#size-and-align-action-controls",
+          "explanation": "Every icon inside a button is marked as its leading or trailing icon, so the button can place it, size it and hide it from screen readers. An unmarked icon gets the padding meant for text, which makes icon-only buttons lopsided and invites one-off layout fixes. For example, a Configure button that shows only a gear renders as a neat square because its gear is marked as the leading icon."
+        },
+        "visual-design/only-published-acorn-tokens": {
+          "source": "visual-design.md#style-components-through-supported-boundaries",
+          "explanation": "Styles use only the named design values, for colors, spacing and the like, that the installed design-system packages actually provide, without a typed-in backup value. A misspelled or renamed value with a backup quietly shows the wrong color or spacing instead of failing where someone would notice, so screens drift from the theme. For example, a page that refers to a renamed spacing value falls back to a typed 12px, and that gap stops following theme updates."
+        },
+        "workflows/actionable-row-opens-record": {
+          "source": "examples/workflows/collection-detail.md#keep-the-path-usable-with-keyboard-and-limited-space",
+          "explanation": "When the rows of a list open a record, people can open one by clicking or from the keyboard, and other controls inside the row do their own job without also opening it. Click-only rows lock out keyboard users, and a row that opens while you flip one of its switches is confusing. For example, pressing Enter on a customer's name opens their details, and toggling that row's Active switch changes only the switch."
+        },
+        "workflows/irreversible-action-requires-confirmation": {
+          "source": "workflows.md#state-what-commits-and-what-closing-means",
+          "explanation": "Actions that cannot be undone, or that have a big impact, ask for confirmation first and offer a safe way to say no, and saying no leaves everything as it was. Small, reversible removals, such as dropping a row from an unsaved draft, skip the extra step. This protects people from losing work to one mistaken click without slowing down safe edits. For example, deleting a saved report asks first, and choosing Keep keeps the report and any unsaved edits."
+        },
+        "workflows/close-and-escape-share-dismissal-policy": {
+          "source": "workflows.md#make-actions-and-outcomes-clear",
+          "explanation": "Closing a panel or dialog with its X and pressing Escape behave the same way, including the check for unsaved changes, and there is no separate Cancel button that only does what X already does. People should not lose a draft because they closed it a different way, or have to work out which of two identical buttons to press. For example, with an unsaved edit, both X and Escape ask whether to keep or discard the change."
+        },
+        "workflows/failed-load-is-not-shown-as-empty": {
+          "source": "workflows.md#design-reachable-states",
+          "explanation": "When data fails to load, the screen says so and offers to try again, instead of showing the message for a list that is simply empty. Telling people there is nothing here when the request actually failed can make them think their data is gone or create it again. For example, a failed request shows “Could not load records” with a Retry loading button, not “No records yet”."
+        },
+        "visual-design/unavailable-action-cannot-activate": {
+          "source": "visual-design.md#make-reachable-states-clear-and-accessible",
+          "explanation": "Buttons that are disabled or still working look different from available ones and cannot be triggered again, while keeping their name for screen readers. This prevents double submissions, such as saving twice, and makes it clear when the product is busy. For example, after you click Save the button reads “Saving…” and ignores further clicks and key presses until the save finishes."
+        },
+        "visual-design/keyboard-focus-is-visible": {
+          "source": "visual-design.md#make-reachable-states-clear-and-accessible",
+          "explanation": "Every control you can reach with the Tab key shows a clear outline or ring while it has keyboard focus. People who use a keyboard rely on that marker to know where they are; without it they are working blind. For example, tabbing through a form highlights each field and button in turn, through to the final Submit."
+        },
+        "composition/dismissal-returns-focus-to-opener": {
+          "source": "composition.md#use-native-semantics-and-accessible-interaction",
+          "explanation": "When a dialog, panel or details view closes, keyboard focus returns to the control that opened it, or to a nearby heading if that control is gone, and is never pulled back from somewhere else the person has moved on to. Otherwise keyboard and screen reader users are dropped at the top of the page and lose their place. For example, closing a customer's details with Escape puts focus back on that customer's link in the list."
+        },
+        "information-clarity/disclosure-keyboard-and-focus": {
+          "source": "information-clarity.md#reveal-secondary-details-progressively",
+          "explanation": "Expandable sections, such as “Advanced configuration”, open and close from the keyboard, keep the values typed inside them when collapsed, and move focus back to their toggle if it was inside when they close. Collapsing only hides the content; it does not reset, cancel or save, so people neither lose work nor get stranded on hidden fields. For example, after you set a retry limit, collapsing and reopening the section still shows the same value."
+        },
+        "information-clarity/reveal-invalid-field-before-focus": {
+          "source": "information-clarity.md#reveal-secondary-details-progressively",
+          "explanation": "If a form is submitted with a mistake in a field inside a collapsed section, the section opens before the cursor moves to that field, and the message explaining the fix is shown with it. Otherwise people are sent to a field they cannot see and are left guessing what to correct. For example, an out-of-range retry limit opens “Advanced configuration” and shows “Enter a retry limit from 0 to 10.”"
+        },
+        "layout/no-workspace-horizontal-overflow": {
+          "source": "layout.md#choose-scroll-boundaries-and-keep-actions-reachable",
+          "explanation": "Ordinary labels and buttons never make the whole page wider than the window; only genuinely wide content, such as a table or code sample, scrolls sideways inside its own area. Sideways scrolling of the whole page hides actions off-screen and is especially painful in narrow windows and embedded views. For example, a long project name wraps in a narrow sidebar instead of making the entire workspace scroll left and right."
+        },
+        "layout/surface-actions-reachable-in-short-hosts": {
+          "source": "layout.md#choose-scroll-boundaries-and-keep-actions-reachable",
+          "explanation": "Each panel has one scrolling area for its content, with its padding inside that area, so its first and last fields and its header and footer buttons stay reachable even in a very short window. Otherwise a Save button can end up permanently below the visible area with no way to reach it. For example, in a panel squeezed to about 190 pixels tall, you can still scroll to the last field and press Save."
+        },
+        "layout/repeated-row-roles-share-edges": {
+          "source": "layout.md#align-repeated-row-roles",
+          "explanation": "In a list whose rows repeat the same kinds of information, matching pieces line up across rows: names along one edge, dates and badges along another, even when some rows lack a value. Lined-up columns let people scan and compare rows quickly instead of hunting for each value. For example, in an inbox every timestamp ends at the same trailing edge, whether or not that row also shows an unread dot."
+        },
+        "information-clarity/helper-text-adds-information": {
+          "source": "information-clarity.md#use-concise-specific-copy",
+          "explanation": "Helper text and descriptions appear only when they tell people something the label, options and visible state do not, such as a limit, a consequence or who is affected. Text that repeats the label adds reading without adding help, and buries the hints that matter. For example, a field labeled “Instructions” does not also say “The instructions that guide how this agent responds”."
+        },
+        "information-clarity/action-label-names-object-and-outcome": {
+          "source": "information-clarity.md#use-concise-specific-copy",
+          "explanation": "Button labels say what will happen to what, with a direct verb and the thing affected. Generic words like Continue, OK or Apply leave people guessing whether they are about to save, publish or throw away their work. For example, the button that saves a settings form is labeled “Save settings”, not “Continue”."
+        },
+        "information-clarity/destructive-action-names-target-and-consequence": {
+          "source": "information-clarity.md#lead-with-the-decision-and-name-the-action",
+          "explanation": "A destructive action and its confirmation say exactly what will be affected and what will happen, right where the decision is made. A bare “Are you sure?” makes people guess what they are agreeing to, which leads to accidental loss. For example, the button reads “Delete 4 selected files”, and the text beside it says the deletion is permanent."
+        },
+        "information-clarity/no-redundant-navigation-title": {
+          "source": "information-clarity.md#avoid-redundant-navigation-titles",
+          "explanation": "A visible heading above a set of navigation links appears only when it tells people something the main navigation or active section has not already told them. Repeating the same name takes space and pushes the links people came for further down. For example, when “Docs” is already highlighted in the main navigation, the docs sidebar starts with its links rather than another “Docs” heading."
+        },
+        "information-clarity/page-description-only-when-essential": {
+          "source": "information-clarity.md#use-concise-specific-copy",
+          "explanation": "A page has no description under its title unless it says something essential about the whole page, such as its scope, a consequence or a limit, that the title and content do not already make clear. Descriptions that list the visible sections or say “Configure your agent” cost reading time and push the real content down. For example, “These settings apply only to new agents” earns its place, while a list of the page's section names does not."
+        },
+        "information-clarity/no-standard-keyboard-tips": {
+          "source": "information-clarity.md#use-concise-specific-copy",
+          "explanation": "Screens do not show permanent hints for keys everyone already knows, such as the arrow keys to move, Enter to choose and Escape to close. Those hints clutter every picker and draw attention away from instructions that actually matter. For example, a dropdown shows its options, or “No matching options”, without a row reading “↑ ↓ to move · Enter to select · Esc to close”."
+        },
+        "information-clarity/error-names-failure-and-recovery": {
+          "source": "information-clarity.md#make-status-empty-and-error-messages-useful",
+          "explanation": "Messages say what failed, whether the person's work is still there and what they can do next, and empty screens say what is missing and offer a next step when there is one. Vague messages leave people unsure whether to retry, wait or start over, and can make them redo work that was kept. For example, “Couldn't save your changes. Your draft is still here.” appears with a Try again button, instead of just “Save failed”."
+        },
+        "information-clarity/no-repeated-meaning": {
+          "source": "information-clarity.md#remove-duplication-without-losing-useful-comparisons",
+          "explanation": "A title, value, count or status appears once on a screen, unless showing it twice helps people compare two things or confirm an action with real consequences. Repetition makes screens longer and hides what is actually new. For example, an editor does not show “No unsaved changes” beside a Done button that already says as much, while a confirmation can show “Before: Weekly digest” and “After: Monthly digest”."
+        },
+        "composition/repeated-cell-control-omits-heading-label": {
+          "source": "composition.md#render-record-collections",
+          "explanation": "When the same control repeats down a table column, the column heading labels it and each cell shows just the control, while screen readers still hear a name that includes both the setting and the row. Repeating the heading in every cell crowds the table and makes it harder to scan. For example, a “Requires approval” column holds plain switches, each announced as “Requires approval for Search”."
+        },
+        "workflows/inventory-required-behaviors-first": {
+          "source": "workflows.md#required-behavior-first-workflow",
+          "explanation": "Before judging how a screen looks, list everything it must let people see and do, including saving, recovering from errors and using the keyboard, and check that each still works. A polished screen that has quietly lost something people need is worse than a plain one that works. For example, a redesigned edit form is not finished if a failed save now throws away the person's edits, however neat the layout is."
+        },
+        "workflows/separate-management-from-acquisition": {
+          "source": "workflows.md#separate-managing-existing-records-from-adding-new-ones",
+          "explanation": "A page for managing things people already have opens on those things, and catalogs, templates and other ways to add new ones sit behind a clear Add or Create choice. Mixing the two makes every visit longer and blurs which items are actually yours. For example, an automations page lists your saved automations, and Create offers From template or Blank instead of showing the whole template catalog underneath."
+        },
+        "workflows/preserve-context-on-return": {
+          "source": "workflows.md#keep-collection-and-detail-work-connected",
+          "explanation": "When people open a record, do related work and come back, the list keeps its search, filters, order, scroll position and selection, and each draft stays with the record it belongs to. Losing that context forces people to find their place again, and one record's edits must never end up on another. For example, after editing a customer and returning, the filtered list is still scrolled to that customer with it selected."
+        },
+        "workflows/commit-has-one-named-scope": {
+          "source": "workflows.md#state-what-commits-and-what-closing-means",
+          "explanation": "Every Save, Apply, Done or Remove commits exactly one clearly named thing, and its label says what that is. Removing something from a list stays different from deleting the record itself, and closing never quietly deletes something already saved. This keeps people from changing or losing more than they meant to. For example, “Remove from team” takes a person off the team without deleting their account."
+        },
+        "workflows/secondary-failure-keeps-authoritative-success": {
+          "source": "workflows.md#make-actions-and-outcomes-clear",
+          "explanation": "If the main operation succeeds but a follow-up such as a notification or pop-up message fails, the screen still reports the main result as done, and any retry repeats only the part that failed. Otherwise people retry work that already succeeded and may create duplicates. For example, saved settings stay marked Saved when the confirmation notification fails, and the only retry offered is for that notification."
+        },
+        "information-clarity/default-exposure-is-earned": {
+          "source": "information-clarity.md#decide-what-earns-default-exposure",
+          "explanation": "Each piece of information and each control earns a place on the first view because people need it for the main task; the rest appears only when relevant, sits behind a clear way to reveal it, or is removed. Showing everything simply because it works makes the main task harder to find. For example, an overview of leading topics shows five ranked topics and a See all topics link, rather than every topic with clipped names."
+        },
+        "information-clarity/essentials-stay-outside-disclosure": {
+          "source": "information-clarity.md#reveal-secondary-details-progressively",
+          "explanation": "What people need to understand or finish the task, such as the item's name, key values, the main Save, consequences, required settings and ways to recover, stays visible; only secondary details go behind a clearly labeled expandable section. Hiding essentials makes people hunt for them or miss them entirely. For example, the configuration name and Save settings stay in view, while Retry limit sits under “Advanced configuration”, not under a vague “More”."
+        },
+        "composition/one-owner-per-responsibility": {
+          "source": "composition.md#give-each-part-of-a-panel-workspace-one-owner",
+          "explanation": "Each part of a workspace, such as its title, close button, padding, gaps, scrolling and focus, is handled by exactly one layer of the screen. When two layers both do it, people see doubled titles or close buttons, extra padding, or two scroll bars competing over the same content. For example, a panel shows its own title and close button, and the content inside the panel repeats neither."
+        },
+        "composition/use-available-primitive": {
+          "source": "grading.md#primitive-bypass-blocks-acceptance",
+          "explanation": "When the design system already has a component for the job, such as a button, input, menu, table or empty state, the screen uses it instead of building or restyling its own version. Home-made copies tend to miss states like focus, disabled and errors, and drift from the rest of the product, so a confirmed copy fails review even when the rest of the screen is good. For example, a settings page uses the shared input rather than a custom box that redraws its own border and focus ring."
+        },
+        "layout/collapse-or-reflow-columns-at-narrow-widths": {
+          "source": "layout.md#align-repeated-row-roles",
+          "explanation": "When a list gets narrow, less important details move onto a second line and stay lined up, and genuinely wide tables scroll inside their own area instead of squeezing every column; a column disappears only when no row uses it. This keeps rows readable in small windows and narrow panels. For example, in a narrow inbox each row's sources move below its title instead of crushing the title to a few characters."
+        }
+      }
+    },
+    {
+      "repository": "esconsulting-io/agentflow-standalone-app",
+      "path": ".agents/skills/acorn-ui-product-design-extension/rules.json",
+      "commit": "52d2c1d0e2c837a6a0e4baec0ade5ca7655b012d",
+      "explanations": {
+        "standalone/icons-through-appicon": {
+          "source": "SKILL.md#icons",
+          "explanation": "Icons in the app all come through its one shared icon component, which maps each purpose, such as “continue”, to an icon from the design system's set. Views do not paste in their own drawings or bring in another icon library, which keeps icons consistent and lets the app change an icon in one place. For example, the sign-in button's arrow comes from the shared component, not from a copied drawing."
+        },
+        "standalone/no-inline-presentation-style": {
+          "source": "SKILL.md#native-acorn-styling",
+          "explanation": "Screens do not set an element's look directly on the element with a style attribute. Those one-off styles skip the app's style checks, so off-palette colors or odd spacing can slip in unnoticed. For example, a heading gets its spacing from the shared layout components, not from a margin written into its style attribute."
+        },
+        "standalone/app-css-geometry-only": {
+          "source": "SKILL.md#native-acorn-styling",
+          "explanation": "The app's own styles only arrange things: widths, scrolling, wrapping, what shows at each screen size and where content sits. Fonts, colors, backgrounds, borders, rounded corners, shadows and outlines all come from the design system, so the app matches the rest of the product and theme updates reach every screen. For example, app styles may set a sidebar's width, but not give its cards their own border and shadow."
+        },
+        "standalone/no-app-interaction-states": {
+          "source": "SKILL.md#native-acorn-styling",
+          "explanation": "The app does not restyle how controls look when hovered, focused, pressed or checked; the design system owns those looks. Home-made versions tend to weaken or drop the focus ring and make controls feel different from screen to screen. For example, a list row's hover highlight comes from the design system, not from an app style that changes its background on hover."
+        },
+        "standalone/no-control-restyling": {
+          "source": "SKILL.md#native-acorn-styling",
+          "explanation": "App styles do not reach into buttons, inputs and other controls, their inner parts, or their selected and expanded states; to give a control more or less room, size the area around it. Restyling controls from outside breaks when the design system updates and can hide states people rely on. For example, to make a search field wider, the app widens the area that holds it instead of overriding the field's own width and padding."
+        },
+        "standalone/approved-palette-only": {
+          "source": "SKILL.md#native-acorn-styling",
+          "explanation": "The app's styles contain no typed-in colors, whether color codes, color names or color formulas; every color comes from the design system's named colors. That keeps colors consistent, readable in each theme and changeable in one place. For example, secondary text uses the shared secondary text color rather than a hand-picked gray such as #8a8a8a."
+        },
+        "standalone/spacing-scale-only": {
+          "source": "SKILL.md#native-acorn-styling",
+          "explanation": "Gaps between parts of a layout use the shared spacing sizes rather than typed pixel values. Consistent spacing makes related items look grouped and lets one spacing change reach every screen. For example, the space between a page's sections uses the shared medium gap, not a one-off 18px."
+        }
+      }
+    }
+  ]
+}
