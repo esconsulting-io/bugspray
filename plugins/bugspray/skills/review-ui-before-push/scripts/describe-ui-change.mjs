@@ -122,8 +122,10 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     const absolute = path.join(root, file);
     if (!SOURCE_FILE.test(file) || !existsSync(absolute)) continue;
     const source = readFileSync(absolute, "utf8");
-    sources.set(file, source);
-    for (const { name, line, match } of componentLocations(source, settings.detection)) {
+    // Example tags in comments (docs, this skill's own scripts) are not usages.
+    const code = maskComments(source, file);
+    sources.set(file, code);
+    for (const { name, line, match } of componentLocations(code, settings.detection)) {
       const found = locations.get(name) ?? [];
       if (found.length < LOCATIONS_PER_COMPONENT && !found.some(item => item.file === file && item.line === line && item.match === match)) {
         found.push({ file, line, match });
@@ -197,6 +199,50 @@ function validScreenFile(screenFile, root, changedFiles) {
     throw new Error(`--screen-file ${file} is neither a changed file nor a file in the repository at ${root}.`);
   }
   return file;
+}
+
+/**
+ * The source with its comments blanked to spaces, so offsets and line numbers are unchanged. Script files lose
+ * line and block comments (string literals are kept as written); a single-file component loses HTML comments
+ * anywhere and script comments inside its <script> blocks only, since template text is not script.
+ */
+export function maskComments(source, file = "") {
+  if (!SFC_FILE.test(file)) return maskScriptComments(source);
+  return source
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, blank)
+    .replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>)/gi, (_, open, body, close) => open + maskScriptComments(body) + close);
+}
+
+const blank = text => text.replace(/[^\n]/g, " ");
+
+function maskScriptComments(source) {
+  let out = "";
+  let index = 0;
+  while (index < source.length) {
+    const char = source[index];
+    const next = source[index + 1];
+    let end;
+    if (char === "/" && next === "/") {
+      end = source.indexOf("\n", index);
+      if (end < 0) end = source.length;
+      out += blank(source.slice(index, end));
+    } else if (char === "/" && next === "*") {
+      end = source.indexOf("*/", index + 2);
+      end = end < 0 ? source.length : end + 2;
+      out += blank(source.slice(index, end));
+    } else if (char === "\"" || char === "'" || char === "`") {
+      // Quoted strings end at their quote, or at a line break unless template literals.
+      end = index + 1;
+      while (end < source.length && source[end] !== char && (char === "`" || source[end] !== "\n")) end += source[end] === "\\" ? 2 : 1;
+      end = Math.min(end + 1, source.length);
+      out += source.slice(index, end);
+    } else {
+      end = index + 1;
+      out += char;
+    }
+    index = end;
+  }
+  return out;
 }
 
 /** Components (sorted, capped) and the surfaces they imply, over file sources. */
