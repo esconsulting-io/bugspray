@@ -426,7 +426,7 @@ function KindFacts({ rule }: { rule: DesignRule }) {
         <>
           <div className="sm:col-span-2"><Fact label="Criterion">{rule.judge.criterion}</Fact></div>
           <Fact label="Only when">{rule.judge.appliesWhen ?? "Always"}</Fact>
-          <Fact label="Evidence to capture">{[...rule.judge.requiredText, ...(rule.judge.requiredImages ?? []).map((id) => `${id} (screenshot)`)].join(", ")}</Fact>
+          <Fact label="Evidence to capture">{[...rule.judge.requiredText, ...(rule.judge.requiredStates ?? []).map((item) => `${item.id} (${item.state} state)`), ...(rule.judge.requiredImages ?? []).map((id) => `${id} (screenshot)`)].join(", ")}</Fact>
         </>
       );
     case "agent":
@@ -550,6 +550,8 @@ type RuleDraft = {
   probeId: string; probeSteps: string; probeExpect: ExpectDraft[];
   judgeCriterion: string; judgeRequiredText: string; judgeAppliesWhen: string; judgeRequiredImages: string;
   agentCheck: string;
+  // Fields this form does not edit, kept as stored so saving here never drops them.
+  feedback?: DesignRule["feedback"]; judgeRequiredStates?: Extract<DesignRule, { enforcement: "judge" }>["judge"]["requiredStates"];
 };
 
 const joined = (values: readonly string[] | undefined, separator = ", ") => (values ?? []).join(separator);
@@ -583,7 +585,9 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
     judgeRequiredText: rule?.enforcement === "judge" ? joined(rule.judge.requiredText) : "",
     judgeAppliesWhen: rule?.enforcement === "judge" ? rule.judge.appliesWhen ?? "" : "",
     judgeRequiredImages: rule?.enforcement === "judge" ? joined(rule.judge.requiredImages) : "",
-    agentCheck: rule?.enforcement === "agent" ? rule.agent.check : ""
+    agentCheck: rule?.enforcement === "agent" ? rule.agent.check : "",
+    ...(rule?.feedback ? { feedback: rule.feedback } : {}),
+    ...(rule?.enforcement === "judge" && rule.judge.requiredStates ? { judgeRequiredStates: rule.judge.requiredStates } : {})
   };
 }
 
@@ -607,7 +611,7 @@ function ruleFrom(draft: RuleDraft): Record<string, unknown> {
   const blocks: Record<Kind, Record<string, unknown>> = {
     lint: { lint: { tool: draft.lintTool, rule: lintRules.length === 1 ? lintRules[0] : lintRules, ...introducedIn } },
     probe: { probe: { id: draft.probeId.trim(), steps: draft.probeSteps, ...(draft.probeExpect.length ? { expect: draft.probeExpect } : {}) } },
-    judge: { judge: { criterion: draft.judgeCriterion, requiredText: items(draft.judgeRequiredText), ...(draft.judgeAppliesWhen.trim() ? { appliesWhen: draft.judgeAppliesWhen } : {}), ...(requiredImages.length ? { requiredImages } : {}) } },
+    judge: { judge: { criterion: draft.judgeCriterion, requiredText: items(draft.judgeRequiredText), ...(draft.judgeAppliesWhen.trim() ? { appliesWhen: draft.judgeAppliesWhen } : {}), ...(requiredImages.length ? { requiredImages } : {}), ...(draft.judgeRequiredStates ? { requiredStates: draft.judgeRequiredStates } : {}) } },
     agent: { agent: { check: draft.agentCheck } }
   };
   return {
@@ -616,6 +620,7 @@ function ruleFrom(draft: RuleDraft): Record<string, unknown> {
     ...(draft.explanation.trim() ? { explanation: draft.explanation } : {}),
     source: draft.source.trim(),
     priority: draft.priority,
+    ...(draft.feedback ? { feedback: draft.feedback } : {}),
     ...(Object.keys(appliesTo).length ? { appliesTo } : {}),
     enforcement: draft.enforcement,
     ...blocks[draft.enforcement]

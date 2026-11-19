@@ -87,6 +87,7 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 export function createUiReviewCapture(page, screen, scope) {
     const observations = [];
     const text = [];
+    const states = [];
     const images = [];
     let viewport;
     const captureViewport = async () => {
@@ -115,13 +116,35 @@ export function createUiReviewCapture(page, screen, scope) {
                 observations.splice(existing, 1);
             observations.push(observation);
         },
+        /** Visible text of one element: hidden nodes and the options of a closed dropdown are left out. */
         async readText(id, locator) {
             await captureViewport();
-            if (!await locator.isVisible())
-                return;
-            const visible = (await locator.innerText()).trim();
+            const visible = await readVisibleText(locator);
             if (visible)
                 text.push({ id, text: visible });
+        },
+        /**
+         * One example of copy, such as a field's label and helper or a status message, with the actions beside it.
+         * `parts` maps text IDs to their elements; `actions` maps IDs to the controls a reader sees next to the copy,
+         * recorded as their visible name plus whether each is visible and disabled. Judge rules grade each instance on
+         * its own and report its `location` ("Delivery settings dialog › Retry limit") and exact wording. A part that is
+         * not visible is left out, so review_ui reports it missing instead of judging an incomplete comparison.
+         */
+        async readCopy(instance, location, parts, actions = {}) {
+            await captureViewport();
+            for (const [id, locator] of Object.entries(parts)) {
+                const visible = await readVisibleText(locator);
+                if (visible)
+                    text.push({ id, text: visible, instance, location });
+            }
+            for (const [id, locator] of Object.entries(actions)) {
+                const shown = await measureState(locator, "visible");
+                const name = shown ? await readVisibleText(locator) ?? await locator.getAttribute("aria-label").catch(() => null) : null;
+                if (name)
+                    text.push({ id, text: name, instance, location });
+                states.push({ id, state: "visible", value: shown, instance, location });
+                states.push({ id, state: "disabled", value: shown ? await measureState(locator, "disabled") : null, instance, location });
+            }
         },
         /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
         async readImage(id, locator) {
@@ -136,9 +159,58 @@ export function createUiReviewCapture(page, screen, scope) {
         /** The bundle to pass as review_ui `evidence`. The server validates it. */
         async evidence() {
             await captureViewport();
-            return { screen, scope, viewport: viewport, observations: [...observations], text: [...text], ...(images.length ? { images: [...images] } : {}) };
+            return { screen, scope, viewport: viewport, observations: [...observations], text: [...text],
+                ...(states.length ? { states: [...states] } : {}), ...(images.length ? { images: [...images] } : {}) };
         }
     };
+}
+/**
+ * The text a reader can see in one element, whitespace collapsed, or undefined when the element is not visible.
+ * Unlike innerText it leaves out a closed <select>'s other options, closed listboxes and menus, aria-hidden
+ * subtrees and anything not rendered, so evidence never claims copy the reader cannot see.
+ */
+export async function readVisibleText(locator) {
+    const count = await locator.count();
+    // Fail loudly on an ambiguous locator, as Playwright does, rather than reporting the text as missing.
+    if (count > 1)
+        throw new Error(`${describe(locator)} matches ${count} elements; read one element per text ID.`);
+    if (!count || !await locator.isVisible())
+        return undefined;
+    // One loop and no inner functions: tsx names nested functions with a helper the page does not have.
+    const visible = await locator.evaluate(root => {
+        const parts = [];
+        const stack = [root];
+        while (stack.length) {
+            const node = stack.pop();
+            if (typeof node === "string") {
+                parts.push(node);
+                continue;
+            }
+            if (node.nodeType === Node.TEXT_NODE) {
+                parts.push(node.textContent ?? "");
+                continue;
+            }
+            if (!(node instanceof Element) || ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"].includes(node.tagName))
+                continue;
+            const style = getComputedStyle(node);
+            const rendered = typeof node.checkVisibility === "function" ? node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+                : style.display !== "none" && style.visibility !== "hidden" && style.opacity !== "0";
+            if (node !== root && (!rendered || node.getAttribute("aria-hidden") === "true"))
+                continue;
+            if (node instanceof HTMLSelectElement) {
+                parts.push(" ", node.selectedOptions[0]?.label ?? "", " ");
+                continue;
+            }
+            if (node instanceof HTMLInputElement && ["button", "submit", "reset"].includes(node.type)) {
+                parts.push(" ", node.value, " ");
+                continue;
+            }
+            const gap = style.display === "inline" ? "" : " ";
+            stack.push(gap, ...Array.from(node.childNodes).reverse(), gap);
+        }
+        return parts.join("").replace(/\s+/g, " ").trim();
+    }, undefined, { timeout: 2000 });
+    return visible || undefined;
 }
 export async function measureState(locator, state) {
     try {

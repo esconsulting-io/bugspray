@@ -211,7 +211,7 @@ assert.deepEqual([selection.tiers.probe[0].ruleSet, selection.tiers.probe[0].rev
 assert.deepEqual(selection.ruleSources.map(source => [source.ruleSet, source.headRevisionId, source.provenance]), [[null, null, "github"]]);
 assert.deepEqual(selection.collect, {
   observations: ["dismiss-returns-focus.launcher", "destructive-opens-confirmation.confirm-dialog", "destructive-opens-confirmation.target-record"],
-  text: ["action-label", "confirmation-body"], images: ["confirmation"] });
+  text: ["action-label", "confirmation-body"], images: ["confirmation"], states: [] });
 await assert.rejects(selectUiRules({ project: "unknown", change: { changedFiles: ["a"] } }, environment),
   /No UI review project "unknown" exists in this workspace\. Check "project" in \.bugspray\/ui-review\.json .*Available projects: acorn-app, acorn-pinned\./);
 await assert.rejects(selectUiRules({ project: "acorn-app", change: { changedFiles: ["a"] }, manifests: [{ ruleSet: "acorn-ui", content: text }] }, environment),

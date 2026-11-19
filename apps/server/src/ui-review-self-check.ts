@@ -1,17 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { chromium } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { getPlatformProxy } from "wrangler";
 import type { UiReviewEvidence } from "../../shared/ui-review.js";
 import { listenSelfCheckApp } from "./mcp-gateway-self-check-helpers.js";
 import { createUiReviewCapture } from "./ui-review-browser.js";
 import { createHostedUiReview } from "./ui-review-hosted.js";
 import { createUiReviewProbes } from "./ui-review-probes.js";
-import { serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
+import { connectLiveAi, serveUiReviewMcp } from "./ui-review-self-check-helpers.js";
 import {
   fixtureManifestCommit, fixtureManifestSource, spaRevision, uiReviewFixtureApp, uiReviewFixtureManifest,
   uiReviewFixtureManifestProjects, uiReviewFixtureProjects as config
@@ -283,31 +279,4 @@ async function runSelfCheck() {
     localApp.server.close();
   }
 
-}
-
-async function connectLiveAi(accountId: string) {
-  assert.match(accountId, /^[a-f0-9]{32}$/);
-  const directory = await mkdtemp(path.join(os.tmpdir(), "bugspray-ui-review-live-"));
-  const configPath = path.join(directory, "wrangler.json");
-  try {
-    await writeFile(configPath, JSON.stringify({ name: "bugspray-ui-review-local", account_id: accountId,
-      compatibility_date: "2026-07-13", ai: { binding: "AI", remote: true } }), { mode: 0o600 });
-    const proxy = await getPlatformProxy<{ AI: Ai }>({ configPath, persist: false, envFiles: [] });
-    return {
-      ai: { async run(model: string, body: Record<string, unknown>) {
-        try {
-          return await proxy.env.AI.run(model, body);
-        } catch (error) {
-          console.error("Live Workers AI request:", error instanceof Error ? error.message : String(error));
-          throw error;
-        }
-      } },
-      async close() {
-        try { await proxy.dispose(); } finally { await rm(directory, { recursive: true, force: true }); }
-      }
-    };
-  } catch (error) {
-    await rm(directory, { recursive: true, force: true });
-    throw error;
-  }
 }
