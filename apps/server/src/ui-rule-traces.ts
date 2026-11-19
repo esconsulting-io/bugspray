@@ -47,6 +47,8 @@ const traceQuerySchema = z.strictObject({
 
 const MAX_INSTRUCTION_TEXT = 4000;
 const MAX_EXPLANATION_TEXT = 500;
+// The rule's own explanation is kept whole: the rule schema already caps it at 1000 characters.
+const MAX_RULE_EXPLANATION_TEXT = 1000;
 const FACETS = 200;
 const scope = "traces:v1";
 const recommendedOutcomes = "('recommended', 'explicit')";
@@ -101,7 +103,7 @@ export function createUiRuleTraces(store: CatalogStore, options: { principal?: s
   // position (rules) or sequence (events) after the trace's current maximum, so order holds across chunks and calls.
   const ruleRow = (rule: RuleConsideration, outcome: RuleOutcome, explanation: RuleExplanation, at: string): CatalogValue[] =>
     [rule.ruleId, traceSetKey(rule), rule.ruleSet?.name ?? null, rule.source, rule.revisionId, rule.enforcement, rule.priority,
-      redactTraceText(rule.summary, MAX_EXPLANATION_TEXT), rule.ruleExplanation ? redactTraceText(rule.ruleExplanation, MAX_EXPLANATION_TEXT) : null, outcome, JSON.stringify(redact({ ...explanation, outcome }, MAX_EXPLANATION_TEXT)), at];
+      redactTraceText(rule.summary, MAX_EXPLANATION_TEXT), rule.ruleExplanation ? redactTraceText(rule.ruleExplanation, MAX_RULE_EXPLANATION_TEXT) : null, outcome, JSON.stringify(redact({ ...explanation, outcome }, MAX_EXPLANATION_TEXT)), at];
   // Verdict reasons are short (240 characters); instructions keep their full criteria and steps.
   const eventRow = (rule: RuleConsideration, { kind, ...data }: TraceEventInput, at: string): CatalogValue[] =>
     [id("evt"), rule.ruleId, traceSetKey(rule), kind, JSON.stringify(redact(data, kind === "verdict" ? undefined : MAX_INSTRUCTION_TEXT)), at];
