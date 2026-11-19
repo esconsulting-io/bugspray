@@ -52,8 +52,8 @@ const numericAlignment = traceRule({
 });
 const rawHex = traceRule({
   ruleId: "color/no-raw-hex", ruleSet: core, revisionId: "rev-5", enforcement: "lint", priority: "P2", summary: "Use color tokens instead of raw hex values.",
-  explanation: { outcome: "recommended", summary: "Recommended: a stylesheet changed.", conditions: [condition("css", "css", true, ["style change, src/kb/list.css:7"])] },
-  timeline: [{ kind: "recommended", at: at(1), instructions: { command: "pnpm exec stylelint src/kb/list.css", rule: "acorn/no-raw-hex" } }, { kind: "delegated", at: at(5), tier: "lint" }]
+  explanation: { outcome: "recommended", summary: "Recommended: a stylesheet changed.", conditions: [{ ...condition("css", "css", true, []), evidence: [{ text: "style change, src/kb/list.css:7", file: "src/kb/list.css", line: 7 }] }] },
+  timeline: [{ kind: "recommended", at: at(1), instructions: { tool: "stylelint", files: ["src/kb/list.css"], command: "pnpm exec stylelint src/kb/list.css", rule: "acorn/no-raw-hex" } }, { kind: "delegated", at: at(5), tier: "lint" }]
 });
 const legacyLabels = traceRule({
   ruleId: "forms/visible-labels", ruleSet: null, revisionId: null, source: "example/web:design/rules.json", enforcement: "agent", priority: "P2", summary: "Every field has a visible label.",
@@ -75,6 +75,39 @@ const primaryApp = traceRule({
   explanation: { outcome: "duplicate", summary: "Skipped: core defines the same rule ID earlier in precedence order.", conditions: [], hiddenBy: { ruleSet: core, revisionId: "rev-3" } }
 });
 
+// A failing probe rule whose evidence mixes a stamped run, a hand-written observation and one that never arrived.
+const focusRing = traceRule({
+  ruleId: "focus/visible-ring", ruleSet: core, revisionId: "rev-9", enforcement: "probe", priority: "P0", summary: "Focused controls show a visible ring.", verdict: "fail",
+  explanation: { outcome: "recommended", summary: "Recommended: component Button matched.", conditions: [{ ...condition("component", "Button", true, []), evidence: [42, 57].map((line) => ({ text: `component Button, KnowledgeBaseList.vue:${line}`, file: "src/kb/KnowledgeBaseList.vue", line })) }] },
+  timeline: [
+    { kind: "recommended", at: at(1), instructions: { probeId: "focus-ring", observations: ["focus-ring.toolbar-button", "focus-ring.row-action", "focus-ring.dialog-close"], call: "probe.run('focus-ring', { target: 'toolbar' })", steps: "Tab through the toolbar, then submit the observations." } },
+    { kind: "evidence", at: at(5), revisionId: "rev-9", observations: [{ id: "focus-ring.toolbar-button", stamped: true, probe: { id: "focus-ring", version: 3 } }, { id: "focus-ring.row-action", stamped: false }], text: [], images: [] },
+    { kind: "verdict", at: at(6), revisionId: "rev-9", verdict: "fail", reason: "Row actions lose their focus ring." }
+  ]
+});
+// An unverified judge rule: one of its two required texts was reported missing, so Clef could not grade it.
+const toolbarNames = traceRule({
+  ruleId: "toolbar/action-names", ruleSet: core, revisionId: "rev-4", enforcement: "judge", priority: "P1", summary: "Toolbar actions have clear names.", verdict: "unverified",
+  explanation: { outcome: "recommended", summary: "Recommended: component Table matched.", conditions: [condition("component", "Table", true, ["component Table, KnowledgeBaseList.vue:18"])] },
+  timeline: [
+    { kind: "recommended", at: at(1), instructions: { criterion: "Each toolbar action names what it does.", requiredText: ["toolbar-primary", "toolbar-overflow"] } },
+    { kind: "evidence", at: at(5), revisionId: "rev-4", observations: [], text: ["toolbar-primary"], images: [], missing: ["toolbar-overflow"] },
+    { kind: "verdict", at: at(6), revisionId: "rev-4", verdict: "unverified" }
+  ]
+});
+// Two more delegated lint rules, one sharing raw-hex's stylelint command, so the list collapses them into one batch row.
+const cssCondition = rawHex.explanation.conditions[0];
+const rawPx = traceRule({
+  ruleId: "spacing/no-raw-px", ruleSet: core, revisionId: "rev-6", enforcement: "lint", priority: "P2", summary: "Use spacing tokens instead of raw pixel values.",
+  explanation: { outcome: "recommended", summary: "Recommended: a stylesheet changed.", conditions: [cssCondition] },
+  timeline: [{ kind: "recommended", at: at(1), instructions: { tool: "stylelint", files: ["src/kb/list.css", "src/kb/Other File.css"], command: "pnpm exec stylelint src/kb/list.css 'src/kb/Other File.css'", rule: "acorn/no-raw-px" } }, { kind: "delegated", at: at(5), tier: "lint" }]
+});
+const iconNames = traceRule({
+  ruleId: "icons/known-names", ruleSet: app, revisionId: "rev-23", enforcement: "lint", priority: "P3", summary: "Icons use names from the icon set.",
+  explanation: { outcome: "recommended", summary: "Recommended: a stylesheet changed.", conditions: [cssCondition] },
+  timeline: [{ kind: "recommended", at: at(1), instructions: { command: "pnpm exec eslint src/kb/KnowledgeBaseList.vue", rule: "acorn/icon-names" } }, { kind: "delegated", at: at(5), tier: "lint" }]
+});
+
 function trace(id: string, minute: number, project: string, screen: UiRuleTrace["screen"], changedFiles: string[], rules: TraceRule[], change: Omit<UiRuleTrace["change"], "changedFiles"> = {}): UiRuleTrace {
   const recommended = rules.filter((rule) => rule.explanation.outcome === "recommended" || rule.explanation.outcome === "explicit");
   return {
@@ -86,11 +119,13 @@ function trace(id: string, minute: number, project: string, screen: UiRuleTrace[
 
 const knowledgeBase = trace("trace-kb", 0, "web-app", { name: "Knowledge base list", file: "src/kb/KnowledgeBaseList.vue" },
   ["src/kb/KnowledgeBaseList.vue", "src/kb/list.css", "src/kb/api.ts", "src/kb/types.ts"],
-  [verbLabels, numericAlignment, rawHex, legacyLabels, escapeCloses, primaryCore, primaryApp],
+  [verbLabels, numericAlignment, rawHex, legacyLabels, escapeCloses, primaryCore, primaryApp, focusRing, toolbarNames, rawPx, iconNames],
   {
-    components: ["Button", "Table"], surfaces: ["table"], styleChanged: true,
+    components: ["Button", "Table", "Icon"], surfaces: ["table"], styleChanged: true,
     detections: [
       { kind: "component", name: "Button", file: "src/kb/KnowledgeBaseList.vue", line: 42, match: "<AcornButton>" },
+      { kind: "component", name: "Table", file: "src/kb/KnowledgeBaseList.vue", line: 3, match: "import { AcornTable } from \"@acorn/table\"" },
+      { kind: "component", name: "Table", file: "src/kb/KnowledgeBaseList.vue", line: 18, match: "<AcornTable>" },
       { kind: "surface", name: "table", via: "Table", file: "src/kb/KnowledgeBaseList.vue", line: 18, match: "<AcornTable>" },
       { kind: "style", name: "style", file: "src/kb/list.css", line: 7, match: "color: #333" }
     ]
@@ -217,8 +252,39 @@ async function tabTo(page: Page, target: Locator, name: string, limit = 80) {
 const sidewaysScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 /** The shell's content pane scrolls on its own, so too-wide page content shows up here rather than on the document. */
 const paneOverflow = (page: Page) => page.locator("main.bugspray-next-content").evaluate((pane) => pane.scrollWidth - pane.clientWidth);
+/** Names the innermost elements that stick out past the content pane's right edge, for an overflow failure message. */
+// A string so tsx's helper injection (__name) never reaches the browser.
+const paneOverflowers = (page: Page): Promise<string[]> => page.evaluate(`(() => {
+  const pane = document.querySelector("main.bugspray-next-content");
+  const edge = pane.getBoundingClientRect().right + 1;
+  const clipped = (element) => { for (let parent = element.parentElement; parent && parent !== pane; parent = parent.parentElement) if (getComputedStyle(parent).overflowX !== "visible" && parent.getBoundingClientRect().right <= edge) return true; return false; };
+  const over = [...pane.querySelectorAll("*")].filter((element) => element.getBoundingClientRect().right > edge && element.getBoundingClientRect().width > 0 && !clipped(element));
+  return over.filter((element) => !over.some((other) => other !== element && element.contains(other))).slice(0, 5).map((element) =>
+    element.tagName.toLowerCase() + "." + [...element.classList].slice(0, 4).join(".") + " (+" + Math.round(element.getBoundingClientRect().right - edge) + "px) " + JSON.stringify((element.textContent || "").trim().slice(0, 40)));
+})()`);
 const lastQuery = (fake: TraceApiFake) => Object.fromEntries(fake.listQueries.at(-1) ?? []);
 const traceRows = (page: Page) => page.getByRole("table", { name: /Rule traces/ }).locator("tbody tr");
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const sectionTab = (page: Page, name: string) => page.getByRole("tablist", { name: "Trace sections" }).getByRole("tab", { name: new RegExp(`^${name}`) });
+const tile = (page: Page, label: string) => page.getByRole("group", { name: "Filter rules by outcome" }).getByRole("button", { name: new RegExp(`^\\d+\\s*${label}`) });
+const ruleRow = (page: Page, key: string) => page.locator(`[data-rule-key="${key}"]`);
+const rowKeys = (page: Page) => page.locator("[data-rule-key]").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-rule-key")));
+const listGroups = (page: Page) => page.locator("section[aria-label$=' rules']").evaluateAll((sections) => sections.map((section) => section.getAttribute("aria-label")));
+/** Skipped tab groups: the sections in the left column of the tab panel. */
+const skippedGroups = (page: Page) => page.getByRole("tabpanel").locator("section[aria-label]")
+  .evaluateAll((sections) => sections.filter((section) => !section.closest("[aria-label='Why not?']")).map((section) => section.getAttribute("aria-label")));
+const historyEvents = (scope: Locator, ruleId: string) => scope.getByRole("list", { name: `History for ${ruleId}` }).locator(":scope > li[data-event]").evaluateAll((items) => items.map((item) => item.getAttribute("data-event")));
+/** Presses an arrow key in the rule list and waits for the selection and focus to land on the expected row. */
+async function arrow(page: Page, key: "ArrowUp" | "ArrowDown", expected: string) {
+  await page.keyboard.press(key);
+  await expect(ruleRow(page, expected)).toHaveAttribute("aria-current", "true");
+  await expect(ruleRow(page, expected)).toBeFocused();
+}
+/** Only the shell's content pane scrolls; nothing on a trace page may make the document itself scroll. */
+async function expectNoDocumentScroll(page: Page, where: string) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
+  assert.ok(overflow <= 0, `${where} makes the document itself scroll by ${overflow}px`);
+}
 
 /* ----------------------------------------------------------------------------------------------
  * Journeys
@@ -237,8 +303,8 @@ async function listJourney(base: string, page: Page, fake: TraceApiFake) {
   await expect(first.getByRole("rowheader")).toContainText("src/kb/KnowledgeBaseList.vue");
   await expect(first).toContainText("4 files");
   await expect(first).toContainText("src/kb/KnowledgeBaseList.vue, src/kb/list.css, src/kb/api.ts +1");
-  await expect(first).toContainText("4 recommended of 7");
-  await expect(first).toContainText("1 failed");
+  await expect(first).toContainText("8 recommended of 11");
+  await expect(first).toContainText("2 failed");
   assert.match(await first.locator("time").getAttribute("title") ?? "", /2026/, "time shows the absolute date on hover");
   await capture(page, "traces-list");
   await page.getByRole("button", { name: "Next page" }).click();
@@ -308,124 +374,321 @@ async function listJourney(base: string, page: Page, fake: TraceApiFake) {
 }
 
 async function detailJourney(base: string, page: Page) {
+  const detailUrl = (query = "") => `${base}/next/rules/traces/trace-kb${query}`;
   await page.goto(`${base}/next/rules/traces`);
   await traceRows(page).first().getByRole("link").click();
   await expect(page).toHaveURL(/\/next\/rules\/traces\/trace-kb$/);
-  await expect(page.getByRole("heading", { name: "Knowledge base list", level: 1 })).toBeVisible();
+  const title = page.getByRole("heading", { name: "Knowledge base list", level: 1 });
+  await expect(title).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Rule traces");
 
-  // (a) Screen and change, with detections at file:line.
-  const change = page.locator("section", { has: page.getByRole("heading", { name: "Screen and change" }) });
-  await expect(change).toContainText("src/kb/list.css");
-  await expect(change).toContainText("Button, Table");
-  await expect(change).toContainText("Yes, a stylesheet changed");
-  const detections = change.getByRole("list", { name: "Detections" });
-  await expect(detections).toContainText("component Button · src/kb/KnowledgeBaseList.vue:42 · <AcornButton>");
-  await expect(detections).toContainText("surface table via Table · src/kb/KnowledgeBaseList.vue:18");
+  // Header: the screen file, project and origin, plus a copyable checklist ordered by what needs doing first.
+  const header = page.locator("header").filter({ has: title });
+  await expect(header).toContainText("KnowledgeBaseList.vue");
+  await expect(header).toContainText("web-app");
+  await expect(header).toContainText("via review_ui");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+  await header.getByRole("button", { name: "Copy agent checklist" }).click();
+  await expect(header.getByRole("button", { name: "Checklist copied" })).toBeVisible();
+  const checklist = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(checklist, /^# Rule trace: Knowledge base list \(src\/kb\/KnowledgeBaseList\.vue\)/);
+  const sections = [...checklist.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
+  assert.deepEqual(sections, ["Fix what failed", "Finish the evidence", "Run locally"]);
+  assert.match(checklist, /- \[ \] P0 focus\/visible-ring: Focused controls show a visible ring\. \(Row actions lose their focus ring\.\)/);
+  assert.match(checklist, /- \[ \] P1 toolbar\/action-names: Capture toolbar-overflow with capture\.readText/);
+  assert.match(checklist, /- \[ \] `pnpm exec stylelint 'src\/kb\/Other File\.css' src\/kb\/list\.css` \(2 lint rules\)/);
+  assert.match(checklist, /- \[ \] `pnpm exec eslint src\/kb\/KnowledgeBaseList\.vue` \(1 lint rule\)/);
 
-  // (b) Recommended rules grouped by kind, each with its inline why, verdict and exact revision link.
-  const groups = page.locator("section[aria-label$=' rules']");
-  assert.deepEqual(await groups.evaluateAll((sections) => sections.map((section) => section.getAttribute("aria-label"))), ["Lint rules", "Judge rules", "Agent check rules"]);
-  const judge = page.getByRole("region", { name: "Judge rules" });
-  await expect(judge.getByRole("list", { name: "Why buttons/verb-labels was recommended" })).toContainText("component Button, KnowledgeBaseList.vue:42, <AcornButton>");
-  const verbCard = page.getByRole("article", { name: "buttons/verb-labels" });
-  await expect(verbCard.getByText("Fail", { exact: true }).first()).toBeVisible();
-  const verbLink = verbCard.getByRole("link", { name: "buttons/verb-labels" });
-  assert.equal(await verbLink.getAttribute("href"), "/next/rules?project=web-app&set=rs-core&rule=buttons%2Fverb-labels&revision=rev-12");
-  const legacy = page.getByRole("article", { name: "forms/visible-labels" });
-  await expect(legacy.getByRole("link")).toHaveCount(0);
+  // Tabs: Rules is the default; each tab carries its count and controls the one panel.
+  const tablist = page.getByRole("tablist", { name: "Trace sections" });
+  assert.deepEqual(await tablist.getByRole("tab").allTextContents(), ["Rules5 + 3 lint", "Change3 components", "Skipped3"]);
+  await expect(sectionTab(page, "Rules")).toHaveAttribute("aria-selected", "true");
+  await expect(sectionTab(page, "Skipped")).toHaveAttribute("aria-selected", "false");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("id", "trace-panel-rules");
+
+  // Outcome strip: one tile per status in display order, with a note on what is in it.
+  const strip = page.getByRole("group", { name: "Filter rules by outcome" });
+  const tiles = strip.getByRole("button");
+  assert.deepEqual((await tiles.allTextContents()).map((text) => /^\d+(Failed|Unverified|Passed|Delegated|Not reviewed|Not applicable)/.exec(text)?.[0]),
+    ["2Failed", "1Unverified", "1Not reviewed", "1Passed", "3Delegated"]);
+  await expect(tile(page, "Failed")).toContainText("P0, P1 · probe, judge verdicts");
+  await expect(tile(page, "Delegated")).toContainText("3 lint, not graded");
+  for (const each of await tiles.all()) await expect(each).toHaveAttribute("aria-pressed", "false");
+
+  // List: grouped by status with failures first and priority inside a group; delegated lint rules share one row.
+  await expect.poll(() => listGroups(page)).toEqual(["Failed rules", "Unverified rules", "Not reviewed rules", "Passed rules", "Delegated rules"]);
+  await expect.poll(() => rowKeys(page)).toEqual([focusRing.key, verbLabels.key, toolbarNames.key, legacyLabels.key, numericAlignment.key, "lint"]);
+  await expect(ruleRow(page, "lint")).toContainText("All lint rules for this change");
+  await expect(ruleRow(page, "lint")).toContainText("stylelint 2 · eslint 1 · 2 commands");
+  await expect(ruleRow(page, toolbarNames.key)).toContainText("toolbar · Judge · text missing");
+  await expect(page.locator("[data-rule-key][aria-current='true']")).toHaveAttribute("data-rule-key", focusRing.key);
+
+  // Probe detail (the first rule): evidence per observation, the failure reason, a re-run call and the why.
+  const detail = page.getByRole("region", { name: "Rule detail" });
+  const article = detail.getByRole("article", { name: focusRing.summary });
+  await expect(article.getByRole("heading", { level: 2 })).toHaveText(focusRing.summary);
+  await expect(article).toContainText("1 of 6");
+  await expect(article.getByRole("button", { name: "Previous rule" })).toBeDisabled();
+  const observations = article.getByRole("region", { name: "Evidence" }).getByRole("list", { name: "Observations" });
+  assert.deepEqual(await observations.locator(":scope > li").allTextContents(), ["toolbar-buttonfocus-ring@3Stamped", "row-action—Hand-written", "dialog-close—Missing"]);
+  await expect(article.getByRole("region", { name: "Evidence" })).toContainText("probe focus-ring@3");
+  await expect(article).toContainText("Why it failed");
+  await expect(article).toContainText("Row actions lose their focus ring.");
+  await expect(article.getByRole("region", { name: "Re-run locally" })).toContainText("probe.run('focus-ring', {\n  target: 'toolbar'\n})");
+  await expect(article.getByRole("list", { name: "Why focus/visible-ring was recommended" })).toHaveText("Button:42 :57");
+  await capture(page, "trace-rules");
+
+  // Next rule: the judge failure, with its exact revision link, Clef's numbers and required text.
+  await article.getByRole("button", { name: "Next rule" }).click();
+  await expect(page).toHaveURL(new RegExp(`[?&]rule=${escapeRegExp(encodeURIComponent(verbLabels.key))}`));
+  const verb = detail.getByRole("article", { name: verbLabels.summary });
+  await expect(verb).toContainText("2 of 6");
+  await expect(verb).toContainText("Judge · Clef");
+  assert.equal(await verb.getByRole("link", { name: "buttons/verb-labels" }).getAttribute("href"), "/next/rules?project=web-app&set=rs-core&rule=buttons%2Fverb-labels&revision=rev-12");
+  const clef = verb.getByRole("region", { name: "What Clef checks" });
+  await expect(clef).toContainText("Clef chose no at 0.82 (threshold 0.70) · clef-synthetic");
+  await expect(clef).toContainText("Buttons start with a verb.");
+  assert.deepEqual(await verb.getByRole("region", { name: "Required text" }).getByRole("listitem").allTextContents(), ["primary-actionCaptured", "toolbarCaptured", "secondary-actionMissing"]);
+  await expect(verb.getByRole("list", { name: "Why buttons/verb-labels was recommended" })).toHaveText("Button:42");
+  await expect(verb.getByRole("region", { name: "Why it applied" })).toContainText("in KnowledgeBaseList.vue · core · rev rev-12");
+  assert.deepEqual(await historyEvents(verb, "buttons/verb-labels"), ["recommended", "evidence", "verdict"]);
+  await expect(verb.getByRole("list", { name: "History for buttons/verb-labels" })).toContainText("Evidence submitted (partial)");
+  await expect(verb.getByRole("list", { name: "History for buttons/verb-labels" })).toContainText("Verdict: Fail");
+  await expect(verb).not.toContainText("Graded against revision");
+
+  // Keyboard: Tab reaches the selected row; arrows move the selection, the URL and focus, clamped at both ends.
+  await title.click();
+  await tabTo(page, ruleRow(page, verbLabels.key), "the selected rule row");
+  await arrow(page, "ArrowDown", toolbarNames.key);
+  await expect(page).toHaveURL(new RegExp(`[?&]rule=${escapeRegExp(encodeURIComponent(toolbarNames.key))}`));
+  // Unverified judge: what blocks a verdict, and which required text is missing.
+  const toolbar = detail.getByRole("article", { name: toolbarNames.summary });
+  await expect(toolbar.getByRole("status")).toContainText("Clef couldn’t grade this — 1 of 2 required texts are missing");
+  await expect(toolbar.getByRole("status")).toContainText("Capture toolbar-overflow with capture.readText, then resubmit to review_ui.");
+  assert.deepEqual(await toolbar.getByRole("region", { name: "Required text" }).getByRole("listitem").allTextContents(), ["toolbar-primaryCaptured", "toolbar-overflowMissing"]);
+  await expect(toolbar).not.toContainText("Why it failed");
+  await capture(page, "trace-rules-unverified-judge");
+  await arrow(page, "ArrowUp", verbLabels.key);
+  await arrow(page, "ArrowUp", focusRing.key);
+  await arrow(page, "ArrowUp", focusRing.key);
+  await arrow(page, "ArrowDown", verbLabels.key);
+  await arrow(page, "ArrowDown", toolbarNames.key);
+  await arrow(page, "ArrowDown", legacyLabels.key);
+  // A requested rule from a manifest: no rule set to link, no conditions, nothing recorded yet.
+  const legacy = detail.getByRole("article", { name: legacyLabels.summary });
+  await expect(legacy).toContainText("Not reviewed");
   await expect(legacy).toContainText("Requested");
-  await expect(legacy).toContainText("example/web:design/rules.json");
+  await expect(legacy.getByRole("link")).toHaveCount(0);
+  await expect(legacy).toContainText("forms/visible-labels");
+  await expect(legacy.getByRole("list", { name: "Why forms/visible-labels was recommended" })).toHaveText("Requested by IDin review_ui");
+  await expect(legacy.getByRole("region", { name: "How it's checked" })).toContainText("What the agent checks");
+  await expect(legacy).toContainText("No events recorded yet.");
+  await arrow(page, "ArrowDown", numericAlignment.key);
+  // Agent check graded against a newer revision than the trace recorded.
+  const numeric = detail.getByRole("article", { name: numericAlignment.summary });
+  await expect(numeric.getByRole("region", { name: "How it's checked" })).toContainText("Inspect numeric columns.");
+  assert.match(await numeric.getByRole("link", { name: "tables/numeric-alignment" }).getAttribute("href") ?? "", /set=rs-app&rule=tables%2Fnumeric-alignment&revision=rev-20$/);
+  assert.deepEqual(await historyEvents(numeric, "tables/numeric-alignment"), ["recommended", "delegated", "verdict"]);
+  await expect(numeric.getByRole("list", { name: "History for tables/numeric-alignment" })).toContainText("Delegated (agent)");
+  await expect(numeric).toContainText("Graded against revision rev-21, not rev-20; the rule was edited in between.");
+  await capture(page, "trace-rules-revision-mismatch");
+  await arrow(page, "ArrowDown", "lint");
+  await arrow(page, "ArrowDown", "lint");
+  await expect(page).toHaveURL(/[?&]rule=lint(&|$)/);
 
-  // (c) Timeline order, evidence, Clef confidence, delegation and a revision mismatch.
-  const timeline = verbCard.getByRole("list", { name: "Timeline for buttons/verb-labels" });
-  assert.deepEqual(await timeline.locator(":scope > li").evaluateAll((items) => items.map((item) => item.getAttribute("data-event"))), ["recommended", "evidence", "verdict"]);
-  await expect(timeline).toContainText("primary-action");
-  await expect(timeline).toContainText("Stamped");
-  await expect(timeline).toContainText("Hand-written");
-  await expect(timeline).toContainText("text-capture@2");
-  await expect(timeline).toContainText("secondary-action");
-  await expect(timeline).toContainText("Clef chose no with confidence 0.82 (threshold 0.70)");
-  await expect(timeline).not.toContainText("Different revision");
-  const tableTimeline = page.getByRole("list", { name: "Timeline for tables/numeric-alignment" });
-  await expect(tableTimeline).toContainText("Delegated (agent)");
-  await expect(tableTimeline).toContainText("Different revision");
-  assert.match(await tableTimeline.getByRole("link", { name: "rev-21" }).getAttribute("href") ?? "", /set=rs-app&rule=tables%2Fnumeric-alignment&revision=rev-21$/);
-  // The lint tier is one step: its command once, not counted as rules to review, each covered rule a row that opens.
-  const lintStep = page.getByRole("group", { name: "Lint step" });
-  await expect(lintStep.getByRole("list", { name: "Lint commands" })).toContainText("pnpm exec stylelint src/kb/list.css");
-  await expect(page.getByRole("heading", { name: /^Recommended rules/ })).toContainText("plus a lint step covering");
-  await expect(page.getByRole("list", { name: "Timeline for color/no-raw-hex" })).toHaveCount(0);
-  await lintStep.locator("summary").filter({ hasText: "color/no-raw-hex" }).click();
-  await expect(page.getByRole("list", { name: "Timeline for color/no-raw-hex" })).toContainText("pnpm exec stylelint src/kb/list.css");
-  await capture(page, "trace-detail");
-  await capture(page, "trace-detail-recommended", page.getByRole("heading", { name: /^Recommended rules/ }));
-  await capture(page, "trace-detail-timeline", page.getByRole("region", { name: "Judge rules" }));
+  // The lint batch: one command per tool, and the rules each covers.
+  const batch = detail.getByRole("article", { name: "Run 2 commands to cover 3 lint rules" });
+  await expect(batch).toBeVisible();
+  // Rules with a tool and files merge into one command per linter over every file, as the agent runs them.
+  await expect(batch.getByRole("region", { name: "stylelint" })).toContainText("pnpm exec stylelint 'src/kb/Other File.css' src/kb/list.css");
+  await expect(batch.getByRole("region", { name: "stylelint" })).toContainText("· 2 rules");
+  await expect(batch.getByRole("region", { name: "stylelint" })).toContainText("Passes when these report nothing: acorn/no-raw-hex, acorn/no-raw-px");
+  await expect(batch.getByRole("region", { name: "eslint" })).toContainText("pnpm exec eslint src/kb/KnowledgeBaseList.vue");
+  const covered = batch.getByRole("region", { name: "Rules covered" });
+  await expect(covered).toContainText("Sorted by priority · 2 P2 · 1 P3");
+  assert.deepEqual((await covered.getByRole("button").allTextContents()).map((text) => text.slice(0, 2)), ["P2", "P2", "P3"]);
+  await capture(page, "trace-rules-lint-batch");
+  // One rule from the batch opens its own lint detail.
+  await covered.getByRole("button", { name: /Use color tokens instead of raw hex values/ }).click();
+  await expect(page).toHaveURL(new RegExp(`[?&]rule=${escapeRegExp(encodeURIComponent(rawHex.key))}`));
+  const hex = detail.getByRole("article", { name: rawHex.summary });
+  await expect(hex.getByRole("region", { name: "How it's checked" })).toContainText("Run locally");
+  await expect(hex.getByRole("region", { name: "How it's checked" })).toContainText("pnpm exec stylelint src/kb/list.css");
+  await expect(hex.getByRole("list", { name: "Why color/no-raw-hex was recommended" })).toHaveText("Style change:7");
+  assert.deepEqual(await historyEvents(hex, "color/no-raw-hex"), ["recommended", "delegated"]);
+  await capture(page, "trace-rules-lint-rule");
+  // A batched rule stands at the batch row's place in the list.
+  await expect(hex).toContainText("6 of 6");
 
-  // Skipped rules start collapsed; search expands and filters them.
-  const skipped = page.getByRole("region", { name: "Skipped rule list" });
-  const toggle = page.getByRole("button", { name: "Show skipped rules" });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(skipped).toBeHidden();
-  const search = page.getByRole("searchbox", { name: "Search skipped rules" });
-  await search.fill("escape");
-  await expect(skipped).toBeVisible();
-  await expect(skipped.getByRole("listitem")).toHaveCount(1);
-  await expect(skipped).toContainText("dialogs/escape-closes");
-  await search.fill("App dialogs");
-  await expect(skipped.getByRole("listitem")).toHaveCount(1);
-  await expect(skipped).toContainText("Duplicate");
-  await search.fill("zzz");
-  await expect(skipped).toContainText("No skipped rules match “zzz”.");
-  await search.fill("");
-  await expect(skipped).toBeHidden();
+  // Outcome tiles filter the list through ?status=, clear the selection, and toggle off again.
+  await tile(page, "Failed").click();
+  await expect(tile(page, "Failed")).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/[?&]status=fail(&|$)/);
+  expect(new URL(page.url()).searchParams.get("rule")).toBeNull();
+  await expect.poll(() => listGroups(page)).toEqual(["Failed rules"]);
+  await expect.poll(() => rowKeys(page)).toEqual([focusRing.key, verbLabels.key]);
+  await expect(detail.getByRole("heading", { level: 2 })).toHaveText(focusRing.summary);
+  await expect(detail).toContainText("1 of 2");
+  await capture(page, "trace-rules-failed");
+  await tile(page, "Delegated").click();
+  await expect(tile(page, "Failed")).toHaveAttribute("aria-pressed", "false");
+  await expect.poll(() => rowKeys(page)).toEqual(["lint"]);
+  await expect(detail.getByRole("heading", { level: 2 })).toHaveText("Run 2 commands to cover 3 lint rules");
+  await tile(page, "Delegated").click();
+  await expect(page).not.toHaveURL(/status=/);
+  await expect(page.locator("[data-rule-key]")).toHaveCount(6);
+  await page.goto(detailUrl("?status=unverified"));
+  await expect(tile(page, "Unverified")).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => rowKeys(page)).toEqual([toolbarNames.key]);
+  await tile(page, "Unverified").click();
 
-  // Keyboard: open the skipped rules, then ask "Why not?" for the no_match rule.
-  await search.focus();
-  await page.keyboard.press("Tab");
-  await expect(toggle).toBeFocused();
+  // Method, priority and text filters narrow the list; a lone lint rule is not batched.
+  const method = page.getByRole("combobox", { name: "Method", exact: true });
+  assert.deepEqual(await method.locator("option").allTextContents(), ["All", "Lint", "Probe", "Judge", "Agent check"]);
+  await method.selectOption("judge");
+  await expect.poll(() => rowKeys(page)).toEqual([verbLabels.key, toolbarNames.key]);
+  await method.selectOption("");
+  const pri = page.getByRole("combobox", { name: "Pri", exact: true });
+  await pri.selectOption("P3");
+  await expect.poll(() => rowKeys(page)).toEqual([numericAlignment.key, iconNames.key]);
+  await pri.selectOption("");
+  const filterRules = page.getByRole("searchbox", { name: "Filter rules" });
+  await filterRules.fill("numbers");
+  await expect.poll(() => rowKeys(page)).toEqual([numericAlignment.key]);
+  await filterRules.fill("zzz");
+  await expect(page.getByText("No rules match these filters.").first()).toBeVisible();
+  await filterRules.fill("");
+  await expect(page.locator("[data-rule-key]")).toHaveCount(6);
+  await expectNoDocumentScroll(page, "the Rules tab");
+
+  // Legacy ?why= for a recommended rule opens it in the Rules tab; Explain switches to the Skipped tab.
+  await page.goto(detailUrl(`?why=${encodeURIComponent(verbLabels.key)}`));
+  await expect(sectionTab(page, "Rules")).toHaveAttribute("aria-selected", "true");
+  await expect(ruleRow(page, verbLabels.key)).toHaveAttribute("aria-current", "true");
+  await expect(detail.getByRole("heading", { level: 2 })).toHaveText(verbLabels.summary);
+  await detail.getByRole("button", { name: "Explain buttons/verb-labels" }).click();
+  await expect(page).toHaveURL(/[?&]tab=skipped(&|$)/);
+  await expect(page).toHaveURL(new RegExp(`[?&]why=${escapeRegExp(encodeURIComponent(verbLabels.key))}`));
+  await expect(sectionTab(page, "Skipped")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel")).toHaveAttribute("id", "trace-panel-skipped");
+  const matched = page.getByRole("region", { name: "Explanation for buttons/verb-labels" });
+  await expect(matched).toContainText("Why it applied");
+  await expect(matched).toContainText("Recommended: component Button matched (KnowledgeBaseList.vue:42).");
+  await expect(matched.getByRole("list", { name: "Conditions checked" })).toContainText("Matched");
+  await expect(matched.getByRole("list", { name: "Evidence for Button" })).toContainText("component Button, KnowledgeBaseList.vue:42, <AcornButton>");
+  assert.equal(await matched.getByRole("link", { name: "Open rule conditions in Design rules" }).getAttribute("href"), "/next/rules?project=web-app&set=rs-core&rule=buttons%2Fverb-labels&revision=rev-12");
+  await expectNoDocumentScroll(page, "the Skipped tab");
+
+  // Skipped tab: grouped by reason, the first skipped rule explained by default.
+  await page.goto(detailUrl("?tab=skipped"));
+  const whyNot = page.getByRole("region", { name: "Why not?" });
+  const skippedList = page.getByRole("tabpanel");
+  await expect(skippedList).toContainText("3 rules were considered and skipped because their conditions didn’t match this change.");
+  await expect.poll(() => skippedGroups(page)).toEqual(["Conditions not met", "Component not rendered", "Replaced by an earlier set"]);
+  await expect(page.getByRole("region", { name: "Conditions not met" }).getByRole("button")).toHaveAccessibleName("Why not dialogs/escape-closes from core?");
+  await expect(page.getByRole("region", { name: "Conditions not met" }).getByRole("button")).toContainText("needs Dialog or dialog");
+  await expect(page.getByRole("region", { name: "Replaced by an earlier set" }).getByRole("button")).toContainText("replaced by core");
+  await expect(page.getByRole("button", { name: "Why not dialogs/escape-closes from core?" })).toHaveAttribute("aria-current", "true");
+  const escape = whyNot.getByRole("region", { name: "Explanation for dialogs/escape-closes" });
+  await expect(escape).toContainText("Skipped · no match");
+  await expect(escape).toContainText("Why it didn’t apply");
+  await expect(escape).toContainText("0 of 2 matched");
+  const escapeConditions = escape.getByRole("list", { name: "Conditions checked" });
+  assert.deepEqual(await escapeConditions.locator(":scope > li").allTextContents(), [
+    // The component miss is told by "What the change renders" below rather than repeated per condition.
+    "ComponentDialogNot rendered",
+    "SurfacedialogNot presentThe change affects table; not dialog."
+  ]);
+  await expect(escape).toContainText("What the change renders · 3 components");
+  await capture(page, "trace-skipped");
+
+  // Keyboard: reach a "Why not?" row and open it for the single-condition no_match rule.
+  await title.click();
+  const whyPrimaryCore = page.getByRole("button", { name: "Why not dialogs/primary-action from core?" });
+  await tabTo(page, whyPrimaryCore, "Why not? on a skipped rule");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "Hide skipped rules" })).toHaveAttribute("aria-expanded", "true");
-  await expect(skipped.getByRole("listitem")).toHaveCount(3);
-  const whyEscape = skipped.getByRole("button", { name: "Why not dialogs/escape-closes from core?" });
-  await tabTo(page, whyEscape, "Why not? on a skipped rule");
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/why=dialogs%2Fescape-closes%40rs-core/);
-  await expect(page.getByRole("heading", { name: "Why not?" })).toBeFocused();
-  const explanation = page.getByRole("region", { name: "Explanation for dialogs/escape-closes" });
-  const conditions = explanation.getByRole("list", { name: "Conditions checked" });
-  await expect(conditions.locator(":scope > li")).toHaveCount(2);
-  await expect(conditions).toContainText("Not matched");
-  await expect(conditions).toContainText("The change renders Button, Table; not Dialog.");
-  await expect(conditions).toContainText("The change affects table; not dialog.");
-  await capture(page, "skipped-rules", page.getByRole("heading", { name: /^Skipped rules/ }));
-  await capture(page, "why-not-no-match", page.getByRole("heading", { name: "Why not?" }));
+  await expect(page).toHaveURL(new RegExp(`[?&]why=${escapeRegExp(encodeURIComponent(primaryCore.key))}`));
+  const noMatch = whyNot.getByRole("region", { name: "Explanation for dialogs/primary-action" });
+  await expect(noMatch).toContainText("It only applies when the change renders Dialog. KnowledgeBaseList.vue doesn’t render it.");
+  assert.deepEqual(await noMatch.getByRole("list", { name: "Conditions checked" }).locator(":scope > li").allTextContents(), ["ComponentDialogNot rendered"]);
+  await expect(noMatch).toContainText("What the change renders · 3 components");
+  await expect(noMatch).toContainText("Same rule ID elsewhere in this trace");
+  await expect(noMatch).not.toContainText("Hidden by");
+  await capture(page, "why-not-no-match");
 
-  // The select lists every considered rule, telling apart the two sets' dialogs/primary-action.
-  await pick(page, "Rule to explain", "dialogs/primary-action · app · Duplicate");
-  await expect(page).toHaveURL(/why=dialogs%2Fprimary-action%40rs-app/);
-  const duplicate = page.getByRole("region", { name: "Explanation for dialogs/primary-action" });
+  // Duplicate: hidden by the core revision, with a link to the winner and a way to explain the other set.
+  await noMatch.getByRole("button", { name: "Explain dialogs/primary-action from app" }).click();
+  await expect(page).toHaveURL(new RegExp(`[?&]why=${escapeRegExp(encodeURIComponent(primaryApp.key))}`));
+  const duplicate = whyNot.getByRole("region", { name: "Explanation for dialogs/primary-action" });
+  await expect(duplicate).toContainText("Skipped · duplicate");
+  await expect(duplicate).toContainText("Skipped: core defines the same rule ID earlier in precedence order.");
   await expect(duplicate).toContainText("Hidden by core revision rev-3.");
   assert.equal(await duplicate.getByRole("link", { name: "Open the winning rule" }).getAttribute("href"), "/next/rules?project=web-app&set=rs-core&rule=dialogs%2Fprimary-action&revision=rev-3");
-  await expect(duplicate).toContainText("Same rule ID elsewhere in this trace");
   await expect(duplicate).toContainText("Its conditions were not checked because the earlier rule took its place.");
-  await capture(page, "why-not-duplicate", page.getByRole("heading", { name: "Why not?" }));
+  assert.equal(await duplicate.getByRole("link", { name: "Open rule conditions in Design rules" }).getAttribute("href"), "/next/rules?project=web-app&set=rs-app&rule=dialogs%2Fprimary-action&revision=rev-22");
+  await expect(page.getByRole("button", { name: "Why not dialogs/primary-action from app?" })).toHaveAttribute("aria-current", "true");
+  await capture(page, "why-not-duplicate");
   await duplicate.getByRole("button", { name: "Explain dialogs/primary-action from core" }).click();
-  await expect(page).toHaveURL(/why=dialogs%2Fprimary-action%40rs-core/);
-  await expect(page.getByRole("region", { name: "Explanation for dialogs/primary-action" })).toContainText("Not matched");
+  await expect(page).toHaveURL(new RegExp(`[?&]why=${escapeRegExp(encodeURIComponent(primaryCore.key))}`));
+  await expect(whyNot.getByRole("region", { name: "Explanation for dialogs/primary-action" })).toContainText("Not rendered");
 
-  // A matched rule explains why it matched; the URL alone restores the panel.
-  await page.goto(`${base}/next/rules/traces/trace-kb?why=${encodeURIComponent(verbLabels.key)}`);
-  const matched = page.getByRole("region", { name: "Explanation for buttons/verb-labels" });
-  await expect(matched).toContainText("Matched");
-  await expect(matched).toContainText("component Button, KnowledgeBaseList.vue:42, <AcornButton>");
-  // Only the shell's content pane scrolls; screen-reader-only text must not stretch the document.
-  const documentHeight = await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
-  assert.ok(documentHeight <= 0, `the trace page makes the document itself scroll by ${documentHeight}px`);
+  // Search covers every considered rule, recommended ones included.
+  const search = page.getByRole("searchbox", { name: "Search considered rules" });
+  await search.fill("visible");
+  await expect.poll(() => skippedGroups(page)).toEqual(["Recommended"]);
+  assert.deepEqual(await page.getByRole("region", { name: "Recommended" }).getByRole("button").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("aria-label"))),
+    ["Why forms/visible-labels from example/web:design/rules.json applied", "Why focus/visible-ring from core applied"]);
+  await search.fill("primary");
+  await expect.poll(() => skippedGroups(page)).toEqual(["Component not rendered", "Replaced by an earlier set"]);
+  await search.fill("zzz");
+  await expect(skippedList).toContainText("No considered rule matches “zzz”.");
+  await search.fill("");
+  await expect.poll(() => skippedGroups(page)).toEqual(["Conditions not met", "Component not rendered", "Replaced by an earlier set"]);
+  // A legacy ?why= for a skipped rule opens the Skipped tab; an unknown key says the trace did not consider it.
+  await page.goto(detailUrl(`?why=${encodeURIComponent(escapeCloses.key)}`));
+  await expect(sectionTab(page, "Skipped")).toHaveAttribute("aria-selected", "true");
+  await expect(whyNot.getByRole("region", { name: "Explanation for dialogs/escape-closes" })).toBeVisible();
+  await page.goto(detailUrl("?why=nothing%2Fhere%40rs-core"));
+  await expect(whyNot).toContainText("This trace did not consider that rule.");
 
+  // Tabs are reachable with the keyboard; the Change tab shows the change's facts and the components table.
+  await page.goto(detailUrl());
+  await title.click();
+  await tabTo(page, sectionTab(page, "Change"), "the Change tab");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/[?&]tab=change(&|$)/);
+  await expect(sectionTab(page, "Change")).toHaveAttribute("aria-selected", "true");
+  const facts = page.getByRole("complementary", { name: "Change facts" });
+  await expect(facts).toContainText("KnowledgeBaseList.vue");
+  await expect(facts).toContainText("src/kb/");
+  await expect(facts).toContainText("list.css");
+  await expect(facts).toContainText("2 more with no UI detected: src/kb/api.ts, src/kb/types.ts");
+  await expect(facts).toContainText("Surfacestable");
+  await expect(facts).toContainText("How the 8 rules were chosen");
+  assert.deepEqual(await facts.locator("dl > div").allTextContents(), ["Matched a component3", "Matched a surface only1", "Matched a style change3", "Requested by ID1"]);
+  await expect(facts).toContainText("Yes, a stylesheet changed");
+  const components = page.getByRole("region", { name: "Components detected" });
+  await expect(components).toContainText("3 components, 5 detections");
+  const table = components.getByRole("table", { name: "Components detected" });
+  const componentRows = table.locator("tbody tr");
+  await expect(componentRows).toHaveCount(2);
+  assert.deepEqual(await componentRows.evaluateAll((rows) => rows.map((row) => Array.from(row.children).map((cell) => (cell.textContent ?? "").trim()))), [
+    ["Button", ":42", "2", "2 failed"],
+    ["Table", "import :3:18+ table surface", "1", "1 unverified"]
+  ]);
+  await expect(components).toContainText("1 component triggered no rules: Icon");
+  await capture(page, "trace-change");
+  await expectNoDocumentScroll(page, "the Change tab");
+  // Leaving the Skipped tab drops ?why=; the Rules tab comes back with its default selection.
+  await page.goto(detailUrl(`?tab=skipped&why=${encodeURIComponent(primaryApp.key)}`));
+  await sectionTab(page, "Rules").click();
+  await expect(page).toHaveURL(/[?&]tab=rules(&|$)/);
+  expect(new URL(page.url()).searchParams.get("why")).toBeNull();
+  await expect(page.getByRole("region", { name: "Rule detail" })).toBeVisible();
 
   // The revision link opens that exact revision on the Rules page.
-  await page.getByRole("article", { name: "buttons/verb-labels" }).getByRole("link", { name: "buttons/verb-labels" }).click();
+  await page.goto(detailUrl(`?rule=${encodeURIComponent(verbLabels.key)}`));
+  await detail.getByRole("link", { name: "buttons/verb-labels" }).click();
   await expect(page).toHaveURL(/\/next\/rules\?project=web-app&set=rs-core&rule=buttons%2Fverb-labels&revision=rev-12$/);
   await expect(page.getByRole("button", { name: "Back to current" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Rule content" })).toContainText("Buttons start with a verb.");
@@ -433,6 +696,8 @@ async function detailJourney(base: string, page: Page) {
   // A missing trace.
   await page.goto(`${base}/next/rules/traces/trace-gone`);
   await expect(page.getByText("This trace was not found.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "All rule traces" })).toHaveAttribute("href", "/next/rules/traces");
+  await capture(page, "trace-missing");
 }
 
 async function rulesPageJourney(base: string, page: Page, fake: TraceApiFake) {
@@ -447,7 +712,10 @@ async function rulesPageJourney(base: string, page: Page, fake: TraceApiFake) {
   assert.equal(await kb.getByRole("link").getAttribute("href"), `/next/rules/traces/trace-kb?why=${encodeURIComponent(verbLabels.key)}`);
   await capture(page, "rules-recent-traces", page.getByRole("heading", { name: "Recent traces" }));
   await kb.getByRole("link").click();
-  await expect(page.getByRole("region", { name: "Explanation for buttons/verb-labels" })).toBeVisible();
+  // The rule was recommended there, so ?why= opens it selected in the Rules tab.
+  await expect(sectionTab(page, "Rules")).toHaveAttribute("aria-selected", "true");
+  await expect(ruleRow(page, verbLabels.key)).toHaveAttribute("aria-current", "true");
+  await expect(page.getByRole("region", { name: "Rule detail" }).getByRole("heading", { level: 2 })).toHaveText(verbLabels.summary);
   await page.goBack();
   await page.getByRole("link", { name: "All traces for this rule" }).click();
   await expect(page).toHaveURL(/\/next\/rules\/traces\?rule=buttons%2Fverb-labels&ruleSet=rs-core$/);
@@ -464,17 +732,23 @@ async function narrowJourney(base: string, page: Page) {
   const pages: Array<[string, string, Locator]> = [
     ["traces-list-narrow", "/next/rules/traces", page.getByRole("table", { name: /Rule traces/ })],
     ["trace-detail-narrow", `/next/rules/traces/trace-kb?why=${encodeURIComponent(primaryApp.key)}`, page.getByRole("region", { name: "Explanation for dialogs/primary-action" })],
+    ["trace-rules-narrow", "/next/rules/traces/trace-kb", page.getByRole("region", { name: "Rule detail" }).getByRole("heading", { level: 2 })],
+    ["trace-lint-batch-narrow", "/next/rules/traces/trace-kb?rule=lint", page.getByRole("region", { name: "Rules covered" })],
+    ["trace-change-narrow", "/next/rules/traces/trace-kb?tab=change", page.getByRole("table", { name: "Components detected" })],
     ["rules-recent-traces-narrow", "/next/rules?project=web-app&set=rs-core&rule=buttons%2Fverb-labels", page.getByRole("list", { name: "Recent traces" })]
   ];
+  // Every page is measured before failing, so one run names all of them.
+  const failures: string[] = [];
   for (const [name, route, ready] of pages) {
     await page.goto(`${base}${route}`);
     await expect(ready).toBeVisible();
-    const extra = await sidewaysScroll(page);
-    assert.ok(extra <= shell, `${route} scrolls sideways by ${extra}px at 390px; the shell alone scrolls ${shell}px`);
-    const pane = await paneOverflow(page);
-    assert.ok(pane <= 1, `${route} is ${pane}px wider than the content pane at 390px`);
     await capture(page, name);
+    const extra = await sidewaysScroll(page);
+    if (extra > shell) failures.push(`${route} scrolls sideways by ${extra}px at 390px; the shell alone scrolls ${shell}px`);
+    const pane = await paneOverflow(page);
+    if (pane > 1) failures.push(`${route} is ${pane}px wider than the content pane at 390px: ${(await paneOverflowers(page)).join("; ")}`);
   }
+  assert.deepEqual(failures, [], `sideways overflow at 390px:\n${failures.join("\n")}`);
   console.log(`390px: the shell scrolls sideways by ${shell}px on its own; the trace pages add none, and none overflows the content pane`);
 }
 
