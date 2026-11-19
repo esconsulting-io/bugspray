@@ -79,7 +79,20 @@ export const uiReviewInputSchema = z.strictObject({
   ruleIds: z.array(z.string().min(1).max(120)).min(1).max(32).optional(),
   manifests: manifestRequests.optional(),
   // The traceId select_ui_rules returned; review_ui appends its evidence and verdicts to that trace.
-  traceId: uiRuleTraceIdSchema.optional()
+  traceId: uiRuleTraceIdSchema.optional(),
+  // The lint step's result, per tool: the linter rule names it reported (empty when clean). Grades the lint rules
+  // that tool covers as pass or fail, reported by the agent; a tool left out keeps its rules delegated.
+  lint: z.array(z.strictObject({
+    tool: z.enum(["eslint", "stylelint"]),
+    failingRules: z.array(z.string().trim().min(1).max(120)).max(200)
+  })).min(1).max(2).refine(items => new Set(items.map(item => item.tool)).size === items.length, "Report each lint tool once.").optional(),
+  // Probe, judge and agent rules the change cannot affect, decided by the agent from its diff. Each is recorded
+  // not_applicable with the reason, reported by the agent, and is not evaluated. Lint rules cannot be dismissed.
+  dismissed: z.array(z.strictObject({
+    ruleId: z.string().min(1).max(120),
+    ruleSet: ruleSetNameSchema.optional(),
+    reason: z.string().trim().min(8).max(240)
+  })).min(1).max(64).optional()
 });
 
 export const selectUiRulesInputSchema = z.strictObject({

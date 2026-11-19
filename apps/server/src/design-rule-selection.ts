@@ -59,7 +59,7 @@ const MAX_EVIDENCE = 5;
 
 /**
  * Picks the rules a change can affect and says how to enforce each one. Pure: no I/O, no clock.
- * `appliesTo` conditions are OR-ed; a rule without any condition applies to every change.
+ * `appliesTo` conditions are OR-ed unless the rule sets match: "all"; a rule without any condition applies to every change.
  */
 export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelectionChange): RuleSelection {
   const selection: RuleSelection = { lint: [], probe: [], judge: [], agent: [], considered: 0, skipped: 0, considerations: [] };
@@ -175,8 +175,17 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMa
     const checked = conditions.map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(", ");
     return { outcome: "no_match", reasons, files: [], conditions, summary: `Not recommended: no appliesTo condition matched (checked ${checked}).` };
   }
+  if (applies.match === "all") {
+    const kinds = [...new Set(conditions.map(condition => condition.kind))];
+    const unmet = kinds.filter(kind => !conditions.some(condition => condition.kind === kind && condition.matched));
+    if (unmet.length) {
+      const plural = { component: "components", surface: "surfaces", path: "paths", css: "css", global: "global" } as const;
+      return { outcome: "no_match", reasons: [], files: [], conditions,
+        summary: `Not recommended: the rule needs every kind of condition to match, and no ${unmet.map(kind => plural[kind]).join(" or ")} condition did.` };
+    }
+  }
   const first = conditions.flatMap(condition => condition.matched ? condition.evidence : []).find(item => item.file);
-  const label = conditions.filter(condition => condition.matched).map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(", ");
+  const label = conditions.filter(condition => condition.matched).map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(applies.match === "all" ? " and " : ", ");
   const location = first ? ` (${first.line ? at({ file: first.file!, line: first.line }) : first.file})` : "";
   // Component and surface matches carry no file list; fall back to every changed file.
   return { outcome: "recommended", reasons, files: files.size ? [...files] : [...change.changedFiles], conditions, summary: `Recommended: ${label} matched${location}.` };
@@ -266,6 +275,45 @@ function instructionsFor(rule: DesignRule, files: string[]): Record<string, unkn
     case "agent":
       return { check: rule.agent.check, note: "Not machine-checked. Inspect the rendered flow and report your judgment with evidence." };
   }
+}
+
+/** The lint tier as one step: a command per linter over the union of its rules' files, run once. */
+export type LintStep = {
+  rules: number;
+  commands: { tool: "eslint" | "stylelint"; command: string; files: string[]; rules: string[] }[];
+  // Lint package upgrades to run before linting, from upgrade_required rules.
+  upgrades: string[];
+  check: string;
+};
+
+export function lintStep(lint: SelectedRule[]): LintStep | null {
+  if (!lint.length) return null;
+  const tools = new Map<"eslint" | "stylelint", { files: Set<string>; rules: Set<string> }>();
+  const upgrades = new Set<string>();
+  for (const rule of lint) {
+    const instructions = rule.instructions as { tool: "eslint" | "stylelint"; rule: string | string[]; files: string[]; command: string | null; upgrade?: LintUpgrade };
+    if (rule.status === "upgrade_required" && instructions.upgrade) upgrades.add(instructions.upgrade.command);
+    if (!instructions.command) continue;
+    const entry = tools.get(instructions.tool) ?? { files: new Set(), rules: new Set() };
+    instructions.files.forEach(file => entry.files.add(file));
+    [instructions.rule].flat().forEach(name => entry.rules.add(name));
+    tools.set(instructions.tool, entry);
+  }
+  const commands = (["eslint", "stylelint"] as const).flatMap(tool => {
+    const entry = tools.get(tool);
+    if (!entry) return [];
+    const files = [...entry.files].sort();
+    return [{ tool, command: `pnpm exec ${tool} ${files.map(shellQuote).join(" ")}`, files, rules: [...entry.rules].sort() }];
+  });
+  const count = `${lint.length} lint rule${lint.length === 1 ? "" : "s"}`;
+  return {
+    rules: lint.length,
+    commands,
+    upgrades: [...upgrades].sort(),
+    check: commands.length
+      ? `${upgrades.size ? "Run the upgrades first, then run" : "Run"} ${commands.length === 1 ? "this command" : "these commands"} once; together they cover ${count}. Pass review_ui lint: [{ tool, failingRules }] with the linter rule names each run reported (an empty list when clean). Bugspray does not run lint.`
+      : `No changed file is linted, so the ${count} have nothing to run.`
+  };
 }
 
 const shellQuote = (value: string) => /^[A-Za-z0-9_./@+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;

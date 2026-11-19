@@ -68,6 +68,8 @@ export type UiRuleTraceEvent =
     reason?: string;
     /** Judge rules: Clef's decision. */
     judge?: { choice: string; confidence: number; threshold: number; applies?: number; model: string };
+    /** Set when the coding agent reported the verdict itself: a lint result it ran, or a rule it dismissed as unaffected. */
+    reportedBy?: "agent";
   }
   /** Lint and agent rules: review_ui hands them back for the agent to run itself. */
   | { kind: "delegated"; at: string; tier: "lint" | "agent" };
