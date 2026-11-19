@@ -424,6 +424,7 @@ function RuleDetail({ trace, rule, position, onSelect, onExplain }: {
           </div>
         </div>
         <h2 id="rule-detail-heading" className="max-w-[720px] text-xl font-semibold leading-[27px] tracking-[-0.015em]">{rule.summary}</h2>
+        <RuleMeaning text={rule.ruleExplanation} />
       </div>
       {block && (
         <div role="status" className="flex flex-wrap items-start gap-3.5 rounded-lg bg-[#fef3c7] px-4 py-3.5">
@@ -447,6 +448,11 @@ function RuleDetail({ trace, rule, position, onSelect, onExplain }: {
       <History trace={trace} rule={rule} />
     </article>
   );
+}
+
+/** The rule's plain-English explanation under its summary heading; a rule without one shows only the summary. */
+function RuleMeaning({ text }: { text?: string }) {
+  return text ? <p className="max-w-[720px] whitespace-pre-wrap break-words text-[15px] leading-[22px]">{text}</p> : null;
 }
 
 function ProbeEvidence({ rule }: { rule: TraceRule }) {
@@ -814,6 +820,7 @@ function Explanation({ trace, rule, onChoose }: { trace: UiRuleTrace; rule: Trac
           <span className={`bugspray-next-mono break-all pl-1 text-xs ${secondaryText}`}>{data.rule.ruleId} · {setName(data.rule)}</span>
         </div>
         <h2 tabIndex={-1} className="max-w-[720px] text-xl font-semibold leading-[27px] tracking-[-0.015em] outline-none">{data.rule.summary}</h2>
+        <RuleMeaning text={data.rule.ruleExplanation} />
       </div>
       <div className="flex flex-col gap-1.5 rounded-lg bg-[#f4f4f5] px-[18px] py-4">
         <span className={`text-[11px] font-semibold uppercase tracking-[0.06em] ${secondaryText}`}>{skipped ? "Why it didn’t apply" : "Why it applied"}</span>

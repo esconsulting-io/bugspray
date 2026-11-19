@@ -5,8 +5,8 @@ import { componentNameSchema, packageNameSchema, releaseVersionSchema, surfaceKe
  * Repository-owned design rule manifest (contract version 1). Parsing is lenient about unknown optional
  * keys (they are stripped) so the owning repository can extend the format without breaking review. The manifest lives next to the design
  * prose in the owning repository; Bugspray reads it at a pinned commit rather than holding a copy.
- * Two optional `judge` fields (`appliesWhen`, `requiredImages`) are Bugspray extensions proposed back
- * to the contract; a manifest without them is a plain version 1 manifest.
+ * Two optional `judge` fields (`appliesWhen`, `requiredImages`) and the rule's `explanation` are Bugspray extensions
+ * proposed back to the contract; a manifest without them is a plain version 1 manifest.
  */
 const ruleId = z.string().regex(/^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)+$/, "Rule IDs use <area>/<kebab-slug>.").max(120);
 const evidenceId = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
@@ -34,6 +34,10 @@ const appliesToSchema = z.object({
 const base = {
   id: ruleId,
   summary: longText,
+  // Extension: a plain-English explainer for people reading the rules page, written for someone who does not know the
+  // enforcement tiers. Two to four short sentences: what the rule asks for, why it matters to the user, one
+  // "for example". Agents keep reading summary and the tier fields; pages fall back to summary when this is absent.
+  explanation: z.string().trim().min(1).max(1000).optional(),
   // Path relative to the manifest plus the heading anchor holding the prose.
   // A manifest-relative prose file, or an https GitHub link when the prose lives in another repository.
   source: z.union([

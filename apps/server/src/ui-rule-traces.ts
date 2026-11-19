@@ -101,13 +101,13 @@ export function createUiRuleTraces(store: CatalogStore, options: { principal?: s
   // position (rules) or sequence (events) after the trace's current maximum, so order holds across chunks and calls.
   const ruleRow = (rule: RuleConsideration, outcome: RuleOutcome, explanation: RuleExplanation, at: string): CatalogValue[] =>
     [rule.ruleId, traceSetKey(rule), rule.ruleSet?.name ?? null, rule.source, rule.revisionId, rule.enforcement, rule.priority,
-      redactTraceText(rule.summary, MAX_EXPLANATION_TEXT), outcome, JSON.stringify(redact({ ...explanation, outcome }, MAX_EXPLANATION_TEXT)), at];
+      redactTraceText(rule.summary, MAX_EXPLANATION_TEXT), rule.ruleExplanation ? redactTraceText(rule.ruleExplanation, MAX_EXPLANATION_TEXT) : null, outcome, JSON.stringify(redact({ ...explanation, outcome }, MAX_EXPLANATION_TEXT)), at];
   // Verdict reasons are short (240 characters); instructions keep their full criteria and steps.
   const eventRow = (rule: RuleConsideration, { kind, ...data }: TraceEventInput, at: string): CatalogValue[] =>
     [id("evt"), rule.ruleId, traceSetKey(rule), kind, JSON.stringify(redact(data, kind === "verdict" ? undefined : MAX_INSTRUCTION_TEXT)), at];
   const appendRows = (traceId: string, table: "rules" | "events", rows: CatalogValue[][]) => table === "rules"
     ? chunkedInsert(traceId, rows, "ui_rule_trace_rules", "position", -1,
-      "rule_id, rule_set_key, rule_set_name, rule_source, revision_id, enforcement, priority, summary, outcome, explanation_json, created_at",
+      "rule_id, rule_set_key, rule_set_name, rule_source, revision_id, enforcement, priority, summary, rule_explanation, outcome, explanation_json, created_at",
       " ON CONFLICT (trace_id, rule_id, rule_set_key) DO NOTHING")
     : chunkedInsert(traceId, rows, "ui_rule_trace_events", "sequence", 0, "id, rule_id, rule_set_key, kind, data_json, at", "");
   const recommended = (rule: RuleConsideration): TraceEventInput[] => rule.instructions ? [{ kind: "recommended", instructions: rule.instructions }] : [];
@@ -210,10 +210,10 @@ export function createUiRuleTraces(store: CatalogStore, options: { principal?: s
       const rows = (await rulesOf(traceId)).filter(row => row.rule_id === ruleId).map(traceRuleOf);
       const chosen = setKey ? rows.find(rule => traceSetKey(rule) === setKey) : rows.find(rule => rule.explanation.outcome !== "duplicate") ?? rows[0];
       if (!chosen) throw new CatalogError(404, "not_found", `Rule ${ruleId}${setKey ? ` from ${setKey}` : ""} is not in this trace.`);
-      const { key, ruleSet, revisionId, source, summary: ruleSummary, enforcement, explanation } = chosen;
+      const { key, ruleSet, revisionId, source, summary: ruleSummary, ruleExplanation, enforcement, explanation } = chosen;
       return {
         traceId, screen: summary.screen,
-        rule: { ruleId, ruleSet, revisionId, source, key, summary: ruleSummary, enforcement },
+        rule: { ruleId, ruleSet, revisionId, source, key, summary: ruleSummary, ...(ruleExplanation ? { ruleExplanation } : {}), enforcement },
         explanation,
         others: rows.filter(rule => rule.key !== key).map(rule => ({ key: rule.key, ruleSet: rule.ruleSet, outcome: rule.explanation.outcome }))
       };
@@ -241,6 +241,7 @@ function traceRuleOf(row: CatalogRow): Omit<TraceRule, "timeline"> {
   return {
     ...ref, key: traceRuleKey(ref),
     enforcement: row.enforcement as DesignRule["enforcement"], priority: row.priority as DesignRule["priority"], summary: String(row.summary),
+    ...(text(row.rule_explanation) ? { ruleExplanation: String(row.rule_explanation) } : {}),
     explanation: JSON.parse(String(row.explanation_json)) as RuleExplanation,
     verdict: (text(row.verdict) ?? null) as TraceRule["verdict"]
   };

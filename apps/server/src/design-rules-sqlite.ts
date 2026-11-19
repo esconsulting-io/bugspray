@@ -11,4 +11,7 @@ export function initializeDesignRules(db: DatabaseSync) {
   if (!columns.some(column => column.name === "change_detection")) {
     db.exec("ALTER TABLE ui_review_projects ADD COLUMN change_detection TEXT CHECK (change_detection IS NULL OR json_valid(change_detection))");
   }
+  // migrations/0066_ui_rule_trace_rule_explanation.sql, re-runnable.
+  const traceColumns = db.prepare("PRAGMA table_info(ui_rule_trace_rules)").all() as { name: string }[];
+  if (!traceColumns.some(column => column.name === "rule_explanation")) db.exec("ALTER TABLE ui_rule_trace_rules ADD COLUMN rule_explanation TEXT");
 }

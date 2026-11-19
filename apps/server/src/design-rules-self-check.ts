@@ -128,6 +128,16 @@ export async function checkDesignRules(store: CatalogStore) {
   const listed = await reader.listRules(coreId, { limit: 1 });
   assert.equal(listed.items[0].rule.id, "css/units"); assert.equal((await reader.listRules(coreId, { cursor: listed.nextCursor })).items[0].rule.id, "forms/label");
 
+  // Explanation: the optional plain-English field validates, diffs like any other field and keeps earlier revisions intact.
+  const plain = "Every field shows its name. People need to know what to type. For example, the email field is labelled Email.";
+  const unexplained = await reader.getRule(coreId, "forms/label");
+  await rejects(editor.updateRule(coreId, "forms/label", { requestId: "explain-blank", expectedRevisionId: unexplained.revisionId, rule: { ...unexplained.rule, explanation: " " } }), "validation", 400,
+    e => assert.ok(e.fieldErrors?.explanation, JSON.stringify(e.fieldErrors)));
+  const explained = await once(editor.updateRule(coreId, "forms/label", { requestId: "explain-1", expectedRevisionId: unexplained.revisionId, rule: { ...unexplained.rule, explanation: ` ${plain} ` } }));
+  assert.equal((await reader.getRule(coreId, "forms/label")).rule.explanation, plain);
+  assert.deepEqual((await reader.getRevision(coreId, explained.result.revisionId!)).changes.map(c => c.diff), [[{ path: "explanation", before: null, after: plain }]]);
+  assert.equal((await reader.getRule(coreId, "forms/label", unexplained.revisionId)).rule.explanation, undefined, "earlier revisions keep their content");
+
   // Import: one revision, only differences recorded, unchanged rules keep their revision, identical import is a no-op.
   const labelNow = await reader.getRule(coreId, "forms/label");
   const source = { repository: "acme/acorn", path: "design/rules.json", commit: "a".repeat(40) };
@@ -157,6 +167,9 @@ export async function checkDesignRules(store: CatalogStore) {
   const reparsed = designRuleManifestSchema.parse(document);
   assert.deepEqual(reparsed.rules.map(rule => rule.id), ["css/units", "forms/label"]);
   assert.equal(reparsed.owner, "acorn"); assert.ok(!("generatedBy" in reparsed));
+  assert.equal(reparsed.rules.find(rule => rule.id === "forms/label")?.explanation, plain, "exports keep the explanation");
+  assert.deepEqual(Object.keys(document.rules[1]).slice(0, 3), ["id", "summary", "explanation"], "the explanation is exported beside the summary");
+  assert.ok(!("explanation" in document.rules[0]), "a rule without one exports exactly as before");
   const roundTrip = await once(admin.importRules(coreId, reparsed, source, "import-roundtrip"));
   assert.equal(roundTrip.result.revisionId, null, "an exported document imports as a no-op");
   await rejects(editor.recordExport(coreId, { revisionId: exported.revisionId!, commit: "c1", blobSha: "b1", branch: "main" }), "forbidden", 403);
