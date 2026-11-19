@@ -10,7 +10,7 @@ import type {
 import { traceRuleKey } from "../../shared/ui-rule-traces.js";
 import { CatalogError } from "./catalog-common.js";
 import {
-  matchRule, selectDesignRules, type LintUpgrade, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule
+  lintStep, matchRule, selectDesignRules, type LintUpgrade, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule
 } from "./design-rule-selection.js";
 import type { DesignRules } from "./design-rule-types.js";
 import { writeStructuredError } from "./observability.js";
@@ -128,8 +128,15 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     const chosen = input.ruleIds
       ? pickRules(loaded.manifests, input.ruleIds, input.change, notices)
       : selectDesignRules(loaded.manifests, input.change!);
+    const dismissals = matchDismissals(input.dismissed, chosen, notices);
+    const lintReports = new Map((input.lint ?? []).map(report => [report.tool, report.failingRules]));
+    const lintReport = (rule: SelectedRule) => {
+      const instructions = rule.instructions as { tool: "eslint" | "stylelint"; command: string | null };
+      return instructions.command ? lintReports.get(instructions.tool) : undefined;
+    };
     // A lint package too old to report a rule is never delegated as if it could pass: the rule is unverified until upgraded.
-    delegated = { lint: chosen.lint.filter(rule => rule.status !== "upgrade_required"), agent: chosen.agent };
+    const lintable = chosen.lint.filter(rule => rule.status !== "upgrade_required");
+    delegated = { lint: lintable.filter(rule => !lintReport(rule)), agent: chosen.agent.filter(rule => !dismissals.has(rule)) };
     const upgradeRequired = chosen.lint.filter(rule => rule.status === "upgrade_required");
     const graded: TraceReviewInput = [];
     const considered = new Map(chosen.considerations.filter(rule => rule.explanation.outcome !== "duplicate").map(rule => [traceRuleKey(rule), rule]));
@@ -144,7 +151,26 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       return { ...summary, ...outcome };
     });
     const rules = indexRules(loaded.manifests);
-    manifestResults.push(...await Promise.all([...chosen.probe, ...chosen.judge].map(async selected => {
+    // Reported by the agent: lint runs it made and rules it dismissed. Recorded as verdicts, marked reportedBy agent.
+    const reported = (selected: SelectedRule, outcome: { verdict: Verdict; reason: string }) => {
+      const { instructions: _instructions, ...summary } = selected;
+      graded.push({ consideration: consideration(selected), verdict: outcome.verdict, events: [traceVerdict({ ...outcome, reportedBy: "agent" }, selected.revisionId)] });
+      return { ...summary, ...outcome, evidence: [], reportedBy: "agent" };
+    };
+    for (const selected of lintable) {
+      const failing = lintReport(selected);
+      if (!failing) continue;
+      const { tool, rule: names } = selected.instructions as { tool: string; rule: string | string[] };
+      const hits = [names].flat().filter(name => failing.includes(name));
+      manifestResults.push(reported(selected, hits.length
+        ? { verdict: "fail", reason: `The agent's ${tool} run reported ${hits.join(", ")}.` }
+        : { verdict: "pass", reason: `The agent's ${tool} run reported none of ${[names].flat().join(", ")}.` }));
+    }
+    for (const selected of [...chosen.probe, ...chosen.judge, ...chosen.agent]) {
+      const reason = dismissals.get(selected);
+      if (reason) manifestResults.push(reported(selected, { verdict: "not_applicable", reason: `Dismissed by the agent: ${reason}` }));
+    }
+    manifestResults.push(...await Promise.all([...chosen.probe, ...chosen.judge].filter(selected => !dismissals.has(selected)).map(async selected => {
       const rule = rules.get(selected.id)!;
       const { instructions: _instructions, ...summary } = selected;
       const outcome: Record<string, unknown> = rule.enforcement === "probe"
@@ -210,9 +236,11 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     notices: [...project.notices, ...recorded, ...loaded.notices, ...selectionNotices(input.change, selection.lint)],
     considered: selection.considered,
     skipped: selection.skipped,
-    tiers: { lint: selection.lint, probe: selection.probe, judge: selection.judge, agent: selection.agent },
+    // The lint tier as one step to run once; tiers.lint lists the rules it covers without per-rule commands.
+    lint: lintStep(selection.lint),
+    tiers: { lint: selection.lint.map(slimLint), probe: selection.probe, judge: selection.judge, agent: selection.agent },
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images] },
-    next: `${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint commands, run each canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any) plus the evidence bundle${traceId ? ` and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+    next: `${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
   };
 }
 
@@ -239,6 +267,29 @@ const identify = (project: ResolvedProject, repository: string | undefined) =>
 const unknownProject = (key: string, keys: string[]) => new Error(`No UI review project ${JSON.stringify(key)} exists in this workspace. `
   + `Check "project" in ${UI_REVIEW_PROJECT_LINK_PATH} (the repository's project link). Available projects: ${keys.length ? keys.join(", ") : "none"}. `
   + "Call list_ui_review_projects to see them.");
+
+/** A lint rule as select_ui_rules lists it: the lint step carries the command and files. */
+function slimLint(rule: SelectedRule): SelectedRule {
+  const { command: _command, files: _files, ...instructions } = rule.instructions;
+  const own = rule.status === "upgrade_required" || instructions.versionCheck !== undefined;
+  return { ...rule, instructions: { ...instructions, check: own ? instructions.check : "Covered by the lint step." } };
+}
+
+/**
+ * The probe, judge and agent rules the agent dismissed, with its reasons. A dismissal names a rule ID and, when the
+ * ID is in several sets, its ruleSet; one that names a lint rule or no selected rule is refused with a notice.
+ */
+function matchDismissals(dismissed: UiReviewInput["dismissed"], chosen: Omit<RuleSelection, "considered" | "skipped">, notices: string[]) {
+  const matched = new Map<SelectedRule, string>();
+  for (const entry of dismissed ?? []) {
+    const named = (rule: SelectedRule) => rule.id === entry.ruleId && (!entry.ruleSet || rule.ruleSet?.name === entry.ruleSet);
+    const hits = [...chosen.probe, ...chosen.judge, ...chosen.agent].filter(named);
+    if (hits.length) hits.forEach(rule => matched.set(rule, entry.reason));
+    else if (chosen.lint.some(named)) notices.push(`${entry.ruleId} is a lint rule and was not dismissed: the linter decides lint rules.`);
+    else notices.push(`${entry.ruleId}${entry.ruleSet ? ` in ${entry.ruleSet}` : ""} was not dismissed: it is not a rule selected for this change.`);
+  }
+  return matched;
+}
 
 /** How the change was detected and which lint rules the installed packages cannot report. */
 function selectionNotices(change: SelectUiRulesInput["change"], lint: SelectedRule[]) {
@@ -375,7 +426,8 @@ function traceVerdict(outcome: Record<string, unknown>, revisionId: string | nul
   const judge = outcome.judge as { choice: string; confidence: number; threshold: number; applies?: number; model: string } | undefined;
   return { kind: "verdict", revisionId, verdict: outcome.verdict as Verdict,
     ...(typeof outcome.reason === "string" ? { reason: outcome.reason } : {}),
-    ...(judge ? { judge: { choice: judge.choice, confidence: judge.confidence, threshold: judge.threshold, ...(judge.applies !== undefined ? { applies: judge.applies } : {}), model: judge.model } } : {}) };
+    ...(judge ? { judge: { choice: judge.choice, confidence: judge.confidence, threshold: judge.threshold, ...(judge.applies !== undefined ? { applies: judge.applies } : {}), model: judge.model } } : {}),
+    ...(outcome.reportedBy === "agent" ? { reportedBy: "agent" as const } : {}) };
 }
 
 async function evaluateConfiguredRule(rule: UiReviewRule, evidence: UiReviewEvidence, judge: (spec: JudgeSpec) => Promise<Record<string, unknown>>) {

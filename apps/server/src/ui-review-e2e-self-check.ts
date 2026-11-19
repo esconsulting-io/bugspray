@@ -84,7 +84,7 @@ assert.deepEqual(change, {
   ],
   lintPackages: [{ name: ACORN_LINT_PACKAGE, version: "0.80.0", source: "package.json" }],
   packageManager: "pnpm",
-  detectionSource: { source: "project", preset: "acorn" }
+  detectionSource: { source: "project", preset: "acorn", scope: "changed_lines" }
 }, "type-only imports (AcornTableProps) are not components; ConfirmationDialog implies the dialog surface; every detection cites file and line");
 
 const app = await listenSelfCheckApp(uiReviewFixtureApp);
@@ -124,7 +124,7 @@ try {
   // 2. Which rules apply: decided by the manifest's appliesTo, not by the agent.
   type Selected = { id: string; instructions: { probeId?: string; canonical?: boolean; command?: string | null } };
   // project, repository and change are passed exactly as the script printed them.
-  const selection = await tool<{ project: string; repository: string; traceId: string; tiers: Record<"lint" | "probe" | "judge" | "agent", Selected[]>; collect: { text: string[]; images: string[] } }>(
+  const selection = await tool<{ project: string; repository: string; traceId: string; lint: { rules: number; commands: { command: string }[] } | null; tiers: Record<"lint" | "probe" | "judge" | "agent", Selected[]>; collect: { text: string[]; images: string[] } }>(
     "select_ui_rules", { ...described, manifests });
   assert.deepEqual([selection.project, selection.repository], [described.project, described.repository]);
   const tierIds = Object.fromEntries(Object.entries(selection.tiers).map(([tier, rules]) => [tier, rules.map(rule => rule.id)]));
@@ -134,7 +134,10 @@ try {
     judge: ["information-clarity/destructive-action-names-target-and-consequence"],
     agent: ["workflows/inventory-required-behaviors-first"]
   }, "appliesTo is OR-ed: Button selects the destructive probe, the dialog surface the focus probe, the style change the overflow probe; no Table means no row probe");
-  assert.equal(selection.tiers.lint[1].instructions.command, "pnpm exec stylelint src/views/Webhooks.vue");
+  // The lint tier is one step: a command per linter, run once; the listed lint rules carry no command of their own.
+  assert.deepEqual(selection.lint?.commands.map(item => item.command), ["pnpm exec eslint src/views/Webhooks.vue src/views/webhooks.ts", "pnpm exec stylelint src/views/Webhooks.vue"]);
+  assert.equal(selection.lint?.rules, selection.tiers.lint.length);
+  assert.equal(selection.tiers.lint[1].instructions.command, undefined);
   assert.deepEqual(selection.collect.text, ["action-label", "confirmation-body"]);
   assert.deepEqual(selection.collect.images, ["confirmation"]);
 
@@ -170,6 +173,31 @@ try {
     // No confirmation appears, so there is no copy to judge; that is reported, not passed.
     "information-clarity/destructive-action-names-target-and-consequence": "unverified"
   });
+
+  // 6. The agent reports its lint run and dismisses a rule its diff cannot affect: both become verdicts reported by
+  // the agent, the dismissed probe is not evaluated, and a lint rule cannot be dismissed.
+  {
+    const evidence = await collectEvidence(page, `${app.baseUrl}/records/working`, selection.tiers.probe, selection.collect);
+    type Reported = { results: { id: string; verdict: string; reason?: string; reportedBy?: string }[]; delegated: { lint: { id: string }[]; agent: { id: string }[] }; notices: string[] };
+    const reported = await tool<Reported>("review_ui", { ...described, evidence, manifests, traceId: selection.traceId,
+      lint: [{ tool: "stylelint", failingRules: ["acorn/no-raw-color"] }],
+      dismissed: [
+        { ruleId: "composition/dismissal-returns-focus-to-opener", reason: "The diff adds no dismissible surface with its own opener." },
+        { ruleId: "composition/native-link-and-button-semantics", reason: "Lint rules are not the agent's to dismiss." }
+      ] });
+    const byResult = new Map(reported.results.map(result => [result.id, result]));
+    assert.deepEqual(byResult.get("composition/dismissal-returns-focus-to-opener"),
+      { ...byResult.get("composition/dismissal-returns-focus-to-opener"), verdict: "not_applicable", reportedBy: "agent", reason: "Dismissed by the agent: The diff adds no dismissible surface with its own opener." });
+    assert.equal(byResult.get("visual-design/approved-palette-only")?.verdict, "fail");
+    assert.equal(byResult.get("visual-design/approved-palette-only")?.reportedBy, "agent");
+    assert.deepEqual(reported.delegated.lint.map(rule => rule.id), ["composition/native-link-and-button-semantics"], "eslint was not reported, so its rule stays delegated");
+    assert(reported.notices.some(notice => notice.startsWith("composition/native-link-and-button-semantics is a lint rule and was not dismissed")), JSON.stringify(reported.notices));
+    const after = await traces.get(selection.traceId);
+    const focus = after.rules.find(rule => rule.ruleId === "composition/dismissal-returns-focus-to-opener")!;
+    assert.equal(focus.verdict, "not_applicable");
+    const last = focus.timeline.at(-1);
+    assert(last?.kind === "verdict" && last.reportedBy === "agent" && focus.timeline.filter(event => event.kind === "evidence").length === 2, "a dismissed probe records no evidence");
+  }
 
   // The two newest canonical helpers, through review_ui with explicit rule IDs.
   const extra = { version: 1, owner: "acorn-ui", rules: [
@@ -305,8 +333,8 @@ async function describeInScratchRepository() {
     // Template-only edit (uncommitted): components and surfaces, no styleChanged. Without --detection the Acorn preset applies, with a warning.
     await writeFile(path.join(directory, "src/views/Webhooks.vue"), before.replace("<h1>Webhooks</h1>", "<h1>Webhooks</h1><AcornTable />"));
     const { detectionSource: fallback, ...detected } = describe().change;
-    assert.deepEqual(detected, { changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"], detections: [
-      { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
+    // Only the edited line counts: the unchanged AcornButton import is not part of this change.
+    assert.deepEqual(detected, { changedFiles: ["src/views/Webhooks.vue"], components: ["Table"], surfaces: ["table"], detections: [
       { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
       { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
     ], lintPackages: [{ name: ACORN_LINT_PACKAGE, version: "0.80.0", source: "package.json" }], packageManager: "pnpm" });

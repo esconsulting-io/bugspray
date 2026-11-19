@@ -70,7 +70,7 @@ function appliesToText(rule: DesignRule) {
     ...(scope.paths ?? []),
     ...(scope.css ? ["CSS changes"] : [])
   ];
-  return parts.length ? parts.join(", ") : "Everywhere";
+  return parts.length ? parts.join(scope.match === "all" ? " and " : ", ") : "Everywhere";
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -398,7 +398,7 @@ function RuleFacts({ rule }: { rule: DesignRule }) {
       </div>
       <FactSection title="How it’s checked" description={kindDescriptions[rule.enforcement]}><KindFacts rule={rule} /></FactSection>
       {scoped ? (
-        <FactSection title="Where it applies" description="Selected for a change that matches any of these.">
+        <FactSection title="Where it applies" description={scope?.match === "all" ? "Selected only when every kind listed here matches." : "Selected for a change that matches any of these."}>
           {scope?.components?.length ? <Fact label="Components">{listText(scope.components)}</Fact> : null}
           {scope?.surfaces?.length ? <Fact label="Surfaces">{listText(scope.surfaces)}</Fact> : null}
           {scope?.paths?.length ? <Fact label="Files"><span className="bugspray-next-mono text-[13px]">{scope.paths.join("\n")}</span></Fact> : null}
@@ -492,7 +492,7 @@ type ExpectDraft = { observation: string; state: string; before: boolean; after:
 type RuleDraft = {
   ruleSet: string; id: string; summary: string; priority: Priority; source: string; enforcement: Kind;
   // Checked built-in surfaces, other keys as typed, and the stored order (kept so an unrelated edit is not a scope change).
-  components: string; surfaces: string[]; otherSurfaces: string; surfaceOrder: string[]; paths: string; css: boolean;
+  components: string; surfaces: string[]; otherSurfaces: string; surfaceOrder: string[]; paths: string; css: boolean; matchAll: boolean;
   lintTool: "eslint" | "stylelint"; lintRule: string; lintPackage: string; lintVersion: string;
   probeId: string; probeSteps: string; probeExpect: ExpectDraft[];
   judgeCriterion: string; judgeRequiredText: string; judgeAppliesWhen: string; judgeRequiredImages: string;
@@ -517,6 +517,7 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
     surfaceOrder: [...(rule?.appliesTo?.surfaces ?? [])],
     paths: joined(rule?.appliesTo?.paths, "\n"),
     css: Boolean(rule?.appliesTo?.css),
+    matchAll: rule?.appliesTo?.match === "all",
     lintTool: rule?.enforcement === "lint" ? rule.lint.tool : "eslint",
     lintRule: rule?.enforcement === "lint" ? ([] as string[]).concat(rule.lint.rule).join(", ") : "",
     lintPackage: rule?.enforcement === "lint" ? rule.lint.introducedIn?.package ?? "" : "",
@@ -544,6 +545,8 @@ function ruleFrom(draft: RuleDraft): Record<string, unknown> {
     ...(paths.length ? { paths } : {}),
     ...(draft.css ? { css: true } : {})
   };
+  // Only meaningful with two or more kinds of condition; a lone kind matches the same either way.
+  if (draft.matchAll && Object.keys(appliesTo).length) Object.assign(appliesTo, { match: "all" });
   const lintRules = items(draft.lintRule);
   const introducedIn = draft.lintPackage.trim() || draft.lintVersion.trim() ? { introducedIn: { package: draft.lintPackage.trim(), version: draft.lintVersion.trim() } } : {};
   const requiredImages = items(draft.judgeRequiredImages);
@@ -687,7 +690,7 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
         <FormText id={fieldId("source")} label="Source" mono placeholder="design/forms.md#labels" value={draft.source} onChange={(value) => change("source", value)} maxLength={400} required error={error("source")} help="The design guidance this rule comes from: a .md file next to the rule set’s rules.json (with an optional #heading), or an https://github.com link." />
       </div>
       <KindFields uid={uid} draft={draft} change={change} error={error} fieldId={fieldId} />
-      <FormSection title="Where it applies" description="The rule is picked for a change that matches any of these. Leave them all empty to apply it to every change.">
+      <FormSection title="Where it applies" description="The rule is picked for a change that matches any of these, or every kind of them with the last option. Leave them all empty to apply it to every change.">
         <FormText id={fieldId("appliesTo.components")} label="Components" mono placeholder="Dialog, FormField" value={draft.components} onChange={(value) => change("components", value)} error={error("appliesTo.components")} help="Design-system components the change uses. Separate names with commas." />
         <FormText id={fieldId("appliesTo.paths")} label="Files" mono placeholder="src/**/*.vue" value={draft.paths} onChange={(value) => change("paths", value)} error={error("appliesTo.paths")} help="Files the change touches. One path or glob per line." rows={2} />
         <div className="bugspray-next-field" role="group" aria-labelledby={`${uid}-surfaces`} aria-describedby={`${uid}-surfaces-help`}>
@@ -701,6 +704,7 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
         </div>
         <FormText id={fieldId("appliesTo.surfaces")} label="Other surfaces (optional)" mono placeholder="wizard, checkout" value={draft.otherSurfaces} onChange={(value) => change("otherSurfaces", value)} error={error("appliesTo.surfaces")} help="Surface keys your project’s change detection defines beyond the built-in ones. Separate with commas; at most 6 surfaces in all." />
         <FormCheckbox label="Also pick it when a stylesheet changes" checked={draft.css} onChange={(checked) => change("css", checked)} />
+        <FormCheckbox label="Pick it only when every kind above matches, such as a component and a surface" checked={draft.matchAll} onChange={(checked) => change("matchAll", checked)} />
       </FormSection>
     </ModalForm>
   );

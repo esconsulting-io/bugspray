@@ -261,3 +261,23 @@ if (realPath) {
 }
 
 console.log("design rule selection self-check passed");
+
+// match: "all" needs every kind of condition the rule lists: a Disclosure on a form, not any form.
+{
+  const strict: DesignRule = { id: "info/disclosure-on-forms", summary: "Disclosure on forms.", source: "info.md", priority: "P1", enforcement: "agent", agent: { check: "Inspect it." },
+    appliesTo: { components: ["Disclosure"], surfaces: ["form", "settings"], match: "all" } };
+  const manifest = { repository: null, path: null, provenance: "submitted" as const, manifest: { version: 1 as const, owner: "fixture", rules: [strict] } };
+  const formOnly = selectDesignRules([manifest], { changedFiles: ["src/Form.vue"], components: ["FormField"], surfaces: ["form"] });
+  assert.equal(formOnly.agent.length, 0);
+  const skipped = formOnly.considerations[0].explanation;
+  assert.equal(skipped.outcome, "no_match");
+  assert.match(skipped.summary, /every kind of condition.*no components condition did/);
+  const both = selectDesignRules([manifest], { changedFiles: ["src/Form.vue"], components: ["Disclosure"], surfaces: ["form"] });
+  assert.deepEqual(both.agent.map(rule => rule.matchedBy), [["component:Disclosure", "surface:form"]]);
+  assert.match(both.considerations[0].explanation.summary, /component Disclosure and surface form matched/);
+  // The default stays OR: the surface alone is enough.
+  const any = selectDesignRules([{ ...manifest, manifest: { ...manifest.manifest, rules: [{ ...strict, appliesTo: { ...strict.appliesTo, match: undefined } }] } }],
+    { changedFiles: ["src/Form.vue"], surfaces: ["form"] });
+  assert.equal(any.agent.length, 1);
+  console.log("design rule selection match-all self-check passed");
+}

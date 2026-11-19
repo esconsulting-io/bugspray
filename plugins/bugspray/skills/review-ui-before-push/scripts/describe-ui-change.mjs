@@ -113,9 +113,10 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
   }
   const screenPath = screenFile === undefined ? undefined : validScreenFile(screenFile, root, changedFiles);
 
-  const sources = new Map();
   /** Component name -> its first locations, in sorted file order then source order. */
   const locations = new Map();
+  /** Components with at least one location on a changed line or enclosing one. */
+  const inScope = new Set();
   let styleChanged = false;
   let styleLocation;
   for (const file of changedFiles) {
@@ -124,8 +125,12 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     const source = readFileSync(absolute, "utf8");
     // Example tags in comments (docs, this skill's own scripts) are not usages.
     const code = maskComments(source, file);
-    sources.set(file, code);
-    for (const { name, line, match } of componentLocations(code, settings.detection)) {
+    const diff = untrackedSet.has(file) ? undefined : git("-C", root, "diff", "--unified=0", "--no-renames", mergeBase, "--", file);
+    // Only components on changed lines count, plus the elements enclosing them; a new file is changed throughout.
+    const ranges = diff === undefined ? undefined : changedLineRanges(diff);
+    for (const { name, line, endLine, match } of componentLocations(code, settings.detection)) {
+      if (ranges && !ranges.some(([from, to]) => line <= to && endLine >= from)) continue;
+      inScope.add(name);
       const found = locations.get(name) ?? [];
       if (found.length < LOCATIONS_PER_COMPONENT && !found.some(item => item.file === file && item.line === line && item.match === match)) {
         found.push({ file, line, match });
@@ -133,8 +138,7 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
       }
     }
     if (!styleChanged && SFC_FILE.test(file)) {
-      const location = untrackedSet.has(file) ? styleOpeningLocation(source)
-        : styleChangeLocation(source, git("diff", "--unified=0", "--no-renames", mergeBase, "--", file));
+      const location = diff === undefined ? styleOpeningLocation(source) : styleChangeLocation(source, diff);
       if (location) {
         styleChanged = true;
         styleLocation = { file, ...location };
@@ -142,7 +146,7 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     }
   }
 
-  const { components, surfaces } = describeSources(sources.values(), settings.detection);
+  const { components, surfaces } = summarizeComponents(inScope, settings.detection);
   const detections = [
     ...components.flatMap(name => (locations.get(name) ?? []).map(location => ({ kind: "component", name, ...location }))),
     ...surfaces.flatMap(surface => {
@@ -165,7 +169,7 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     ...(detections.length ? { detections } : {}),
     ...(lintPackages.length ? { lintPackages } : {}),
     ...(packageManager ? { packageManager } : {}),
-    detectionSource: settings.meta
+    detectionSource: { ...settings.meta, scope: "changed_lines" }
   };
 }
 
@@ -249,6 +253,10 @@ function maskScriptComments(source) {
 export function describeSources(sources, detection = ACORN_DETECTION) {
   const found = new Set();
   for (const source of sources) for (const name of componentsIn(source, detection)) found.add(name);
+  return summarizeComponents(found, detection);
+}
+
+function summarizeComponents(found, detection) {
   const components = [...found].filter(name => COMPONENT_NAME.test(name)).sort().slice(0, MAX_COMPONENTS);
   const surfaces = Object.entries(detection.surfaces).filter(([, names]) => names.some(name => found.has(name))).map(([surface]) => surface);
   return { components, surfaces };
@@ -277,7 +285,7 @@ export function componentLocations(source, detection = ACORN_DETECTION) {
   };
   return componentMatches(source, detection)
     .sort((a, b) => a.index - b.index)
-    .map(({ name, index, match }) => ({ name, line: lineAt(index), match: match.slice(0, MAX_MATCH) }));
+    .map(({ name, index, end, match }) => ({ name, line: lineAt(index), endLine: lineAt(end), match: match.slice(0, MAX_MATCH) }));
 }
 
 /** Matches per component source, in the order componentsIn adds names: tags, kebab-case tags, then imports. */
@@ -286,8 +294,8 @@ function componentMatches(source, detection) {
   for (const { packages, tagPrefix, namePrefix } of detection.componentSources) {
     if (tagPrefix) {
       const kebabPrefix = kebab(tagPrefix);
-      for (const match of source.matchAll(new RegExp(`<${tagPrefix}([A-Z][A-Za-z0-9]*)(?=[\\s/>])`, "g"))) found.push({ name: match[1], index: match.index, match: `<${tagPrefix}${match[1]}>` });
-      for (const match of source.matchAll(new RegExp(`<${kebabPrefix}-([a-z][a-z0-9-]*)(?=[\\s/>])`, "g"))) found.push({ name: pascal(match[1]), index: match.index, match: `<${kebabPrefix}-${match[1]}>` });
+      for (const match of source.matchAll(new RegExp(`<${tagPrefix}([A-Z][A-Za-z0-9]*)(?=[\\s/>])`, "g"))) found.push({ name: match[1], index: match.index, end: elementEnd(source, match.index, `${tagPrefix}${match[1]}`), match: `<${tagPrefix}${match[1]}>` });
+      for (const match of source.matchAll(new RegExp(`<${kebabPrefix}-([a-z][a-z0-9-]*)(?=[\\s/>])`, "g"))) found.push({ name: pascal(match[1]), index: match.index, end: elementEnd(source, match.index, `${kebabPrefix}-${match[1]}`), match: `<${kebabPrefix}-${match[1]}>` });
     }
     if (!packages.length) continue;
     const fromPackage = new RegExp(`^(?:${packages.map(glob).join("|")})(?:/.*)?$`);
@@ -301,11 +309,58 @@ function componentMatches(source, detection) {
         offset += part.length + 1;
         if (!specifier || /^type\s/.test(specifier)) continue;
         const name = specifier.split(/\s+as\s+/)[0].match(named)?.[1];
-        if (name) found.push({ name, index, match: `import { ${specifier.replace(/\s+/g, " ")} }` });
+        if (name) found.push({ name, index, end: index, match: `import { ${specifier.replace(/\s+/g, " ")} }` });
       }
     }
   }
   return found;
+}
+
+/** End of the opening tag that starts at `start`: its closing `>` outside quoted attribute values. */
+function openingTagEnd(source, start) {
+  let quote = null;
+  for (let index = start + 1; index < source.length; index++) {
+    const char = source[index];
+    if (quote) { if (char === quote) quote = null; }
+    else if (char === "\"" || char === "'") quote = char;
+    else if (char === ">") return index;
+  }
+  return source.length - 1;
+}
+
+/**
+ * Offset of the end of the element whose opening tag `<${tag}` starts at `start`: the matching close tag, counting
+ * nested elements of the same tag, or the opening tag itself when it is self-closing or never closed.
+ */
+export function elementEnd(source, start, tag) {
+  const openEnd = openingTagEnd(source, start);
+  if (source[openEnd - 1] === "/") return openEnd;
+  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`<(/?)${escaped}(?=[\\s/>])`, "g");
+  pattern.lastIndex = openEnd + 1;
+  let depth = 1;
+  for (let match = pattern.exec(source); match; match = pattern.exec(source)) {
+    const end = openingTagEnd(source, match.index);
+    if (match[1]) {
+      if (--depth === 0) return end;
+    } else if (source[end - 1] !== "/") depth++;
+    pattern.lastIndex = end + 1;
+  }
+  return openEnd;
+}
+
+/**
+ * 1-based inclusive line ranges a `git diff --unified=0` touched in the new file. A pure deletion touches the
+ * lines on either side of it, so the element that held the deleted lines still counts.
+ */
+export function changedLineRanges(diff) {
+  const ranges = [];
+  for (const match of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const first = Number(match[1]);
+    const count = match[2] === undefined ? 1 : Number(match[2]);
+    ranges.push(count === 0 ? [Math.max(first, 1), first + 1] : [first, first + count - 1]);
+  }
+  return ranges;
 }
 
 /** Where the project link lives, relative to the git toplevel. Mirrors UI_REVIEW_PROJECT_LINK_PATH. */

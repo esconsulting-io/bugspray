@@ -106,14 +106,14 @@ try {
     project: "web-app",
     repository: "esconsulting-io/syncly-next",
     change: {
-      changedFiles: ["src/views/Webhooks.vue"], components: ["Button", "Table"], surfaces: ["table"],
+      // Only the edited line counts: the unchanged AcornButton import is not part of this change.
+      changedFiles: ["src/views/Webhooks.vue"], components: ["Table"], surfaces: ["table"],
       detections: [
-        { kind: "component", name: "Button", file: "src/views/Webhooks.vue", line: 2, match: "import { AcornButton }" },
         { kind: "component", name: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" },
         { kind: "surface", name: "table", via: "Table", file: "src/views/Webhooks.vue", line: 5, match: "<AcornTable>" }
       ],
       lintPackages: [{ name: ACORN_LINT_PACKAGE, version: null, source: "missing" }],
-      detectionSource: { source: "default", preset: "acorn", warning: defaultWarning("web-app", { passed: false }) }
+      detectionSource: { source: "default", preset: "acorn", warning: defaultWarning("web-app", { passed: false }), scope: "changed_lines" }
     }
   });
   assert.match(output.change.detectionSource.warning, /^No UI change detection settings were passed for project web-app, .* Call get_ui_change_detection with project "web-app" and pass its response with --detection;/);
@@ -213,7 +213,7 @@ try {
   for (const settings of [{ preset: "acorn" }, ACORN_DETECTION, { project: "web", configured: true, detection: ACORN_DETECTION, lintPackages: [], notices: [] }]) {
     const { change, stderr } = describe(acornRepo, settings);
     assert.deepEqual(pick(change), golden.expected.change);
-    assert.deepEqual(change.detectionSource, { source: "project", preset: "acorn" });
+    assert.deepEqual(change.detectionSource, { source: "project", preset: "acorn", scope: "changed_lines" });
     assert.equal(stderr, "");
   }
 
@@ -262,7 +262,7 @@ try {
   assert.equal(custom.project, "acme");
   assert.deepEqual(custom.change.components, ["DatePicker", "Grid", "Modal", "WizardStep"]);
   assert.deepEqual(custom.change.surfaces, ["grid", "modal", "wizard", "date-picker"]);
-  assert.deepEqual(custom.change.detectionSource, { source: "project", preset: null });
+  assert.deepEqual(custom.change.detectionSource, { source: "project", preset: null, scope: "changed_lines" });
   assert.equal(custom.stderr, "");
   // Detections cite the custom source's own tags and imports, and each surface points at its implying component.
   assert.deepEqual(custom.change.detections, [
@@ -288,6 +288,17 @@ try {
   const commentedChange = describe(commented).change;
   assert.deepEqual(commentedChange.components, ["Panel", "Switch"]);
   assert.deepEqual(commentedChange.surfaces, ["settings"]);
+  // Only components on changed lines count, plus the elements enclosing them. Siblings elsewhere in the file and
+  // unchanged imports do not; a pure deletion counts the element it was deleted from.
+  const page = (dialogText: string, extra = "") => `<script setup lang="ts">\nimport { AcornButton, AcornTable } from "@esconsulting-io/acorn-ui-vue";\n</script>\n<template>\n  <AcornTable :rows="rows" />\n  <AcornConfirmationDialog title="Delete">\n    <p>${dialogText}</p>\n${extra}  </AcornConfirmationDialog>\n  <AcornButton>Save</AcornButton>\n</template>\n`;
+  const scoped = describe(repo({ "src/Page.vue": page("Delete it?") }, { "src/Page.vue": page("Delete this webhook?") })).change;
+  assert.deepEqual(scoped.components, ["ConfirmationDialog"]);
+  assert.deepEqual(scoped.surfaces, ["dialog"]);
+  assert.deepEqual(scoped.detections?.filter(item => item.kind === "component"), [{ kind: "component", name: "ConfirmationDialog", file: "src/Page.vue", line: 6, match: "<AcornConfirmationDialog>" }]);
+  const deleted = describe(repo({ "src/Page.vue": page("Delete it?", "    <p>Gone</p>\n") }, { "src/Page.vue": page("Delete it?") })).change;
+  assert.deepEqual(deleted.components, ["ConfirmationDialog"]);
+  // A new (untracked) file is changed throughout.
+  assert.deepEqual(describe(repo({}, { "src/Page.vue": page("Delete it?") })).change.components, ["Button", "ConfirmationDialog", "Table"]);
   // A namePrefix drops imports without it.
   assert.deepEqual([...componentsIn(`import { AcmeGrid, Modal } from "@acme/ui";`, { ...acme, componentSources: [{ packages: ["@acme/*"], tagPrefix: null, namePrefix: "Acme" }] }) as Set<string>], ["Grid"]);
 
@@ -358,7 +369,7 @@ try {
 
   // Settings read for a different project than the link still apply, with a note naming the linked project.
   const mismatched = describe(acornRepo, response);
-  assert.deepEqual(mismatched.change.detectionSource, { source: "project", preset: null });
+  assert.deepEqual(mismatched.change.detectionSource, { source: "project", preset: null, scope: "changed_lines" });
   assert.match(mismatched.stderr, /--detection is get_ui_change_detection's response for project acme, but \.bugspray\/ui-review\.json links project web\. Call get_ui_change_detection with project "web"\./);
 } finally {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });

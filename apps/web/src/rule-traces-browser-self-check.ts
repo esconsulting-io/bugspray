@@ -351,6 +351,12 @@ async function detailJourney(base: string, page: Page) {
   await expect(tableTimeline).toContainText("Delegated (agent)");
   await expect(tableTimeline).toContainText("Different revision");
   assert.match(await tableTimeline.getByRole("link", { name: "rev-21" }).getAttribute("href") ?? "", /set=rs-app&rule=tables%2Fnumeric-alignment&revision=rev-21$/);
+  // The lint tier is one step: its command once, not counted as rules to review, each covered rule a row that opens.
+  const lintStep = page.getByRole("group", { name: "Lint step" });
+  await expect(lintStep.getByRole("list", { name: "Lint commands" })).toContainText("pnpm exec stylelint src/kb/list.css");
+  await expect(page.getByRole("heading", { name: /^Recommended rules/ })).toContainText("plus a lint step covering");
+  await expect(page.getByRole("list", { name: "Timeline for color/no-raw-hex" })).toHaveCount(0);
+  await lintStep.locator("summary").filter({ hasText: "color/no-raw-hex" }).click();
   await expect(page.getByRole("list", { name: "Timeline for color/no-raw-hex" })).toContainText("pnpm exec stylelint src/kb/list.css");
   await capture(page, "trace-detail");
   await capture(page, "trace-detail-recommended", page.getByRole("heading", { name: /^Recommended rules/ }));

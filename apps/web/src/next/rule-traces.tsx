@@ -276,10 +276,14 @@ function InlineWhy({ rule }: { rule: TraceRule }) {
 /** (b) Recommended and requested rules, grouped by how each is checked. */
 function RecommendedRules({ trace, rules, onExplain }: { trace: UiRuleTrace; rules: TraceRule[]; onExplain: (key: string) => void }) {
   const groups = kinds.map((kind) => ({ ...kind, rules: rules.filter((rule) => rule.enforcement === kind.value) })).filter((group) => group.rules.length);
+  // Lint rules are one step the agent runs once, so they do not count as rules to review.
+  const lint = rules.filter((rule) => rule.enforcement === "lint").length;
   return (
     <section aria-labelledby="recommended-heading" className="flex flex-col gap-4 border-t border-[#e5e5e5] pt-5">
       <div className="flex flex-col gap-1">
-        <h2 id="recommended-heading" className="text-sm font-medium leading-5">Recommended rules ({rules.length})</h2>
+        <h2 id="recommended-heading" className="text-sm font-medium leading-5">
+          Recommended rules ({rules.length - lint}){lint ? <span className={`font-normal ${secondaryText}`}> · plus a lint step covering {lint} rule{lint === 1 ? "" : "s"}</span> : null}
+        </h2>
         <p className={`text-[13px] leading-[18px] ${secondaryText}`}>Each rule shows why it was picked, its latest verdict and what happened to it, oldest first.</p>
       </div>
       {!rules.length && <p className={`text-[13px] ${secondaryText}`}>No rule matched this change.</p>}
@@ -289,10 +293,78 @@ function RecommendedRules({ trace, rules, onExplain }: { trace: UiRuleTrace; rul
             <h3 className="text-[13px] font-medium leading-5">{group.label} <span className={`font-normal ${secondaryText}`}>({group.rules.length})</span></h3>
             <p className={`text-xs leading-4 ${secondaryText}`}>{kindDescriptions[group.value]}</p>
           </div>
-          <ul className="flex flex-col gap-2">{group.rules.map((rule) => <RuleCard key={rule.key} trace={trace} rule={rule} onExplain={onExplain} />)}</ul>
+          {group.value === "lint"
+            ? <LintStep trace={trace} rules={group.rules} onExplain={onExplain} />
+            : <ul className="flex flex-col gap-2">{group.rules.map((rule) => <RuleCard key={rule.key} trace={trace} rule={rule} onExplain={onExplain} />)}</ul>}
         </section>
       ))}
     </section>
+  );
+}
+
+type LintInstructions = { tool?: string; rule?: string | string[]; files?: string[]; command?: string | null };
+const lintInstructions = (rule: TraceRule) =>
+  (rule.timeline.find((event) => event.kind === "recommended") as Extract<UiRuleTraceEvent, { kind: "recommended" }> | undefined)?.instructions as LintInstructions | undefined;
+
+/** One command per linter over every file its rules cover, as the agent runs them. */
+function lintCommands(rules: TraceRule[]) {
+  const files = new Map<string, Set<string>>();
+  // Instructions without tool and files (older traces) keep their own command.
+  const verbatim = new Set<string>();
+  for (const rule of rules) {
+    const instructions = lintInstructions(rule);
+    if (!instructions?.command) continue;
+    if (!instructions.tool || !instructions.files) { verbatim.add(instructions.command); continue; }
+    const set = files.get(instructions.tool) ?? new Set<string>();
+    instructions.files.forEach((file) => set.add(file));
+    files.set(instructions.tool, set);
+  }
+  const quote = (value: string) => /^[A-Za-z0-9_./@+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
+  const merged = [...files].sort(([a], [b]) => a.localeCompare(b)).map(([tool, set]) => `pnpm exec ${tool} ${[...set].sort().map(quote).join(" ")}`);
+  return [...new Set([...merged, ...verbatim])];
+}
+
+/** The lint tier as the one step the agent runs: the commands once, then each covered rule as a row that opens. */
+function LintStep({ trace, rules, onExplain }: { trace: UiRuleTrace; rules: TraceRule[]; onExplain: (key: string) => void }) {
+  const commands = lintCommands(rules);
+  const tally = (["fail", "pass", "unverified", "not_applicable"] as const)
+    .map((verdict) => [verdict, rules.filter((rule) => rule.verdict === verdict).length] as const).filter(([, count]) => count);
+  const ungraded = rules.filter((rule) => !rule.verdict).length;
+  const labels = { fail: "failed", pass: "passed", unverified: "unverified", not_applicable: "not applicable" } as const;
+  return (
+    <div aria-label="Lint step" role="group" className="flex flex-col gap-3 rounded-lg border border-[#e5e5e5] p-3 text-[13px] leading-[18px]">
+      {commands.length ? (
+        <div className="flex flex-col gap-0.5">
+          <span className={secondaryText}>Run once</span>
+          <ul aria-label="Lint commands" className="flex flex-col gap-0.5">{commands.map((command) => <li key={command} className="bugspray-next-mono break-all">{command}</li>)}</ul>
+        </div>
+      ) : <p className={secondaryText}>No changed file is linted, so there is nothing to run.</p>}
+      <p>{[...tally.map(([verdict, count]) => `${count} ${labels[verdict]}`), ...(ungraded ? [`${ungraded} not graded`] : [])].join(" · ")}</p>
+      <ul aria-label="Rules in the lint step" className="flex flex-col divide-y divide-[#e5e5e5] border-t border-[#e5e5e5]">
+        {rules.map((rule) => <LintRuleRow key={rule.key} trace={trace} rule={rule} onExplain={onExplain} />)}
+      </ul>
+    </div>
+  );
+}
+
+function LintRuleRow({ trace, rule, onExplain }: { trace: UiRuleTrace; rule: TraceRule; onExplain: (key: string) => void }) {
+  const linter = [lintInstructions(rule)?.rule ?? []].flat().join(", ");
+  return (
+    <li className="py-2">
+      <details>
+        <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2">
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2"><RuleLink project={trace.project} rule={rule} />{linter && <code className={`bugspray-next-mono break-all ${secondaryText}`}>{linter}</code>}</span>
+          <span className="flex items-center gap-2"><Tag tone={priorityTones[rule.priority]}>{rule.priority}</Tag><VerdictBadge verdict={rule.verdict} /></span>
+        </summary>
+        <div className="mt-2 flex flex-col gap-3">
+          <p className="break-words">{rule.summary}</p>
+          <InlineWhy rule={rule} />
+          <p className={`break-all text-xs leading-4 ${secondaryText}`}>{setName(rule)}{rule.revisionId ? <> · revision <code className="bugspray-next-mono">{rule.revisionId}</code></> : null}</p>
+          <RuleTimeline trace={trace} rule={rule} />
+          <div><AcornButton variant="ghost" icon={<HelpCircle className="h-3.5 w-3.5" />} label={`Explain ${rule.ruleId}`} onClick={() => onExplain(rule.key)}>Explain</AcornButton></div>
+        </div>
+      </details>
+    </li>
   );
 }
 
@@ -384,6 +456,7 @@ function EventBody({ event }: { event: UiRuleTraceEvent }) {
         <div className="flex flex-col gap-1">
           <span className="flex flex-wrap items-center gap-2">
             <VerdictBadge verdict={event.verdict} />
+            {event.reportedBy === "agent" && <Tag>Reported by the agent</Tag>}
             {event.judge && <span>Clef chose <strong className="font-medium">{event.judge.choice}</strong> with confidence {event.judge.confidence.toFixed(2)} (threshold {event.judge.threshold.toFixed(2)}) · <span className="bugspray-next-mono">{event.judge.model}</span></span>}
           </span>
           {event.reason && <p className="break-words">{event.reason}</p>}

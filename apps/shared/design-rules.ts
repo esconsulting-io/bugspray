@@ -25,7 +25,10 @@ const appliesToSchema = z.object({
   // Open keys: a project's change detection settings name its own surfaces (Acorn uses table, dialog, form, settings, collection, detail).
   surfaces: z.array(surfaceKeySchema).max(6).optional(),
   paths: z.array(z.string().trim().min(1).max(200)).max(12).optional(),
-  css: z.boolean().optional()
+  css: z.boolean().optional(),
+  // any (the default): one matching condition is enough. all: every kind of condition the rule lists (components,
+  // surfaces, paths, css) must match at least once, e.g. a Disclosure on a form, not any form.
+  match: z.enum(["any", "all"]).optional()
 });
 
 const base = {
@@ -116,7 +119,10 @@ export const ruleSelectionChangeSchema = z.strictObject({
   detectionSource: z.strictObject({
     source: z.enum(["project", "default"]),
     preset: z.enum(["acorn"]).nullable(),
-    warning: z.string().max(500).optional()
+    warning: z.string().max(500).optional(),
+    // changed_lines: only components on changed lines, or enclosing them, were detected (whole new files count).
+    // Absent from older scripts, which scanned every changed file in full.
+    scope: z.enum(["changed_lines"]).optional()
   }).optional()
 });
 

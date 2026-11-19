@@ -54,15 +54,15 @@ A missing or invalid project link makes the script exit non-zero with instructio
 
 `get_ui_change_detection` returns `{ project, configured, detection, lintPackages, notices }`. `detection` holds the resolved `componentSources` and `surfaces` map, or `null` when the project has none. `lintPackages` names the packages that the project's lint rules' `introducedIn` refer to. Pass the whole response, or `-` to read it from stdin. If the response's `project` differs from the project link's, the script notes it on stderr; call `get_ui_change_detection` again with the linked project.
 
-- `components`: the components the changed files render or import, per each component source. A source matches named imports from a package matching one of its `packages` patterns (`*` matches any characters), without its `namePrefix`. When `namePrefix` is set, imports without it are ignored; when it is null, every PascalCase named import counts. With a `tagPrefix`, the source also matches `<{Prefix}X>` and `<{prefix}-x>` tags. Type-only imports do not count. The whole file counts, not just the changed lines. With the Acorn preset, `<AcornButton>`, `<acorn-button>` and `AcornButton` from an `@esconsulting-io/acorn-ui-*` package are all `Button`.
+- `components`: the components the changed files render or import, per each component source. A source matches named imports from a package matching one of its `packages` patterns (`*` matches any characters), without its `namePrefix`. When `namePrefix` is set, imports without it are ignored; when it is null, every PascalCase named import counts. With a `tagPrefix`, the source also matches `<{Prefix}X>` and `<{prefix}-x>` tags. Type-only imports do not count. Only components on changed lines count, plus the elements that enclose a changed line, so editing the text inside a dialog still counts the dialog. A new file counts in full. Example tags in comments are ignored. With the Acorn preset, `<AcornButton>`, `<acorn-button>` and `AcornButton` from an `@esconsulting-io/acorn-ui-*` package are all `Button`.
 - `surfaces`: derived from components with the detection's surface map (Acorn: `Table` → `table`, `ConfirmationDialog` → `dialog`, `Switch` → `settings`, and so on).
 - `styleChanged`: a changed `.vue` or `.svelte` file's diff touches its `<style>` block.
 - `screen` (optional): `{ name, file? }` from `--screen` and `--screen-file`. `name` is a route path or page name of 1 to 200 characters, such as `/knowledge-base`. The script rejects URLs and localhost addresses; pass the route path instead. `file` is the screen's main file, repository-relative, and must be a changed file or exist in the repository. Rule traces are grouped by `screen.name`.
 - `detections` (optional): up to 200 `{ kind, name, via?, file, line, match }` entries saying where each component, surface and style change was found. `kind` is `component`, `surface` or `style`. `line` is 1-based and `match` is the matched snippet, at most 120 characters: `<AcornButton>`, `<acorn-confirmation-dialog>`, or the import specifier such as `import { AcornButton }`; other component sources use their own tag prefix. The script keeps the first 3 locations per component in sorted file order. A surface points at the first location of the component that implied it, named in `via`. A style detection points at the first changed `<style>` line, or the `<style>` line of an untracked file. Detections only feed traces; selection still uses `components`, `surfaces` and `styleChanged`.
 - `lintPackages`: each named lint package's installed version, read from the lockfile, then `node_modules`, then the lowest version a `package.json` range allows. A range without a version, such as `workspace:*`, is reported as written and treated as unknown. `version: null` with `source: "missing"` means the package is not declared.
-- `detectionSource`: how the components and surfaces were detected (`detections` says where). `source: "project"` when settings were passed. Without them, or when `detection` is `null`, the script uses the built-in Acorn preset, prints a warning naming the linked project and the `get_ui_change_detection` call to make, and reports `source: "default"` with that `warning`. `select_ui_rules` repeats it as a notice.
+- `detectionSource`: how the components and surfaces were detected (`detections` says where). `scope: "changed_lines"` marks a description limited to changed lines; older copies of the script scanned whole files and omit it. `source: "project"` when settings were passed. Without them, or when `detection` is `null`, the script uses the built-in Acorn preset, prints a warning naming the linked project and the `get_ui_change_detection` call to make, and reports `source: "default"` with that `warning`. `select_ui_rules` repeats it as a notice.
 
-`appliesTo` conditions are OR-ed: a rule applies when any listed path, component or surface matches, or when it sets `css` and a stylesheet or `<style>` block changed. A rule without conditions applies to every change.
+`appliesTo` conditions are OR-ed: a rule applies when any listed path, component or surface matches, or when it sets `css` and a stylesheet or `<style>` block changed. A rule without conditions applies to every change. A rule that sets `match: "all"` needs every kind of condition it lists to match at least once: with `components: ["Disclosure"]` and `surfaces: ["form", "settings"]` it applies to a Disclosure on a form, not to any form.
 
 ```ts
 await client.callTool({ name: "select_ui_rules", arguments: {
@@ -74,16 +74,20 @@ await client.callTool({ name: "select_ui_rules", arguments: {
 
 `select_ui_rules` and `review_ui` take an optional top-level `repository`: the `owner/name` whose project link named `project`. It is not `manifests[].repository`, which names the repository a rule set is bound to. Bugspray records each repository, lowercased, with when it was last seen against the project; `list_ui_review_projects` returns up to 10 as `repositories`, most recent first, and Settings → UI review shows them. An unknown `project` is refused with an error that names `.bugspray/ui-review.json` and lists the available keys.
 
-The response groups the selected rules by tier and returns a `traceId` for the [rule trace](#rule-traces) it recorded. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions:
+The response groups the selected rules by tier and returns a `traceId` for the [rule trace](#rule-traces) it recorded. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions.
+
+The lint tier is one step, `lint`: `commands` holds one command per linter over every file its rules cover, `upgrades` lists package upgrades to run first, and `rules` counts the lint rules covered. Run each command once. `tiers.lint` lists the covered rules without commands of their own.
 
 | Tier | Instructions | Who checks |
 | --- | --- | --- |
-| `lint` | `tool`, `rule`, the matching changed `files`, and a `command` such as `pnpm exec stylelint src/app.css`. `status: "upgrade_required"` adds `upgrade` (`package`, `installed`, `required`, `command`) | You, locally. Bugspray does not run lint. |
+| `lint` | `tool` and the linter `rule`; the command is in the `lint` step. `status: "upgrade_required"` adds `upgrade` (`package`, `installed`, `required`, `command`) | You, locally, through the lint step. Bugspray does not run lint. |
 | `probe` | `probeId`, `helperVersion`, the locators to `supply`, and the stamped `observations` the helper records | Bugspray's helper measures; `review_ui` decides |
 | `judge` | `criterion`, `requiredText` IDs, optional `requiredImages` and `appliesWhen` | Cloudflare Clef via `review_ui` |
 | `agent` | `check`: what to inspect in the rendered flow | You. Report it with evidence. |
 
 A lint rule is `upgrade_required` when its `lint.introducedIn` names a package that the change reports as missing or older. That package cannot report the rule, so `review_ui` reports it `unverified` rather than delegating it. Run `upgrade.command`, then describe the change and select again.
+
+Before collecting evidence, read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason that cites the diff. Never dismiss a rule because it is hard to check. Matching stays deterministic and errs toward recall; dismissal is the agent's judgment, and the trace records it as such.
 
 `collect` lists every observation, text ID and image ID to gather. A probe ID without a Bugspray helper is reported as `canonical: false`, and `review_ui` marks that rule unverified.
 
@@ -124,11 +128,16 @@ await client.callTool({ name: "review_ui", arguments: {
 
 ### Review
 
-`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
+`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Two optional inputs carry what the agent did itself, and each becomes a verdict marked `reportedBy: "agent"`:
+
+- `lint`: `[{ tool, failingRules }]`, the linter rule names each run reported, or an empty list when it was clean. The lint rules that tool covers pass or fail. A tool left out keeps its rules delegated, and an `upgrade_required` rule stays unverified.
+- `dismissed`: `[{ ruleId, ruleSet?, reason }]` for probe, judge and agent rules the change cannot affect. Each is recorded `not_applicable` with the reason and is not evaluated. A lint rule cannot be dismissed: the linter decides. A dismissal that names no selected rule comes back as a notice.
+
+Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
 - `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, a lint rule whose package needs an upgrade, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
-- `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false.
+- `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false, or a rule the agent dismissed.
 
 Clef receives only each rule's required text, as `state`. Element screenshots go to Clef only when a rule lists `requiredImages`. Use synthetic or shareable data for any text or image you submit. The review has no finding or PR side effects.
 
