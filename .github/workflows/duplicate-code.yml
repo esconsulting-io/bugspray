@@ -27,7 +27,7 @@ concurrency:
 jobs:
   jscpd-scoped-i3:
     name: jscpd scoped i3
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 10
 
     steps:

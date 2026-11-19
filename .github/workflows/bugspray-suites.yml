@@ -34,7 +34,7 @@ jobs:
   registered-suites:
     if: inputs.profile == 'bugspray' && github.ref == 'refs/heads/main'
     name: registered-suites
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
