@@ -19,6 +19,7 @@ import {
   OverflowMenu,
   PageHeading,
   SavedSnapshot,
+  SearchField,
   SelectControl,
   ShellHeader,
   Tag,
@@ -153,6 +154,27 @@ function matchesFilters(item: ProjectDesignRule, filters: Record<FilterKey, stri
     && (!filters.surface || Boolean(rule.appliesTo?.surfaces?.includes(filters.surface)));
 }
 
+/** The text a search looks through: what the rule asks, how it is checked, and the components and surfaces it names. */
+function searchableText(rule: DesignRule) {
+  const checked = (() => {
+    switch (rule.enforcement) {
+      case "lint": return [rule.lint.tool, ...([] as string[]).concat(rule.lint.rule)];
+      case "probe": return [rule.probe.steps];
+      case "judge": return [rule.judge.criterion, rule.judge.appliesWhen ?? ""];
+      case "agent": return [rule.agent.check];
+    }
+  })();
+  return [rule.id, rule.summary, ...checked, ...(rule.appliesTo?.components ?? []), ...(rule.appliesTo?.surfaces ?? [])].join("\n").toLowerCase();
+}
+
+/** A rule matches when any word of the query appears in its searchable text, ignoring case. */
+function matchesSearch(item: ProjectDesignRule, query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = searchableText(item.rule);
+  return words.some((word) => text.includes(word));
+}
+
 const ruleColumns = [
   { label: "Rule" }, { label: "Priority", width: "84px" }, { label: "Kind", width: "104px" }, { label: "Applies to", width: "20%" },
   { label: "Source", width: "16%" }, { label: "Rule set", width: "150px" }, { label: "Open", width: "44px", hidden: true }
@@ -163,14 +185,25 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
   const navigate = useNavigate();
   const [creating, setCreating] = useState(false);
   const filters = Object.fromEntries(FILTERS.map((key) => [key, params.get(key) ?? ""])) as Record<FilterKey, string>;
-  const filtered = FILTERS.some((key) => filters[key]);
-  const visible = list.items.filter((item) => matchesFilters(item, filters));
+  const query = params.get("q") ?? "";
+  const [searchDraft, setSearchDraft] = useState(query);
+  const selectFiltered = FILTERS.some((key) => filters[key]);
+  const filtered = selectFiltered || Boolean(query);
+  const visible = list.items.filter((item) => matchesFilters(item, filters) && matchesSearch(item, query));
   const components = [...new Set(list.items.flatMap((item) => item.rule.appliesTo?.components ?? []))].sort();
   const otherSurfaces = [...new Set(list.items.flatMap((item) => item.rule.appliesTo?.surfaces ?? []))].filter((surface) => !builtInSurfaces.includes(surface)).sort();
   const surfaceOptions = [...builtInSurfaces, ...otherSurfaces];
   const hiddenCount = list.items.filter((item) => item.hiddenBy).length;
   const setFilter = (key: FilterKey, value: string) => setParams((current) => editedSearchParams(current, (next) => { if (value) next.set(key, value); else next.delete(key); }));
   const clearFilters = () => setParams((current) => editedSearchParams(current, (next) => FILTERS.forEach((key) => next.delete(key))));
+  const clearSearch = () => { setSearchDraft(""); setParams((current) => editedSearchParams(current, (next) => next.delete("q"))); };
+  // Keep the box in step with back/forward navigation, and debounce typing into the URL without a history entry per keystroke.
+  useEffect(() => { setSearchDraft(query); }, [query]);
+  useEffect(() => {
+    if (searchDraft.trim() === query.trim()) return;
+    const timer = window.setTimeout(() => setParams((current) => editedSearchParams(current, (next) => { if (searchDraft.trim()) next.set("q", searchDraft.trim()); else next.delete("q"); }), { replace: true }), 300);
+    return () => window.clearTimeout(timer);
+  }, [searchDraft, query, setParams]);
   const linkFor = (key: RuleKey) => `?${editedSearchParams(params, (next) => { next.set("project", list.project.key); next.set("set", key.ruleSet); next.set("rule", key.ruleId); next.delete("revision"); })}`;
   const ruleLink = (item: ProjectDesignRule) => linkFor({ ruleSet: item.ruleSet.id, ruleId: item.rule.id });
   const projectChoice = projects.projects.length > 1 && (
@@ -196,11 +229,20 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
       )}
 
       <acorn-filter-bar style={{ gap: 8 }}>
+        <SearchField
+          className="w-[260px] shrink-0"
+          name="q"
+          aria-label="Search rules"
+          placeholder="Search rules"
+          maxLength={200}
+          value={searchDraft}
+          onChange={(event) => setSearchDraft(event.target.value)}
+        />
         <FilterSelect label="Kind" value={filters.kind} options={[{ value: "", label: "All kinds" }, ...kinds]} onChange={(value) => setFilter("kind", value)} />
         <FilterSelect label="Priority" value={filters.priority} options={[{ value: "", label: "All priorities" }, ...priorities.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("priority", value)} />
         <FilterSelect label="Component" value={filters.component} options={[{ value: "", label: "All components" }, ...components.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("component", value)} />
         <FilterSelect label="Surface" value={filters.surface} options={[{ value: "", label: "All surfaces" }, ...surfaceOptions.map((value) => ({ value, label: value }))]} onChange={(value) => setFilter("surface", value)} />
-        {filtered && <AcornButton variant="ghost" onClick={clearFilters}>Clear filters</AcornButton>}
+        {selectFiltered && <AcornButton variant="ghost" onClick={clearFilters}>Clear filters</AcornButton>}
         <span slot="actions" className={`text-[13px] ${secondaryText}`} aria-live="polite">{filtered ? `${visible.length} of ${list.items.length} rules` : `${list.items.length} rules`}</span>
       </acorn-filter-bar>
 
@@ -211,10 +253,15 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
           {canEdit && <acorn-button slot="actions" variant="secondary" size="sm"><button type="button" onClick={() => setCreating(true)}><Plus aria-hidden="true" className="h-3.5 w-3.5" />New rule</button></acorn-button>}
         </acorn-empty-state>
       ) : !visible.length ? (
-        <acorn-empty-state variant="panel">
-          <h2 slot="heading" className="text-sm font-medium">No rules match these filters</h2>
-          <p slot="description" className={`text-sm ${secondaryText}`}>Filters check kind, priority, components and surfaces.</p>
-          <acorn-button slot="actions" variant="secondary" size="sm"><button type="button" onClick={clearFilters}>Clear filters</button></acorn-button>
+        <acorn-empty-state variant="panel" aria-label="No matching rules">
+          <h2 slot="heading" className="text-sm font-medium">{query ? `No rules match “${query}”` : "No rules match these filters"}</h2>
+          <p slot="description" className={`text-sm ${secondaryText}`}>
+            {query
+              ? `Search looks through rule IDs, summaries, how each rule is checked, and its components and surfaces${selectFiltered ? ", within the filters you chose" : ""}.`
+              : "Filters check kind, priority, components and surfaces."}
+          </p>
+          {query && <acorn-button slot="actions" variant="secondary" size="sm"><button type="button" onClick={clearSearch}>Clear search</button></acorn-button>}
+          {selectFiltered && <acorn-button slot="actions" variant={query ? "ghost" : "secondary"} size="sm"><button type="button" onClick={clearFilters}>Clear filters</button></acorn-button>}
         </acorn-empty-state>
       ) : (
         <ManagementTable caption={`Design rules for ${list.project.name}`} minWidth="1040px" columns={ruleColumns}>{visible.map((item) => (

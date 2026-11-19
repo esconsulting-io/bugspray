@@ -395,6 +395,7 @@ async function mockFlow(base: string, page: Page) {
   await expect(table.getByRole("row")).toHaveCount(3);
   await shoot(page, "rules-filtered");
   await page.getByRole("button", { name: "Clear filters" }).click();
+  await rulesSearchFlow(page, table);
 
   // Edit with a validation error, then an instant save that creates a revision.
   await table.getByRole("link", { name: "dialogs/primary-action" }).first().click();
@@ -484,6 +485,63 @@ async function mockFlow(base: string, page: Page) {
   await expect(page.getByRole("dialog", { name: "Edit project" }).getByLabel("Contents of .bugspray/ui-review.json")).toBeVisible();
   await assertNoAddedOverflow(page, "Project dialog", shellOverflow);
   await shoot(page, "settings-narrow-project-dialog");
+}
+
+/** Text search: any query word matches, it narrows within the filters, survives a reload in `q`, and clears from the empty state. */
+async function rulesSearchFlow(page: Page, table: Locator) {
+  const search = page.getByRole("searchbox", { name: "Search rules" });
+  const rows = table.getByRole("row");
+  const count = page.getByText(/^\d+ of 5 rules$/);
+  const hiddenNote = page.getByText("1 rule is hidden because a higher-precedence set defines the same rule ID.");
+
+  // The ID and probe steps both say escape; only one rule does.
+  await search.fill("ESCAPE");
+  await expect(page).toHaveURL(/[?&]q=ESCAPE/);
+  await expect(rows).toHaveCount(2);
+  await expect(table).toContainText("dialogs/escape-closes");
+  await expect(count).toHaveText("1 of 5 rules");
+  // The lint tool is searched, though the table never shows it.
+  await search.fill("stylelint");
+  await expect(rows).toHaveCount(2);
+  await expect(table).toContainText("color/no-raw-hex");
+  // Any word matches: these two words come from different rules.
+  await search.fill("stylelint numeric");
+  await expect(rows).toHaveCount(3);
+  await expect(table).toContainText("tables/numeric-alignment");
+  // An agent check's words count too.
+  await search.fill("columns");
+  await expect(rows).toHaveCount(2);
+  await expect(table).toContainText("tables/numeric-alignment");
+
+  // Combined with a filter, both must hold; the hidden duplicate still matches and the hidden note is unchanged.
+  await search.fill("dialog");
+  await expect(rows).toHaveCount(4);
+  await choose(page, page, "Kind", "Judge");
+  await expect(page).toHaveURL(/kind=judge/);
+  await expect(page).toHaveURL(/[?&]q=dialog/);
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "App dialogs end with a verb." })).toContainText("Hidden by core");
+  await expect(hiddenNote).toBeVisible();
+  await expect(count).toHaveText("2 of 5 rules");
+  await shoot(page, "rules-search-filtered");
+
+  // q survives a reload and fills the box again.
+  await page.reload();
+  await expect(search).toHaveValue("dialog");
+  await expect(rows).toHaveCount(3);
+
+  // No match: the empty state offers to clear the search, which keeps the Kind filter.
+  await search.fill("no-such-rule");
+  const empty = page.locator("acorn-empty-state");
+  await expect(empty).toContainText("No rules match “no-such-rule”");
+  await shoot(page, "rules-search-empty");
+  await empty.getByRole("button", { name: "Clear search" }).click();
+  await expect(page).not.toHaveURL(/[?&]q=/);
+  await expect(search).toHaveValue("");
+  await expect(rows).toHaveCount(3);
+  await page.getByRole("button", { name: "Clear filters" }).first().click();
+  await expect(rows).toHaveCount(6);
+  await expect(page).not.toHaveURL(/kind=|[?&]q=/);
 }
 
 /** Captures a whole dialog: a tall viewport first, so its scrolling body is not cut off. */
