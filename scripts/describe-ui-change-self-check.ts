@@ -280,6 +280,14 @@ try {
   const bare = describe(acmeRepo, acme);
   assert.deepEqual(pick(bare.change), pick(custom.change));
   assert.equal(bare.change.lintPackages, undefined);
+  // Example tags in comments are not usages: script comments, HTML comments, and a skill's own documented examples.
+  const commented = repo({}, {
+    "src/Notes.vue": "<template>\n  <!-- <AcornDialog> was here -->\n  <p>Don't // stop</p>\n  <AcornSwitch />\n</template>\n<script setup lang=\"ts\">\n// import { AcornTable } from \"@esconsulting-io/acorn-ui-vue\";\nconst label = \"<AcornPanel> in a string\";\n</script>\n",
+    ".agents/skills/review/scripts/describe.mjs": "// Matches `<AcornButton>` and `<acorn-confirmation-dialog>`.\n/* import { AcornDrawer } from \"@esconsulting-io/acorn-ui-vue\" */\nexport const x = 1;\n"
+  });
+  const commentedChange = describe(commented).change;
+  assert.deepEqual(commentedChange.components, ["Panel", "Switch"]);
+  assert.deepEqual(commentedChange.surfaces, ["settings"]);
   // A namePrefix drops imports without it.
   assert.deepEqual([...componentsIn(`import { AcmeGrid, Modal } from "@acme/ui";`, { ...acme, componentSources: [{ packages: ["@acme/*"], tagPrefix: null, namePrefix: "Acme" }] }) as Set<string>], ["Grid"]);
 
