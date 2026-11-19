@@ -154,7 +154,7 @@ function matchesFilters(item: ProjectDesignRule, filters: Record<FilterKey, stri
     && (!filters.surface || Boolean(rule.appliesTo?.surfaces?.includes(filters.surface)));
 }
 
-/** The text a search looks through: what the rule asks, how it is checked, and the components and surfaces it names. */
+/** The text a search looks through: what the rule asks and its plain-English explanation, how it is checked, and the components and surfaces it names. */
 function searchableText(rule: DesignRule) {
   const checked = (() => {
     switch (rule.enforcement) {
@@ -164,7 +164,7 @@ function searchableText(rule: DesignRule) {
       case "agent": return [rule.agent.check];
     }
   })();
-  return [rule.id, rule.summary, ...checked, ...(rule.appliesTo?.components ?? []), ...(rule.appliesTo?.surfaces ?? [])].join("\n").toLowerCase();
+  return [rule.id, rule.summary, rule.explanation ?? "", ...checked, ...(rule.appliesTo?.components ?? []), ...(rule.appliesTo?.surfaces ?? [])].join("\n").toLowerCase();
 }
 
 /** A rule matches when any word of the query appears in its searchable text, ignoring case. */

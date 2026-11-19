@@ -702,6 +702,12 @@ async function explanationFlow(base: string, page: Page, fake: DesignRuleFake) {
   await expect(row(probeRule.id)).toContainText(probeExplanation);
   await expect(row(probeRule.id)).not.toContainText(probeRule.summary);
   await expect(row(lintRule.id)).toContainText(/Use color tokens/);
+  // Search also reads the explanation: "stuck" appears nowhere else.
+  await page.getByRole("searchbox", { name: "Search rules" }).fill("stuck");
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(row(probeRule.id)).toBeVisible();
+  await page.getByRole("searchbox", { name: "Search rules" }).fill("");
+  await expect(row(lintRule.id)).toBeVisible();
 
   await row(probeRule.id).getByRole("link", { name: probeRule.id }).click();
   const content = page.getByRole("region", { name: "Rule content" });
