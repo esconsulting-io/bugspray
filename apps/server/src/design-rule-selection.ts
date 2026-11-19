@@ -272,8 +272,9 @@ function instructionsFor(rule: DesignRule, files: string[]): Record<string, unkn
         criterion: rule.judge.criterion,
         requiredText: rule.judge.requiredText,
         ...(rule.judge.requiredImages ? { requiredImages: rule.judge.requiredImages } : {}),
+        ...(rule.judge.requiredStates ? { requiredStates: rule.judge.requiredStates } : {}),
         ...(rule.judge.appliesWhen ? { appliesWhen: rule.judge.appliesWhen } : {}),
-        check: "Collect each listed visible text ID with capture.readText (and images with capture.readImage), then submit to review_ui for Clef."
+        check: `Collect each example on screen separately with capture.readCopy(instance, location, parts, actions): every listed text ID${rule.judge.requiredStates ? " and the listed control states" : ""} for that example, visible copy only. Use capture.readText for text that appears once${rule.judge.requiredImages ? ", and capture.readImage for images" : ""}. Then submit to review_ui for Clef, which grades each example on its own.`
       };
     case "agent":
       return { check: rule.agent.check, note: "Not machine-checked. Inspect the rendered flow and report your judgment with evidence." };

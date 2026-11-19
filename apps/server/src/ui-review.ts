@@ -16,11 +16,34 @@ import type { DesignRules } from "./design-rule-types.js";
 import { writeStructuredError } from "./observability.js";
 import type { TraceEventInput, TraceReviewInput, UiRuleTraces } from "./ui-rule-traces.js";
 import { loadDatabaseManifests, loadProjectManifests, type ManifestReader } from "./ui-review-manifests.js";
+import { buildUiReviewFeedback } from "./ui-review-feedback.js";
 
 export const CLEF_MODEL = "@cf/cloudflare/clef";
 export const DEFAULT_CLEF_MIN_CONFIDENCE = 0.7;
 const verdictSchema = z.enum(["pass", "fail", "unverified"]);
 type Verdict = z.infer<typeof verdictSchema> | "not_applicable";
+/**
+ * Why a check is unfinished, as far as Bugspray knows it. `missing_evidence`: a required piece of text, state, image
+ * or stamped observation was not submitted or could not be used. `low_confidence`: Clef answered, but its confidence
+ * (or its answer to the rule's condition) was below the project's threshold. `model_undecided`: Clef chose its
+ * "evidence is insufficient" option. `check_unavailable`: Bugspray could not run the check (no helper, Clef down,
+ * timed out or malformed, a lint package to upgrade, too many examples). Reasons state the known cause only; Bugspray
+ * never guesses why Clef was uncertain.
+ */
+export type UnverifiedBecause = "missing_evidence" | "low_confidence" | "model_undecided" | "check_unavailable";
+// `explanation` is the same cause in plain words for the feedback; `reason` keeps the technical detail.
+const unverified = (because: UnverifiedBecause, reason: string, extra: Record<string, unknown> & { explanation?: string } = {}) =>
+  ({ verdict: "unverified" as const, unverifiedBecause: because, reason, ...extra });
+const unavailable = {
+  model: "The judging model is unavailable.", timeout: "The judging model timed out.", invalid: "The judging model returned an unusable answer.",
+  failed: "The request to the judging model failed.", helper: "Bugspray has no automated helper for this check yet.",
+  drift: "The rule's expected behavior does not match Bugspray's helper, so the measurement cannot be trusted.",
+  lint: "The installed lint package is too old to report this rule.", evaluable: "Bugspray cannot evaluate this kind of rule.",
+  limit: "There were more examples than one review judges; review the rest separately."
+};
+const probeEvidence = "The automated helper's measurement is missing or could not be used.";
+/** Judge rules grade at most this many examples (label/helper pairs, repeated messages) per review. */
+export const MAX_JUDGED_EXAMPLES = 8;
 
 // https://developers.cloudflare.com/workers-ai/models/clef/ (schema-input.json / schema-output.json)
 type ClefQuestion =
@@ -84,7 +107,9 @@ const factFailures: Record<string, string> = {
   reachedByTab: "The target was not reached with the Tab key, so keyboard activation was not exercised."
 };
 
-type JudgeSpec = { criterion: string; requiredText: string[]; requiredImages?: string[]; appliesWhen?: string };
+type JudgeSpec = {
+  criterion: string; requiredText: string[]; requiredImages?: string[]; requiredStates?: { id: string; state: string }[]; appliesWhen?: string;
+};
 
 export async function reviewUi(input: UiReviewInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
   const project = await resolveProject(configuration, input.project);
@@ -112,6 +137,8 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       criterion: rule.criterion,
       source: rule.source,
       method: rule.method,
+      ...(rule.priority ? { priority: rule.priority } : {}),
+      ...(rule.feedback ? { feedback: rule.feedback } : {}),
       ...await evaluateConfiguredRule(rule, evidence, judge)
     })));
   }
@@ -121,6 +148,8 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
   let delegated: { lint: SelectedRule[]; agent: SelectedRule[] } | undefined;
   let ruleSources: ReturnType<typeof describeSources> = [];
   let traceId = input.traceId;
+  // How each manifest rule's failure reads in the feedback: its feedback extension and plain-English explanation.
+  let ruleText = { feedback: new Map<string, DesignRule["feedback"]>(), explanations: new Map<string, string>() };
   if (project.hasRuleSources && (input.change || input.ruleIds)) {
     const loaded = await project.load(input.manifests, deps.readManifest);
     notices.push(...loaded.notices);
@@ -144,13 +173,15 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     manifestResults = upgradeRequired.map(selected => {
       const { instructions, ...summary } = selected;
       const upgrade = instructions.upgrade as LintUpgrade;
-      const outcome = { verdict: "unverified" as const, evidence: [], upgrade,
+      const outcome = { verdict: "unverified" as const, unverifiedBecause: "check_unavailable" as const, explanation: unavailable.lint, evidence: [], upgrade,
         reason: `${upgrade.package} ${upgrade.installed === null ? "is not installed" : `${upgrade.installed} is installed`} but ${upgrade.required} or newer is required to report this rule. Run \`${upgrade.command}\`, then lint again.` };
       // Recorded like any other unverified verdict, never as delegated: the installed lint package cannot report it.
       graded.push({ consideration: consideration(selected), verdict: outcome.verdict, events: [traceVerdict(outcome, selected.revisionId)] });
       return { ...summary, ...outcome };
     });
     const rules = indexRules(loaded.manifests);
+    ruleText = { feedback: new Map([...rules].map(([id, rule]) => [id, rule.feedback])),
+      explanations: new Map([...rules].flatMap(([id, rule]) => rule.explanation ? [[id, rule.explanation] as const] : [])) };
     // Reported by the agent: lint runs it made and rules it dismissed. Recorded as verdicts, marked reportedBy agent.
     const reported = (selected: SelectedRule, outcome: { verdict: Verdict; reason: string }) => {
       const { instructions: _instructions, ...summary } = selected;
@@ -175,7 +206,7 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       const { instructions: _instructions, ...summary } = selected;
       const outcome: Record<string, unknown> = rule.enforcement === "probe"
         ? evaluateCanonicalProbe(rule, evidence)
-        : rule.enforcement === "judge" ? await judge(rule.judge) : { verdict: "unverified", reason: "Not evaluable.", evidence: [] };
+        : rule.enforcement === "judge" ? await judge(rule.judge) : unverified("check_unavailable", "Not evaluable.", { evidence: [], explanation: unavailable.evaluable });
       graded.push({ consideration: consideration(selected), verdict: outcome.verdict as Verdict,
         events: [...rule.enforcement === "probe" || rule.enforcement === "judge" ? [traceEvidence(rule, evidence, selected.revisionId)] : [], traceVerdict(outcome, selected.revisionId)] });
       return { ...summary, ...outcome };
@@ -206,6 +237,8 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     ...(ruleSources.length ? { ruleSources } : {}),
     clefMinConfidence: minConfidence,
     notices,
+    // Plain-language feedback first; results below keep the rule IDs, verdicts, scores and evidence.
+    feedback: buildUiReviewFeedback({ results: [...configured, ...manifestResults], delegated, ruleText, reviewer: input.reviewerRecommendations, notices }),
     results: [...configured, ...manifestResults],
     ...(delegated ? { delegated } : {}),
     ...(traceId ? { traceId } : {})
@@ -221,11 +254,12 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
   }
   const loaded = await project.load(input.manifests, deps.readManifest);
   const selection = selectDesignRules(loaded.manifests, input.change);
-  const collect = { observations: new Set<string>(), text: new Set<string>(), images: new Set<string>() };
+  const collect = { observations: new Set<string>(), text: new Set<string>(), images: new Set<string>(), states: new Map<string, { id: string; state: string }>() };
   for (const rule of selection.probe) for (const id of (rule.instructions.observations as string[] | undefined) ?? []) collect.observations.add(id);
   for (const rule of selection.judge) {
     for (const id of rule.instructions.requiredText as string[]) collect.text.add(id);
     for (const id of (rule.instructions.requiredImages as string[] | undefined) ?? []) collect.images.add(id);
+    for (const item of (rule.instructions.requiredStates as { id: string; state: string }[] | undefined) ?? []) collect.states.set(`${item.id}:${item.state}`, item);
   }
   const traceId = deps.traces && await deps.traces.create({ project: project.id, origin: "select", screen: input.change.screen ?? null,
     change: traceChange(input.change), considerations: traceOrder(selection) });
@@ -239,8 +273,8 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     // The lint tier as one step to run once; tiers.lint lists the rules it covers without per-rule commands.
     lint: lintStep(selection.lint),
     tiers: { lint: selection.lint.map(slimLint), probe: selection.probe, judge: selection.judge, agent: selection.agent },
-    collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images] },
-    next: `${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text and images in your local browser, then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+    collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images], states: [...collect.states.values()] },
+    next: `${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
   };
 }
 
@@ -418,7 +452,10 @@ function traceEvidence(rule: Extract<DesignRule, { enforcement: "probe" | "judge
   }
   const text = rule.judge.requiredText.filter(id => evidence.text.some(item => item.id === id));
   const images = (rule.judge.requiredImages ?? []).filter(id => evidence.images?.some(item => item.id === id));
-  const missing = [...rule.judge.requiredText, ...rule.judge.requiredImages ?? []].filter(id => !text.includes(id) && !images.includes(id));
+  const states = (rule.judge.requiredStates ?? []).map(item => `${item.id}:${item.state}`);
+  const measured = new Set((evidence.states ?? []).filter(item => item.value !== null).map(item => `${item.id}:${item.state}`));
+  const missing = [...rule.judge.requiredText, ...rule.judge.requiredImages ?? []].filter(id => !text.includes(id) && !images.includes(id))
+    .concat(states.filter(state => !measured.has(state)));
   return { kind: "evidence", revisionId, observations: [], text, images, ...(missing.length ? { missing } : {}) };
 }
 
@@ -432,44 +469,46 @@ function traceVerdict(outcome: Record<string, unknown>, revisionId: string | nul
 
 async function evaluateConfiguredRule(rule: UiReviewRule, evidence: UiReviewEvidence, judge: (spec: JudgeSpec) => Promise<Record<string, unknown>>) {
   if (rule.method === "unsupported") {
-    return { verdict: "unverified", reason: rule.reason, evidence: [] };
+    return unverified("check_unavailable", rule.reason, { evidence: [], explanation: rule.reason });
   }
   if (rule.method === "browser") {
     // Configured browser probes compare observations the agent measured itself.
     const measurements = rule.probes.map(expected => {
       const observed = evidence.observations.find(observation => observation.id === expected.id);
-      if (!observed) return { expected, verdict: "unverified" as const, reason: "The required observation is missing." };
+      if (!observed) return { expected, ...unverified("missing_evidence", "The required observation is missing.", { explanation: probeEvidence }) };
       return { expected, observed, ...compareObservation(expected, observed) };
     });
-    return { measurement: "agent-reported", verdict: combine(measurements), evidence: measurements };
+    return { measurement: "agent-reported", ...combined(measurements), evidence: measurements };
   }
   return judge(rule);
 }
 
 /** Canonical probe rules accept only observations a Bugspray helper stamped with a supported version. */
-export function evaluateCanonicalProbe(rule: Extract<DesignRule, { enforcement: "probe" }>, evidence: UiReviewEvidence) {
+type ProbeOutcome = { measurement: "canonical"; verdict: Verdict; reason?: string; unverifiedBecause?: UnverifiedBecause; evidence: unknown[]; [key: string]: unknown };
+
+export function evaluateCanonicalProbe(rule: Extract<DesignRule, { enforcement: "probe" }>, evidence: UiReviewEvidence): ProbeOutcome {
   const id = rule.probe.id;
   if (!isCanonicalProbe(id)) {
-    return { measurement: "canonical", verdict: "unverified", reason: `Bugspray ships no canonical helper for probe ${id}.`, evidence: [] };
+    return { measurement: "canonical", ...unverified("check_unavailable", `Bugspray ships no canonical helper for probe ${id}.`, { explanation: unavailable.helper }), evidence: [] };
   }
   const canonical = canonicalProbes[id];
   if (rule.probe.expect && !sameExpectations(rule.probe.expect, canonical.expect)) {
-    return { measurement: "canonical", verdict: "unverified", evidence: [], expected: canonical.expect,
-      reason: `The manifest's expectation for ${id} differs from Bugspray's canonical helper v${canonical.version}. Align the manifest or the helper.` };
+    return { measurement: "canonical", evidence: [], expected: canonical.expect,
+      ...unverified("check_unavailable", `The manifest's expectation for ${id} differs from Bugspray's canonical helper v${canonical.version}. Align the manifest or the helper.`, { explanation: unavailable.drift }) };
   }
   const measurements = canonical.expect.map(expectation => {
     const observationId = probeObservationId(id, expectation.observation);
     const expected = { id: observationId, state: expectation.state, before: expectation.before, after: expectation.after };
     const observed = evidence.observations.find(observation => observation.id === observationId);
-    if (!observed) return { expected, verdict: "unverified" as const, reason: `Run the ${id} helper; observation ${observationId} is missing.` };
+    if (!observed) return { expected, ...unverified("missing_evidence", `Run the ${id} helper; observation ${observationId} is missing.`, { explanation: probeEvidence }) };
     const stampReason = !observed.probe ? "The observation was not produced by a Bugspray canonical probe helper."
       : observed.probe.id !== id ? `The observation was stamped by probe ${observed.probe.id}, not ${id}.`
       : observed.probe.version !== canonical.version ? `Probe helper v${observed.probe.version} is not the supported v${canonical.version}; update the helper.`
       : factReason(observationId, observed.probe.facts);
-    if (stampReason) return { expected, observed, verdict: "unverified" as const, reason: stampReason };
+    if (stampReason) return { expected, observed, ...unverified("missing_evidence", stampReason, { explanation: probeEvidence }) };
     return { expected, observed, ...compareObservation(expected, observed) };
   });
-  return { measurement: "canonical", helperVersion: canonical.version, verdict: combine(measurements), evidence: measurements };
+  return { measurement: "canonical", probeId: id, helperVersion: canonical.version, ...combined(measurements), evidence: measurements };
 }
 
 function factReason(observationId: string, facts: Record<string, unknown> | undefined) {
@@ -489,34 +528,114 @@ function compareObservation(expected: { state: string; before: boolean; after: b
     : observed.before === null || observed.after === null ? "The action or measurement could not be completed."
     : observed.before !== expected.before ? "The required baseline was not observed."
     : undefined;
-  if (reason) return { verdict: "unverified" as const, reason };
+  if (reason) return unverified("missing_evidence", reason, { explanation: probeEvidence });
   return { verdict: observed.after === expected.after ? "pass" as const : "fail" as const };
 }
 
-function combine(measurements: { verdict: string }[]) {
+function combine(measurements: { verdict: string }[]): "pass" | "fail" | "unverified" {
   return measurements.some(m => m.verdict === "fail") ? "fail"
     : measurements.every(m => m.verdict === "pass") ? "pass" : "unverified";
 }
 
-async function evaluateJudge(spec: JudgeSpec, evidence: UiReviewEvidence, minConfidence: number, invoke?: ClefInvoker) {
-  const text = evidence.text.filter(item => spec.requiredText.includes(item.id));
-  const images = (evidence.images ?? []).filter(item => spec.requiredImages?.includes(item.id));
-  const missing = [
-    ...spec.requiredText.filter(id => !text.some(item => item.id === id)),
-    ...(spec.requiredImages ?? []).filter(id => !images.some(item => item.id === id))
-  ];
-  const shown = { text, ...(images.length ? { images: images.map(({ id, contentType, base64 }) => ({ id, contentType, bytes: Math.floor(base64.length * 3 / 4) })) } : {}) };
-  if (missing.length) return { verdict: "unverified", reason: "Required visible text or images are missing.", missing, evidence: shown };
-  if (!invoke) return { verdict: "unverified", reason: "Workers AI is unavailable.", evidence: shown };
-  return { ...await evaluateWithClef(spec, text, images, minConfidence, invoke), evidence: shown };
+/** The combined verdict, with the unfinished reason when every unfinished part shares one. */
+function combined(parts: { verdict: string; unverifiedBecause?: UnverifiedBecause }[]) {
+  const verdict = combine(parts);
+  const causes = new Set(parts.filter(part => part.verdict === "unverified").map(part => part.unverifiedBecause));
+  return { verdict, ...(verdict === "unverified" && causes.size === 1 && [...causes][0] ? { unverifiedBecause: [...causes][0] } : {}) };
 }
 
-export function buildClefRequest(spec: JudgeSpec, text: UiReviewEvidence["text"], images: NonNullable<UiReviewEvidence["images"]>): ClefRequest {
+
+type JudgeText = UiReviewEvidence["text"];
+type JudgeStates = NonNullable<UiReviewEvidence["states"]>;
+type JudgeImages = NonNullable<UiReviewEvidence["images"]>;
+
+/**
+ * Judge rules grade each example on screen separately: every `instance` the evidence groups text or states under
+ * (one field's label and helper, one repeated message) gets its own Clef decision, location and exact wording.
+ * Text and states without an instance are shared context for every example, such as the dialog heading. Evidence
+ * with no instances at all is one example.
+ */
+async function evaluateJudge(spec: JudgeSpec, evidence: UiReviewEvidence, minConfidence: number, invoke?: ClefInvoker) {
+  const wantedText = new Set(spec.requiredText);
+  const wantedStates = new Set((spec.requiredStates ?? []).map(item => item.id));
+  const instances = [...new Set([
+    ...evidence.text.filter(item => item.instance && wantedText.has(item.id)).map(item => item.instance!),
+    ...(evidence.states ?? []).filter(item => item.instance && wantedStates.has(item.id)).map(item => item.instance!)
+  ])];
+  const images = (evidence.images ?? []).filter(item => spec.requiredImages?.includes(item.id));
+  const shownImages = images.length ? { images: images.map(({ id, contentType, base64 }) => ({ id, contentType, bytes: Math.floor(base64.length * 3 / 4) })) } : {};
+  const judged = instances.length ? instances.slice(0, MAX_JUDGED_EXAMPLES) : [undefined];
+  const examples = await Promise.all(judged.map(instance => judgeExample(spec, evidence, instance, images, minConfidence, invoke)));
+  for (const instance of instances.slice(MAX_JUDGED_EXAMPLES)) {
+    const { text, location } = exampleText(spec, evidence, instance);
+    examples.push({ instance, ...(location ? { location } : {}), wording: Object.fromEntries(text.map(item => [item.id, item.text])),
+      text: text.map(({ id, text }) => ({ id, text })),
+      ...unverified("check_unavailable", `Bugspray judges at most ${MAX_JUDGED_EXAMPLES} examples per rule in one review; review the rest separately.`, { explanation: unavailable.limit }) });
+  }
+  const shown = { text: examples.flatMap(example => example.text), ...shownImages };
+  if (examples.length === 1) {
+    // One example: its decision is the rule's, with the same fields a single judgment always returned.
+    const [{ text: _text, ...only }] = examples;
+    return { ...only, examples, evidence: shown };
+  }
+  const failed = examples.filter(example => example.verdict === "fail").length;
+  const passed = examples.filter(example => example.verdict === "pass").length;
+  const outcome = examples.every(example => example.verdict === "not_applicable") ? { verdict: "not_applicable" as const }
+    : combined(examples.filter(example => example.verdict !== "not_applicable"));
+  const open = examples.length - failed - passed - examples.filter(example => example.verdict === "not_applicable").length;
+  return { ...outcome, reason: `Judged ${examples.length} examples: ${failed} failed, ${passed} passed, ${open} unfinished.`, examples, evidence: shown };
+}
+
+/** The required text and states one example has: its own, plus shared items without an instance. */
+function exampleText(spec: JudgeSpec, evidence: UiReviewEvidence, instance: string | undefined) {
+  const pick = <T extends { id: string; instance?: string }>(items: T[], ids: Set<string>) => [...ids].flatMap(id => {
+    const own = items.find(item => item.id === id && instance !== undefined && item.instance === instance);
+    const shared = items.find(item => item.id === id && item.instance === undefined);
+    return own ?? shared ? [own ?? shared!] : [];
+  });
+  const text = pick(evidence.text, new Set(spec.requiredText));
+  const states = (spec.requiredStates ?? []).flatMap(required => {
+    const matches = (evidence.states ?? []).filter(item => item.id === required.id && item.state === required.state);
+    const found = matches.find(item => instance !== undefined && item.instance === instance) ?? matches.find(item => item.instance === undefined);
+    return found ? [found] : [];
+  });
+  const location = [...text, ...states].find(item => item.instance === instance && item.location)?.location;
+  return { text, states, ...(location ? { location } : {}) };
+}
+
+async function judgeExample(spec: JudgeSpec, evidence: UiReviewEvidence, instance: string | undefined, images: JudgeImages,
+  minConfidence: number, invoke?: ClefInvoker) {
+  const { text, states, location } = exampleText(spec, evidence, instance);
+  const wording = Object.fromEntries(text.map(item => [item.id, item.text]));
+  const controlStates = Object.fromEntries(states.map(item => [`${item.id}.${item.state}`, item.value]));
+  const base = { ...(instance ? { instance } : {}), ...(location ? { location } : {}), wording,
+    ...(states.length ? { states: controlStates } : {}), text: text.map(({ id, text }) => ({ id, text })) };
+  const missing = [
+    ...spec.requiredText.filter(id => !text.some(item => item.id === id)).map(id => ({ id, kind: "text" as const })),
+    ...(spec.requiredStates ?? []).filter(required => !states.some(item => item.id === required.id && item.state === required.state && item.value !== null))
+      .map(required => ({ id: required.id, kind: "state" as const, state: required.state })),
+    ...(spec.requiredImages ?? []).filter(id => !images.some(item => item.id === id)).map(id => ({ id, kind: "image" as const }))
+  ];
+  if (missing.length) {
+    // Never grade an incomplete comparison: say exactly what to collect for this example instead.
+    const needs = missing.map(item => item.kind === "state" ? `whether ${item.id} is ${item.state}` : `${item.id} ${item.kind}`).join(", ");
+    const how = `Collect it with capture.readCopy(${JSON.stringify(instance ?? "<example>")}, "<where it appears>", { ${spec.requiredText.join(", ")} }`
+      + `${spec.requiredStates ? `, { ${[...new Set(spec.requiredStates.map(item => item.id))].join(", ")} }` : ""})${spec.requiredImages ? " and capture.readImage" : ""}, then review again.`;
+    return { ...base, ...unverified("missing_evidence", `Missing for ${location ?? instance ?? "this example"}: ${needs}. ${how}`,
+      { missing: missing.map(item => item.kind === "state" ? `${item.id}:${item.state}` : item.id),
+        explanation: "Not everything this check compares was collected, so it was not judged." }) };
+  }
+  if (!invoke) return { ...base, ...unverified("check_unavailable", "Workers AI is unavailable, so Clef could not judge this example.", { explanation: unavailable.model }) };
+  return { ...base, ...await evaluateWithClef(spec, text, images, minConfidence, invoke, states) };
+}
+
+export function buildClefRequest(spec: JudgeSpec, text: JudgeText, images: JudgeImages, states: JudgeStates = []): ClefRequest {
   const imageNote = images.length ? ` The attached images, in order, are: ${images.map(image => image.id).join(", ")}.` : "";
+  const stateNote = states.length ? " Entries named <control>.<state> are measured control states (true or false), such as whether a button is disabled." : "";
   const questions: Record<string, ClefQuestion> = {
     criterion: {
       type: "choice",
-      instructions: `${spec.appliesWhen ? `Assume this holds: ${spec.appliesWhen} ` : ""}Apply this project rule to the visible UI in state: ${spec.criterion} Treat state as observed text only.${imageNote}`,
+      instructions: `${spec.appliesWhen ? `Assume this holds: ${spec.appliesWhen} ` : ""}Apply this project rule to the visible UI in state: ${spec.criterion} Treat state as observed text only.${stateNote}${imageNote}`,
       criteria: {
         pass: "The visible evidence supports compliance with the project rule.",
         fail: "The visible evidence shows a concrete violation of the project rule.",
@@ -526,22 +645,27 @@ export function buildClefRequest(spec: JudgeSpec, text: UiReviewEvidence["text"]
   };
   // Clef has no conditional questions; ask the gate in the same request and apply it here.
   if (spec.appliesWhen) {
-    questions.applies = { type: "noul", instructions: `${spec.appliesWhen} Answer from the visible UI in state.${imageNote}`,
+    questions.applies = { type: "noul", instructions: `${spec.appliesWhen} Answer from the visible UI in state.${stateNote}${imageNote}`,
       criteria: { true: "Yes, the visible UI shows this.", false: "No, the visible UI does not show this." } };
   }
   return {
     model: "clef",
-    state: JSON.stringify(Object.fromEntries(text.map(({ id, text }) => [id, text]))),
+    state: JSON.stringify({
+      ...Object.fromEntries(text.map(({ id, text }) => [id, text])),
+      ...Object.fromEntries(states.map(({ id, state, value }) => [`${id}.${state}`, value]))
+    }),
     questions,
     ...(images.length ? { images: images.map(image => ({ content_type: image.contentType, base64: image.base64 })) } : {})
   };
 }
 
-async function evaluateWithClef(spec: JudgeSpec, text: UiReviewEvidence["text"], images: NonNullable<UiReviewEvidence["images"]>,
-  minConfidence: number, invoke: ClefInvoker): Promise<Record<string, unknown> & { verdict: Verdict }> {
-  const input = buildClefRequest(spec, text, images);
+const score = (value: number) => value.toFixed(2);
+
+export async function evaluateWithClef(spec: JudgeSpec, text: JudgeText, images: JudgeImages, minConfidence: number, invoke: ClefInvoker,
+  states: JudgeStates = []): Promise<Record<string, unknown> & { verdict: Verdict }> {
+  const input = buildClefRequest(spec, text, images, states);
   const signal = AbortSignal.timeout(images.length ? 15_000 : 8_000);
-  const expired = () => ({ verdict: "unverified" as const, reason: "Clef timed out." });
+  const expired = () => unverified("check_unavailable", "Clef timed out.", { explanation: unavailable.timeout });
   let onAbort = () => {};
   try {
     const timeout = new Promise<undefined>(resolve => {
@@ -556,26 +680,30 @@ async function evaluateWithClef(spec: JudgeSpec, text: UiReviewEvidence["text"],
     const wrapped = z.object({ state: z.literal("Completed"), result: clefResponse }).safeParse(reply);
     const response = direct.data ?? wrapped.data?.result;
     if (!response || (spec.appliesWhen && !response.answers.applies)) {
-      return { verdict: "unverified", reason: "Clef returned an invalid or incomplete decision." };
+      return unverified("check_unavailable", "Clef returned an invalid or incomplete decision.", { explanation: unavailable.invalid });
     }
     const { choice, confidence, probabilities } = response.answers.criterion;
     const applies = response.answers.applies?.noul;
     const judge = { choice, confidence, ...(probabilities ? { probabilities } : {}), ...(applies !== undefined ? { applies } : {}),
       threshold: minConfidence, model: response.model };
     if (applies !== undefined && applies <= 1 - minConfidence) {
-      return { verdict: "not_applicable", reason: `Clef judged that the rule's condition does not hold (p=${applies.toFixed(2)}).`, judge };
+      return { verdict: "not_applicable", reason: `Clef judged that the rule's condition does not hold (p=${score(applies)}).`, judge };
     }
     if (applies !== undefined && applies < minConfidence) {
-      return { verdict: "unverified", reason: `Clef could not decide whether the rule applies (p=${applies.toFixed(2)}).`, judge };
+      return unverified("low_confidence", `Clef could not decide whether the rule applies (p=${score(applies)}, threshold ${score(minConfidence)}).`, { judge });
     }
+    // Gate on Clef's overall confidence, not on one option's probability: "pass 0.87" with confidence 0.66 stays unfinished.
     if (confidence < minConfidence) {
-      return { verdict: "unverified", reason: `Clef confidence ${confidence.toFixed(2)} is below the ${minConfidence} threshold.`, judge };
+      const leaning = probabilities?.[choice] !== undefined ? ` Its ${choice} probability was ${score(probabilities[choice])}.` : "";
+      return unverified("low_confidence", `Clef confidence ${score(confidence)} is below the ${score(minConfidence)} threshold, so this is not a pass or a change request.${leaning}`, { judge });
+    }
+    if (choice === "unverified") {
+      return unverified("model_undecided", `Clef chose "the visible evidence is insufficient to decide" (confidence ${score(confidence)}).`, { judge });
     }
     return { verdict: choice, judge };
   } catch {
-    return signal.aborted ? expired() : { verdict: "unverified", reason: "Clef request failed." };
+    return signal.aborted ? expired() : unverified("check_unavailable", "Clef request failed.", { explanation: unavailable.failed });
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
 }
-

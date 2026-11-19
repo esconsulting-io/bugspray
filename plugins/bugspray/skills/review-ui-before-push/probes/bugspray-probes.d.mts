@@ -198,6 +198,15 @@ export type CapturedEvidence = {
     text: {
         id: string;
         text: string;
+        instance?: string;
+        location?: string;
+    }[];
+    states?: {
+        id: string;
+        state: MeasuredState;
+        value: boolean | null;
+        instance?: string;
+        location?: string;
     }[];
     images?: {
         id: string;
@@ -219,13 +228,28 @@ export declare function createUiReviewCapture(page: Page, screen: string, scope:
     observe(action: string, perform: () => Promise<void>, measurements: Measurement[], settleMs?: number): Promise<void>;
     /** Used by the canonical probe helpers, which stamp what they record. */
     record(observation: ProbeObservation): Promise<void>;
+    /** Visible text of one element: hidden nodes and the options of a closed dropdown are left out. */
     readText(id: string, locator: Locator): Promise<void>;
+    /**
+     * One example of copy, such as a field's label and helper or a status message, with the actions beside it.
+     * `parts` maps text IDs to their elements; `actions` maps IDs to the controls a reader sees next to the copy,
+     * recorded as their visible name plus whether each is visible and disabled. Judge rules grade each instance on
+     * its own and report its `location` ("Delivery settings dialog › Retry limit") and exact wording. A part that is
+     * not visible is left out, so review_ui reports it missing instead of judging an incomplete comparison.
+     */
+    readCopy(instance: string, location: string, parts: Record<string, Locator>, actions?: Record<string, Locator>): Promise<void>;
     /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
     readImage(id: string, locator: Locator): Promise<void>;
     /** The bundle to pass as review_ui `evidence`. The server validates it. */
     evidence(): Promise<CapturedEvidence>;
 };
 export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
+/**
+ * The text a reader can see in one element, whitespace collapsed, or undefined when the element is not visible.
+ * Unlike innerText it leaves out a closed <select>'s other options, closed listboxes and menus, aria-hidden
+ * subtrees and anything not rendered, so evidence never claims copy the reader cannot see.
+ */
+export declare function readVisibleText(locator: Locator): Promise<string | undefined>;
 export declare function measureState(locator: Locator, state: MeasuredState): Promise<boolean | null>;
 type Targets = {
     "row-opens-record": {

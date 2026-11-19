@@ -92,6 +92,14 @@ async function checkTools(call: (name: string, args?: Record<string, unknown>) =
   assert.equal((await call("list_ui_rule_traces", { outcome: "skipped" })).isError, true, "outcome narrows a rule filter");
   assert.equal(content(await call("get_ui_rule_trace", { traceId: "trc_unknown123" })).status, 404);
 
+  // The feedback and requiredStates extensions survive storage, as select_ui_rules and review_ui need them.
+  const copyRule = { ...agentRule("forms/status-matches-save"), enforcement: "judge", agent: undefined,
+    feedback: { title: "Keep the status true to the Save button", fixType: "Copy", recommended: "Show “No unsaved changes” only while Save is disabled." },
+    judge: { criterion: "The status agrees with the Save button.", requiredText: ["status", "save"], requiredStates: [{ id: "save", state: "disabled" }] } };
+  assert.ok(!(await call("create_design_rule", { ruleSet: "forms-ui", requestId: "mcp-copy", rule: copyRule })).isError);
+  const storedCopy = (await read(`/design-rule-sets/forms-ui/rules/${encodeURIComponent(copyRule.id)}`)).rule;
+  assert.deepEqual([storedCopy.feedback, storedCopy.judge.requiredStates], [copyRule.feedback, copyRule.judge.requiredStates]);
+
   // Change detection: unconfigured until set through update_ui_review_project, then the custom settings and lint packages.
   const unset = content(await call("get_ui_change_detection", { project: "acme.forms" }));
   assert.deepEqual([unset.detection, unset.lintPackages], [null, []]); assert.match(unset.notices[0], /Acorn preset/);

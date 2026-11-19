@@ -146,7 +146,7 @@ assert.equal(db.prepare("SELECT failed_count FROM ui_rule_traces WHERE id = ?").
 const again = rule(trace, judgeRule);
 assert.deepEqual(again.timeline.map(event => event.kind), ["recommended", "evidence", "verdict", "evidence", "verdict"]);
 assert.deepEqual(again.timeline.at(-1), { kind: "verdict", at: again.timeline.at(-1)!.at, revisionId: again.revisionId, verdict: "unverified",
-  reason: "Clef confidence 0.60 is below the 0.8 threshold.", judge: { choice: "pass", confidence: 0.6, threshold: 0.8, applies: 0.97, model: "stub-clef" } });
+  reason: "Clef confidence 0.60 is below the 0.80 threshold, so this is not a pass or a change request. Its pass probability was 0.05.", judge: { choice: "pass", confidence: 0.6, threshold: 0.8, applies: 0.97, model: "stub-clef" } });
 const regraded = rule(trace, destructiveRule);
 assert.deepEqual([regraded.verdict, regraded.revisionId], ["pass", destructive.revisionId]);
 assert.deepEqual(regraded.timeline.filter(event => event.kind !== "recommended").map(event => "revisionId" in event ? event.revisionId : null),

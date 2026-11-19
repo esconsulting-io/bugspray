@@ -82,7 +82,7 @@ The lint tier is one step, `lint`: `commands` holds one command per linter over 
 | --- | --- | --- |
 | `lint` | `tool` and the linter `rule`; the command is in the `lint` step. `status: "upgrade_required"` adds `upgrade` (`package`, `installed`, `required`, `command`) | You, locally, through the lint step. Bugspray does not run lint. |
 | `probe` | `probeId`, `helperVersion`, the locators to `supply`, and the stamped `observations` the helper records | Bugspray's helper measures; `review_ui` decides |
-| `judge` | `criterion`, `requiredText` IDs, optional `requiredImages` and `appliesWhen` | Cloudflare Clef via `review_ui` |
+| `judge` | `criterion`, `requiredText` IDs, optional `requiredImages`, `requiredStates` (`[{ id, state }]`) and `appliesWhen` | Cloudflare Clef via `review_ui`, one decision per example |
 | `agent` | `check`: what to inspect in the rendered flow | You. Report it with evidence. |
 
 A lint rule is `upgrade_required` when its `lint.introducedIn` names a package that the change reports as missing or older. That package cannot report the rule, so `review_ui` reports it `unverified` rather than delegating it. Run `upgrade.command`, then describe the change and select again.
@@ -124,6 +124,23 @@ await client.callTool({ name: "review_ui", arguments: {
 } });
 ```
 
+#### Capture copy for judge rules
+
+Judge rules about copy compare pieces of text with each other and with the controls beside them, so collect each example on screen as one unit with `capture.readCopy(instance, location, parts, actions)`:
+
+```ts
+await capture.readCopy("account-email", "Account form › Email address",
+  { label: form.getByText("Email address"), helper: form.locator("#email-help") });
+await capture.readCopy("editor-status", "Editor › Save status",
+  { status: editor.getByText("No unsaved changes") }, { save: editor.getByRole("button", { name: "Save" }) });
+```
+
+`parts` maps text IDs to elements. `actions` maps IDs to the adjacent controls; each records its visible name plus measured `visible` and `disabled` states under `evidence.states`. Every item carries the `instance` and `location`. `review_ui` judges each instance separately, with text and states that have no instance (such as a dialog heading read with `readText`) shared by every example, and returns each example's `location`, exact `wording`, `states` and verdict under `examples`. It judges at most 8 examples per rule in one review. `readText` and `readCopy` record visible copy only: a closed `<select>` contributes its selected option, and hidden, `aria-hidden` or unrendered nodes, such as a closed listbox's options, are left out. A part that is not visible is not recorded.
+
+Before calling Clef, `review_ui` checks that each example has every `requiredText` ID, every `requiredStates` entry with a measured value, and every `requiredImages` ID. A missing piece makes that example `unverified` with `unverifiedBecause: "missing_evidence"`, a `missing` list (`save`, `save:disabled`) and a reason naming what to collect, and Clef is not called for it.
+
+`apps/server/src/ui-review-feedback-self-check.ts` runs this on a fixture screen with examples designers would pass, obvious copy problems, and an ambiguous label, and checks the rendered feedback word for word.
+
 `apps/server/src/ui-review-e2e-self-check.ts` runs this whole sequence on a fixture screen whose Delete skips confirmation: describe the change in a scratch git repository, select through the MCP handler, run the plugin probes, collect text, and review with a stubbed Clef.
 
 ### Review
@@ -136,10 +153,52 @@ await client.callTool({ name: "review_ui", arguments: {
 Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
-- `unverified`: missing or hand-rolled evidence, a failed baseline or capture, no helper for the probe, a lint rule whose package needs an upgrade, an unavailable Clef, or a Clef confidence below the project's `clefMinConfidence` (default 0.7).
+- `unverified`: the check did not finish. `unverifiedBecause` gives the known reason:
+  - `missing_evidence`: required text, states, images or stamped observations were missing or unusable (hand-rolled observations, a failed baseline or capture).
+  - `low_confidence`: Clef answered, but its `confidence`, or its answer to `appliesWhen`, was below the project's `clefMinConfidence` (default 0.70).
+  - `model_undecided`: Clef chose its "the visible evidence is insufficient" option.
+  - `check_unavailable`: Bugspray could not run the check: no helper for the probe, a lint rule whose package needs an upgrade, Clef unavailable, timed out or malformed, or more examples than one review judges.
+
+  Reasons state the known cause and the numbers only. Bugspray does not explain why Clef was uncertain.
 - `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false, or a rule the agent dismissed.
 
-Clef receives only each rule's required text, as `state`. Element screenshots go to Clef only when a rule lists `requiredImages`. Use synthetic or shareable data for any text or image you submit. The review has no finding or PR side effects.
+Two more optional inputs shape the feedback:
+
+- `reviewerRecommendations`: `[{ impact: "big" | "small", fixType, title, location?, current: { kind: "copy" | "behavior", text }, recommended: { kind: "copy" | "behavior" | "guidance", text }, ruleId? }]`. These are the reviewing agent's own changes, such as a specific rewrite for a failed button label or the outcome of an agent-tier check. They are listed as reviewer recommendations, apart from Bugspray's automated findings. One that cites a rule Bugspray did not fail is left out with a notice, so an unfinished check never turns into a change request.
+
+#### Feedback
+
+`feedback` puts every recommended change from completed checks in plain language, ahead of `results`. `feedback.text` is ready to paste, and the same content is structured under `bigThingsToFix`, `smallThingsToImprove` and `unfinishedChecks`:
+
+```text
+Big things to fix
+
+Actions — Ask before deleting
+
+* Current behavior: Activating the destructive action does not ask for confirmation. The record is removed before anyone confirms.
+* Recommended behavior: Ask “Delete this project?” Show its name, explain that deletion is permanent, and offer Cancel and Delete.
+
+Small things to improve
+
+Copy — Remove repeated instructions
+
+* Where: Account form › Email address; Invite form › Email address
+* Current copy: “Email address” (label), “Enter your email address” (helper)
+* Recommendation: Remove the hint and keep the field label, or replace it with something the label doesn't already say.
+
+Unfinished checks
+
+* Copy — Say what the button does (Integration settings › Footer): Low model confidence. The judging model answered, but not confidently enough to call this a pass or a problem. It is not a change request.
+```
+
+- **Impact:** P0 and P1 rules are big things to fix; P2 and P3 are small things to improve. Hand-configured fallback rules take an optional `priority` (default P2).
+- **Fix type:** the rule's `feedback.fixType`, else its ID's area (`information-clarity` is Copy, `layout` is Layout, `workflows` is Actions, `composition` is Interaction). An unmapped area is shown under its own name.
+- **Current → recommended:** judge rules quote each failing example's exact wording and location. Probe rules describe what the canonical helper observed. The recommendation is the rule's `feedback.recommended`, a canonical probe's fix, the rule's plain-English `explanation`, or its summary, in that order. Manifests can set `feedback: { title, fixType?, recommended? }` on any rule.
+- Duplicate findings merge into one item that lists every location. Empty groups are omitted. Passing checks never appear.
+- Unfinished checks list each unverified rule or example with its reason, plus delegated lint and agent checks still waiting for you. Items from `reviewerRecommendations` are marked "(reviewer recommendation)". A reviewer rewrite that cites a failed rule at the same location as an automated finding joins that finding as a "Reviewer's recommended copy" line instead of repeating it. Unfinished-check lines use plain explanations; the technical `reason` stays under each check's `details`.
+- Rule IDs, rule sets, revisions, verdicts and Clef scores stay in `results`. Each feedback item names its rules only under `details`.
+
+Clef receives only each example's required text and measured control states, as `state`. Element screenshots go to Clef only when a rule lists `requiredImages`. Use synthetic or shareable data for any text or image you submit. The review has no finding or PR side effects.
 
 ### Rule traces
 
@@ -163,6 +222,8 @@ Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/worker
 
 - **Questions:** 1 to 64 per request, of type `noul` (probability of yes), `choice` (option with per-option `probabilities` and a `confidence`) or `score`.
 - **Images:** up to 4 embedded PNG, JPEG or WebP images, sent as data URLs or `{ content_type, base64 }`. Each is limited to 4 MiB and 16 megapixels, with 8 MiB decoded in total. Remote URLs are not accepted. Bugspray caps each image at 2 MiB.
+- **Confidence and probabilities.** A `choice` answer has `probabilities`, one per option, summing to 1, and a single `confidence`, which Clef documents as "how certain the model is, derived from the probabilities". The derivation is not published, and Clef does not claim either number is calibrated. They can disagree: in one run, "Save config" had a pass probability of 0.87 and a confidence of 0.66. Bugspray gates on `confidence`, so that example stayed `unverified` (`low_confidence`) under the 0.70 threshold. Both numbers are returned under each result's `judge`.
+- **The threshold is not calibrated yet.** 0.70 is a default, not a measured operating point. Before changing a project's `clefMinConfidence`, run `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT=<account> pnpm clef:calibrate --examples <file>`. It shows, for each candidate threshold, how many labelled examples Clef decides as designers expect, decides against them, or leaves undecided. Use examples designers have reviewed (`reviewedBy: "designer"`). The built-in examples in `apps/server/src/ui-review-copy-examples.ts` are synthetic, and the script says so until at least 30 designer-reviewed examples, both passes and failures, are supplied.
 - **No conditional questions.** Every question is answered independently in one call. Bugspray stages a rule by sending its `appliesWhen` as a `noul` question beside the criterion in the same request. It applies the criterion only when the probability of yes is at or above the confidence threshold. At or below one minus the threshold, the result is `not_applicable`; between the two, it is unverified.
 
 ### Configure projects
@@ -172,7 +233,7 @@ Workspace administrators create rule sets and UI review projects in Bugspray Set
 The `uiReviewProjects` tenant manifest is the fallback used only while the database has no project. Each fallback project has an `id`, an optional `clefMinConfidence`, and `manifests`, `rules`, or both:
 
 - `manifests`: up to 4 `{ repository, repositoryId, path, commit? }` sources read through the workspace's GitHub installation at a full commit SHA. The commit is pinned here or supplied per request as `manifests[].commit`. When two manifests share a rule ID, the first listed wins. Rules from these sources carry `ruleSet: null` and `revisionId: null`.
-- `rules`: hand-configured rules, kept as a fallback. They are selected by evidence `scope` and optional `focus`. `browser` rules compare `probes` against observations you measured yourself, so results are marked `measurement: "agent-reported"`. `judge` rules use `requiredText`, with optional `requiredImages` and `appliesWhen`. `unsupported` rules carry a `reason`. An empty evidence bundle lists their expected observations.
+- `rules`: hand-configured rules, kept as a fallback. They are selected by evidence `scope` and optional `focus`. `browser` rules compare `probes` against observations you measured yourself, so results are marked `measurement: "agent-reported"`. `judge` rules use `requiredText`, with optional `requiredImages`, `requiredStates` and `appliesWhen`. Any rule takes an optional `priority` and `feedback` for the plain-language feedback. `unsupported` rules carry a `reason`. An empty evidence bundle lists their expected observations.
 
 The [selection unit check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/design-rule-selection-self-check.ts) and the [browser and MCP self-check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-self-check.ts) run with `pnpm test:ui-review` against a fixture manifest and fixture app. The [rule set check](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-database-self-check.ts) covers database projects, precedence and per-request replacement. Set `BUGSPRAY_DESIGN_RULES_FILE` to a local `rules.json` to also validate a real manifest and print its selection for sample changes. Set `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT` to an authorized Cloudflare account ID to run the Clef cases against Workers AI with your existing Wrangler sign-in.
 

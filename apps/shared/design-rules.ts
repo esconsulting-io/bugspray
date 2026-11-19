@@ -46,7 +46,14 @@ const base = {
   ])
     .refine(value => !value.split("#")[0].split("/").includes(".."), "Rule sources stay inside the manifest directory."),
   priority: z.enum(["P0", "P1", "P2", "P3"]),
-  appliesTo: appliesToSchema.nullish().transform(value => value ?? undefined)
+  appliesTo: appliesToSchema.nullish().transform(value => value ?? undefined),
+  // Extension: how a failure reads in review_ui's plain-language feedback. Without it the feedback uses the
+  // summary as the title and recommendation, and derives the fix type from the rule ID's area.
+  feedback: z.object({
+    title: z.string().trim().min(1).max(120),
+    fixType: z.string().trim().min(1).max(40).optional(),
+    recommended: z.string().trim().min(1).max(400).optional()
+  }).optional()
 };
 
 export const designRuleSchema = z.discriminatedUnion("enforcement", [
@@ -67,7 +74,11 @@ export const designRuleSchema = z.discriminatedUnion("enforcement", [
     // Extension: a yes/no question that decides whether the criterion applies at all (staged judging).
     appliesWhen: shortText.optional(),
     // Extension: element screenshots Clef should see alongside the text.
-    requiredImages: z.array(evidenceId).min(1).max(4).refine(distinct, "Required image IDs must be unique.").optional()
+    requiredImages: z.array(evidenceId).min(1).max(4).refine(distinct, "Required image IDs must be unique.").optional(),
+    // Extension: control states the judgment depends on, such as whether the Save button beside a "No unsaved
+    // changes" message is disabled. Without them Clef would grade the text alone.
+    requiredStates: z.array(z.object({ id: evidenceId, state: observedStateSchema })).min(1).max(6)
+      .refine(items => distinct(items.map(item => `${item.id}:${item.state}`)), "Required states must be unique.").optional()
   }) }),
   z.object({ ...base, enforcement: z.literal("agent"), agent: z.object({ check: longText }) })
 ]);
