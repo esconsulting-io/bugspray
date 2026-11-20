@@ -376,17 +376,17 @@ function diff(before: BlueprintContent | null, after: BlueprintContent): Bluepri
   if (before.kind !== after.kind) changes.push({ kind: "details", summary: "Changed the kind of page" });
   if (before.useWhen !== after.useWhen) changes.push({ kind: "details", summary: "Reworded “Use this when…”" });
   const label = (verdict: BlueprintExample["verdict"]) => verdict === "do" ? "“Do this”" : "“Not this”";
+  // A removed example and an added one of the same kind read as one replacement; each removal pairs once.
+  const removed = before.examples.filter((entry) => !after.examples.some((kept) => kept.id === entry.id));
   for (const example of after.examples) {
     const old = before.examples.find((entry) => entry.id === example.id);
     if (!old) {
-      const replaced = before.examples.find((entry) => entry.verdict === example.verdict && !after.examples.some((kept) => kept.id === entry.id));
-      changes.push({ kind: "example", summary: replaced ? `Replaced the ${label(example.verdict)} example` : `Added a ${label(example.verdict)} example` });
+      const pair = removed.findIndex((entry) => entry.verdict === example.verdict);
+      changes.push({ kind: "example", summary: pair >= 0 ? `Replaced the ${label(example.verdict)} example` : `Added a ${label(example.verdict)} example` });
+      if (pair >= 0) removed.splice(pair, 1);
     } else if (JSON.stringify(old) !== JSON.stringify(example)) changes.push({ kind: "example", summary: `Edited a ${label(example.verdict)} example` });
   }
-  for (const example of before.examples) {
-    const replacedBy = after.examples.some((entry) => entry.verdict === example.verdict && !before.examples.some((old) => old.id === entry.id));
-    if (!after.examples.some((entry) => entry.id === example.id) && !replacedBy) changes.push({ kind: "example", summary: `Removed a ${label(example.verdict)} example` });
-  }
+  removed.forEach((example) => changes.push({ kind: "example", summary: `Removed a ${label(example.verdict)} example` }));
   after.checklist.forEach((entry, index) => {
     const number = String(index + 1).padStart(2, "0");
     const old = before.checklist.find((candidate) => candidate.id === entry.id);
