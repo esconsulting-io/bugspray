@@ -130,7 +130,7 @@ function SaveStatus({ draft }: { draft: Draft }) {
   else if (state.kind === "invalid") text = <span className="text-[#854d0e]">Not saved: fix the highlighted fields</span>;
   else if (state.kind === "conflict") text = <span className="text-[#b91c1c]">Not saved: someone else changed it</span>;
   else if (state.kind === "error") text = <span className="flex items-center gap-2 text-[#b91c1c]">Couldn't save<button type="button" className="font-medium underline" onClick={() => void draft.retry()}>Retry</button></span>;
-  else text = detail.draft ? `Saved ${formatRelativeTime(detail.draft.updatedAt).toLowerCase()}` : "Edits save automatically";
+  else text = detail.draft ? `Saved ${formatRelativeTime(detail.draft.updatedAt).toLowerCase()}` : "Saves as you edit";
   return <span role="status" aria-live="polite" className={`text-xs leading-4 ${secondaryText}`}>{text}</span>;
 }
 
