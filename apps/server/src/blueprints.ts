@@ -107,7 +107,10 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     return found;
   }
 
-  /** The latest check per screen (route + repository) of the given blueprints, newest first, with how many checks that screen has. */
+  /**
+   * The latest check per screen (route + repository) of the given blueprints, newest first, with how many checks that
+   * screen has. Checks stored in the same millisecond are ordered by insertion (rowid), since IDs are random.
+   */
   async function latestChecks(blueprintIds: string[]) {
     if (!blueprintIds.length) return [];
     return store.all(`SELECT c.*, r.sequence AS revision_sequence,
@@ -115,8 +118,8 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       FROM blueprint_checks c JOIN blueprint_revisions r ON r.id = c.revision_id
       WHERE c.blueprint_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM blueprint_checks n
         WHERE n.blueprint_id = c.blueprint_id AND n.screen_route = c.screen_route AND n.repository IS c.repository
-          AND (n.created_at > c.created_at OR (n.created_at = c.created_at AND n.id > c.id)))
-      ORDER BY c.created_at DESC, c.id DESC`, [JSON.stringify(blueprintIds)]);
+          AND (n.created_at > c.created_at OR (n.created_at = c.created_at AND n.rowid > c.rowid)))
+      ORDER BY c.created_at DESC, c.rowid DESC`, [JSON.stringify(blueprintIds)]);
   }
 
   /**
