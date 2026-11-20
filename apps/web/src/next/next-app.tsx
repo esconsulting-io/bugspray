@@ -6,6 +6,7 @@ import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom"
 import { api } from "../api";
 import { BlueprintCheckPage } from "./blueprint-check";
 import { BlueprintDetailPage } from "./blueprint-detail";
+import { BlueprintEditorPage } from "./blueprint-editor";
 import { BlueprintGuidePage } from "./blueprint-guide";
 import { BlueprintLibraryPage } from "./blueprint-library";
 import { DesignRulesPage } from "./design-rules";
@@ -182,6 +183,7 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/blueprints" element={<BlueprintLibraryPage canAuthor={canAuthor} />} />
                 <Route path="/next/blueprints/how-it-works" element={<BlueprintGuidePage />} />
                 <Route path="/next/blueprints/:blueprintId" element={<BlueprintDetailPage canAuthor={canAuthor} />} />
+                <Route path="/next/blueprints/:blueprintId/draft" element={<BlueprintEditorPage canAuthor={canAuthor} />} />
                 <Route path="/next/blueprints/:blueprintId/checks/:checkId" element={<BlueprintCheckPage canAuthor={canAuthor} />} />
                 <Route path="/next/test-suites" element={<TestSuitesPage />} />
                 <Route path="/next/rules" element={<DesignRulesPage canAuthor={canAuthor} />} />
