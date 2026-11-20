@@ -1,14 +1,9 @@
 import "./acorn";
 import type { FindingListResponse, TenantRole } from "@shared/types";
 import { Bug, ChevronsUpDown, LayoutTemplate, MessageSquare, Package, Ruler, Settings, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { BlueprintCheckPage } from "./blueprint-check";
-import { BlueprintDetailPage } from "./blueprint-detail";
-import { BlueprintEditorPage } from "./blueprint-editor";
-import { BlueprintGuidePage } from "./blueprint-guide";
-import { BlueprintLibraryPage } from "./blueprint-library";
 import { DesignRulesPage } from "./design-rules";
 import { FindingReviewPage } from "./finding-review";
 import { FindingsHomePage } from "./findings-home";
@@ -18,6 +13,16 @@ import { RuleTracePage, RuleTracesPage } from "./rule-traces";
 import { SettingsPage } from "./settings";
 import { TestSuitesPage } from "./test-suites";
 import { WorkflowPage } from "./workflow";
+
+// Blueprints load on first visit, so their screens don't slow the first load of every other page.
+const BlueprintLibraryPage = lazy(() => import("./blueprint-library").then((module) => ({ default: module.BlueprintLibraryPage })));
+const BlueprintGuidePage = lazy(() => import("./blueprint-guide").then((module) => ({ default: module.BlueprintGuidePage })));
+const BlueprintDetailPage = lazy(() => import("./blueprint-detail").then((module) => ({ default: module.BlueprintDetailPage })));
+const BlueprintEditorPage = lazy(() => import("./blueprint-editor").then((module) => ({ default: module.BlueprintEditorPage })));
+const BlueprintCheckPage = lazy(() => import("./blueprint-check").then((module) => ({ default: module.BlueprintCheckPage })));
+const blueprintScreen = (screen: ReactNode) => (
+  <Suspense fallback={<div role="status" aria-live="polite" className="p-7 text-sm text-[#6b6b6b]">Loading blueprints…</div>}>{screen}</Suspense>
+);
 import { classicPathFor } from "./paths";
 import { SearchField, ShellHeaderContext } from "./shared";
 
@@ -180,11 +185,11 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/products/:productId" element={<ProductDetailPage canAuthor={canAuthor} />} />
                 <Route path="/next/products/:productId/areas/:areaId" element={<ProductDetailPage canAuthor={canAuthor} />} />
                 <Route path="/next/products/:productId/workflows/:workflowId" element={<WorkflowPage canAuthor={canAuthor} />} />
-                <Route path="/next/blueprints" element={<BlueprintLibraryPage canAuthor={canAuthor} />} />
-                <Route path="/next/blueprints/how-it-works" element={<BlueprintGuidePage />} />
-                <Route path="/next/blueprints/:blueprintId" element={<BlueprintDetailPage canAuthor={canAuthor} />} />
-                <Route path="/next/blueprints/:blueprintId/draft" element={<BlueprintEditorPage canAuthor={canAuthor} />} />
-                <Route path="/next/blueprints/:blueprintId/checks/:checkId" element={<BlueprintCheckPage canAuthor={canAuthor} />} />
+                <Route path="/next/blueprints" element={blueprintScreen(<BlueprintLibraryPage canAuthor={canAuthor} />)} />
+                <Route path="/next/blueprints/how-it-works" element={blueprintScreen(<BlueprintGuidePage />)} />
+                <Route path="/next/blueprints/:blueprintId" element={blueprintScreen(<BlueprintDetailPage canAuthor={canAuthor} />)} />
+                <Route path="/next/blueprints/:blueprintId/draft" element={blueprintScreen(<BlueprintEditorPage canAuthor={canAuthor} />)} />
+                <Route path="/next/blueprints/:blueprintId/checks/:checkId" element={blueprintScreen(<BlueprintCheckPage canAuthor={canAuthor} />)} />
                 <Route path="/next/test-suites" element={<TestSuitesPage />} />
                 <Route path="/next/rules" element={<DesignRulesPage canAuthor={canAuthor} />} />
                 <Route path="/next/rules/traces" element={<RuleTracesPage />} />
