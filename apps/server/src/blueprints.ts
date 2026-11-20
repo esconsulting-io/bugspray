@@ -581,12 +581,16 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return { items: page.map(row => checkSummary(snap, row)),
         nextCursor: rows.length > limit && last ? base64Url(new TextEncoder().encode(JSON.stringify([scope, String(last.created_at), String(last.id)]))) : null };
     },
-    /** Recent checks with a failed point, for "Add an example": their screenshots and the failed results. */
+    /**
+     * Recent checks with a failed point, for "Add an example": their screenshots and the failed results. A check re-checked
+     * against another blueprint was graded on the wrong one, so its failures are no example of this blueprint's mistakes.
+     */
     async failedChecks(id: string, query: unknown = {}): Promise<BlueprintFailedCheck[]> {
       const { days = 30 } = parseDesignRules(failedQuery, query);
       const snap = await snapshot(), found = await record(snap, id);
       const since = new Date(Date.now() - days * 86_400_000).toISOString();
-      const rows = await store.all(`SELECT ${checkColumns} WHERE c.blueprint_id = ? AND c.fail_count > 0 AND c.created_at >= ? ORDER BY c.created_at DESC, c.id DESC LIMIT 20`, [found.id, since]);
+      const rows = await store.all(`SELECT ${checkColumns} WHERE c.blueprint_id = ? AND c.fail_count > 0 AND c.moved_to_check_id IS NULL AND c.created_at >= ?
+        ORDER BY c.created_at DESC, c.id DESC LIMIT 20`, [found.id, since]);
       const ids = rows.map(row => String(row.id)), images = await checkImages(ids), failed = await checkResults(ids, "fail");
       return rows.map(row => ({ ...checkSummary(snap, row), images: images.get(String(row.id)) ?? [], failed: failed.get(String(row.id)) ?? [] }));
     },

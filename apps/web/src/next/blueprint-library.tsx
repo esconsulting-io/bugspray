@@ -5,7 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { editedSearchParams } from "../findings-query";
 import { blueprintApi, blueprintAssetUrl, type BlueprintStatusFilter } from "./blueprint-api";
 import {
-  BLUEPRINTS_PATH, BlueprintCover, BlueprintSketch, EmptyPanel, HealthLine, LoadFailure, LoadingBlock, SampleDataTag, UnderlineTabs, blueprintCrumbs, blueprintPath, type SketchTemplate
+  BLUEPRINTS_PATH, BlueprintCover, BlueprintSketch, EmptyPanel, HealthLine, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, type SketchTemplate
 } from "./blueprint-common";
 import { LIMITS, kindDescriptions, kindSingular } from "./blueprint-model";
 import { AcornButton, FormSelect, FormText, ModalForm, PageHeading, SearchField, ShellHeader, Tag, secondaryText, useLoad, useSubmission } from "./shared";
@@ -156,7 +156,6 @@ export function BlueprintLibraryPage({ canAuthor }: { canAuthor: boolean }) {
             </button>
           ))}
         </div>
-        <span className="ml-auto"><SampleDataTag /></span>
       </acorn-filter-bar>
 
       <div aria-busy={!data && !list.error ? true : undefined}>

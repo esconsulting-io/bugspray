@@ -6,7 +6,7 @@ import { editedSearchParams } from "../findings-query";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
 import {
-  EmptyPanel, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SampleDataTag, SectionHeading, UnderlineTabs, VerdictLabel, blueprintCrumbs, blueprintPath, checkPath, exampleFrame
+  EmptyPanel, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SectionHeading, UnderlineTabs, VerdictLabel, blueprintCrumbs, blueprintPath, checkPath, exampleFrame
 } from "./blueprint-common";
 import { SpecificVersionDialog } from "./blueprint-library";
 import { checkStatus, kindSingular, plural, pointNumber, toneDot, toneText } from "./blueprint-model";
@@ -292,7 +292,6 @@ export function BlueprintDetailPage({ canAuthor }: { canAuthor: boolean }) {
           <p className="flex flex-wrap items-center gap-2 text-xs leading-4">
             <KindTag>{kindSingular[content.kind]}</KindTag>
             <span className={secondaryText}>Published by {data.published.publishedBy} · {formatRelativeTime(data.published.publishedAt)}</span>
-            <SampleDataTag />
           </p>
           <acorn-heading size="2xl"><h1 className="tracking-[-0.02em]">{content.name}</h1></acorn-heading>
           {data.parent && <p className={`text-sm ${secondaryText}`}>A specific version of <Link className="text-[#2563eb] hover:underline" to={blueprintPath(data.parent.id)}>{data.parent.name}</Link>. Its checklist and examples are included.</p>}

@@ -340,6 +340,7 @@ async function checkCheckActions(store: CatalogStore, deps: BlueprintDependencie
   assert.equal((await reader.checks(settingsId, { route: "/recheck-me" })).items[0].id, moved.id);
   // The screen now belongs to the new blueprint: it leaves the old one's screens, and selection no longer favours the old one.
   assert.ok(!(await reader.screens(childId)).some(item => item.screen.route === "/recheck-me"), "a moved screen leaves the old blueprint's screens");
+  assert.ok(!(await reader.failedChecks(childId)).some(item => item.id === original.id), "a moved check is no longer offered as the old blueprint's mistake");
   assert.ok((await reader.screens(settingsId)).some(item => item.latest.id === moved.id));
   const why = (await agent.select({ screen: evidence.screen, purpose: "Recheck me." })).candidates;
   assert.ok(!why.find(item => item.blueprint.id === childId)?.why.includes("checked against it before"), "the old blueprint isn't boosted for the moved screen");

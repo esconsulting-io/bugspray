@@ -5,7 +5,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { editedSearchParams } from "../findings-query";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
-import { EmptyPanel, LoadFailure, LoadingBlock, SampleDataTag, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath } from "./blueprint-common";
+import { EmptyPanel, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath } from "./blueprint-common";
 import { checkStatus, fixInstructions, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
 import { AcornButton, Callout, FormSelect, FormText, ManagementTable, ModalForm, Pager, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
 
@@ -317,7 +317,6 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
             Checked against
             <Link to={blueprintPath(data.blueprint.id)} className="inline-flex h-[26px] items-center gap-1.5 rounded-md border border-[#e0e0e0] px-2.5 text-[13px] font-medium text-[#171717] hover:bg-[#fafafa]"><PanelsTopLeft aria-hidden="true" className="h-3.5 w-3.5" />{data.blueprint.name}</Link>
             <span>· {meta.join(" · ")}</span>
-            <SampleDataTag />
           </p>
           {data.screen.file && <p className={`bugspray-next-mono text-xs ${secondaryText}`}>{data.screen.file}</p>}
         </div>
@@ -356,7 +355,8 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
                 <div className="min-w-0 min-[1100px]:w-[600px] min-[1100px]:shrink-0">
                   <Screenshot check={data} failures={failures} onMarker={focusResult} />
                 </div>
-                <ResultGroups check={data} failures={failures} canAuthor={canAuthor} />
+                {/* A moved check was graded on the wrong blueprint, so its failures aren't examples of this one's mistakes. */}
+                <ResultGroups check={data} failures={failures} canAuthor={canAuthor && !data.movedTo} />
               </div>
               <p className={`text-xs ${secondaryText}`}>Checked {formatDateTime(data.createdAt)} against version {data.revisionSequence}.{data.source?.sessionId && <> Agent session <span className="bugspray-next-mono">{data.source.sessionId}</span>.</>}</p>
             </>

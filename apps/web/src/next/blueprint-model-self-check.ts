@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
-import { blueprintContentSchema, type BlueprintCheck, type BlueprintDetail, type BlueprintPointResult, type ResolvedBlueprintContent } from "../../../shared/blueprints.js";
-import { ApiError } from "../api.js";
-import { fixtureBlueprintClient, fixtureControls } from "./blueprint-fixtures.js";
+import { blueprintContentSchema, type BlueprintPointResult, type ResolvedBlueprintContent } from "../../../shared/blueprints.js";
 import {
   boxBetween, checkStatus, contentProblems, fixInstructions, healthSummary, moveItem, newItemId, nudgeBox, plural, regionPercent, savableContent, sendBackNote,
   toEditableContent, toNaturalRegion
 } from "./blueprint-model.js";
 
-// Pure checks for the Blueprints web model and the development fixtures behind the same client the pages use.
+// Pure checks for the Blueprints web model, on small local data. The server self-checks cover the HTTP contract.
 
 /* ----------------------------------------------------------------------------------------------
  * Draft content mapping
@@ -102,78 +100,5 @@ assert.deepEqual(boxBetween({ x: 0.8, y: 0.9 }, { x: 1.2, y: 0.5 }, { width: 1, 
 const nudged = nudgeBox({ x: 0.95, y: 0, width: 0.05, height: 0.1 }, "ArrowRight", false);
 assert.equal(nudged.x, 0.95, "a box can't be pushed off the image");
 assert.ok(nudgeBox({ x: 0.1, y: 0.1, width: 0.1, height: 0.1 }, "ArrowDown", true).height > 0.1, "Shift+arrow resizes");
-
-/* ----------------------------------------------------------------------------------------------
- * Fixtures behave like the contract
- * -------------------------------------------------------------------------------------------- */
-
-fixtureControls.reset();
-const list = await fixtureBlueprintClient.list({});
-assert.ok(list.items.length >= 11 && list.suggestionsWaiting === 2, "the library has every kind plus two suggestions");
-assert.ok(list.items.every((item) => item.status === "active"));
-for (const item of [...list.items, ...(await fixtureBlueprintClient.list({ status: "suggested" })).items, ...(await fixtureBlueprintClient.list({ status: "archived" })).items]) {
-  const detail = await fixtureBlueprintClient.get(item.id);
-  for (const content of [detail.published?.content, detail.draft?.content]) {
-    if (content) assert.ok(blueprintContentSchema.safeParse(toEditableContent(content)).success, `${item.id} has contract-valid content`);
-  }
-}
-
-const sidePanel = await fixtureBlueprintClient.get("bp_list-side-panel");
-assert.equal(sidePanel.health.needsFix, 1);
-assert.ok(sidePanel.draft && sidePanel.draft.changes.some((change) => change.summary === "Reworded point 02"), "the seeded draft describes its changes");
-const child = await fixtureBlueprintClient.get("bp_support-inbox");
-assert.ok(child.published!.content.checklist[0].inheritedFrom, "a specific version resolves its parent's points as inherited");
-
-const content = toEditableContent(sidePanel.draft!.content);
-const saved = await fixtureBlueprintClient.saveDraft(sidePanel.id, { requestId: "save-1", expectedVersion: sidePanel.version, content: { ...content, name: "List with a side panel" } });
-assert.equal(saved.version, sidePanel.version + 1);
-assert.equal(saved.draft!.content.name, "List with a side panel");
-const replayed = await fixtureBlueprintClient.saveDraft(sidePanel.id, { requestId: "save-1", expectedVersion: sidePanel.version, content: { ...content, name: "List with a side panel" } });
-assert.equal(replayed.version, saved.version, "a repeated requestId replays instead of saving twice");
-
-const rejection = (promise: Promise<unknown>) => promise.then(() => assert.fail("expected the request to fail"), (error: unknown) => error as ApiError);
-const stale = await rejection(fixtureBlueprintClient.saveDraft(sidePanel.id, { requestId: "save-stale", expectedVersion: sidePanel.version, content }));
-assert.ok(stale instanceof ApiError && stale.status === 409 && stale.response.code === "version_conflict", "a stale expectedVersion is a version conflict");
-const invalid = await rejection(fixtureBlueprintClient.saveDraft(sidePanel.id, { requestId: "save-bad", expectedVersion: saved.version, content: resolved as unknown as typeof content }));
-assert.ok(invalid instanceof ApiError && invalid.status === 400, "resolved content with read-only fields is rejected, like the strict server schema");
-
-const published: BlueprintDetail = await fixtureBlueprintClient.publish(sidePanel.id, { requestId: "publish-1", expectedVersion: saved.version, note: "Synthetic publish" });
-assert.equal(published.draft, null);
-assert.equal(published.published!.sequence, 4);
-const screens = await fixtureBlueprintClient.screens(sidePanel.id);
-assert.ok(screens.every((screen) => screen.latest.outdated), "publishing makes every earlier check outdated");
-const failed = await fixtureBlueprintClient.failedChecks(sidePanel.id, 30);
-assert.ok(failed.length >= 2 && failed.every((check) => check.counts.fail > 0));
-
-const archived = await fixtureBlueprintClient.archive(sidePanel.id, { requestId: "archive-1", expectedVersion: published.version, redirectTo: "bp_list-full-page" });
-assert.equal(archived.status, "archived");
-assert.equal(archived.archivedRedirect?.id, "bp_list-full-page");
-assert.equal((await fixtureBlueprintClient.get("bp_support-inbox")).status, "archived", "archiving also archives specific versions");
-
-// Check actions: send back (replayed by requestId) and re-check against another active, published blueprint.
-const fresh = await fixtureBlueprintClient.check("bpc_exceptions-0004");
-assert.equal(fresh.returned, null); assert.equal(fresh.movedTo, null);
-assert.ok((await fixtureBlueprintClient.check("bpc_exceptions-0003")).returned, "the fixtures include a check that was sent back");
-const sentBack = await fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-1", note: "Highlight the open row." });
-assert.equal(sentBack.returned?.note, "Highlight the open row.");
-assert.deepEqual((await fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-1", note: "Highlight the open row." })).returned, sentBack.returned, "a repeated requestId replays");
-const conflicting = await rejection(fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-1", note: "Other." }));
-assert.ok(conflicting instanceof ApiError && conflicting.status === 409);
-const tooLong = await rejection(fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-long", note: "x".repeat(601) }));
-assert.ok(tooLong instanceof ApiError && tooLong.status === 400);
-const sameBlueprint = await rejection(fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-same", blueprintId: "bp_list-side-panel" }));
-assert.ok(sameBlueprint instanceof ApiError && sameBlueprint.status === 400 && sameBlueprint.response.fieldErrors?.blueprintId, "re-checking needs a different blueprint");
-const moved: BlueprintCheck = await fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-1", blueprintId: "bp_list-full-page" });
-assert.equal(moved.blueprint.id, "bp_list-full-page"); assert.deepEqual(moved.screen, fresh.screen); assert.deepEqual(moved.images, fresh.images);
-assert.equal(moved.results.length, (await fixtureBlueprintClient.get("bp_list-full-page")).published!.content.checklist.length);
-assert.deepEqual((await fixtureBlueprintClient.check(fresh.id)).movedTo, { checkId: moved.id, blueprint: moved.blueprint });
-assert.equal((await fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-1", blueprintId: "bp_list-full-page" })).id, moved.id, "a repeated re-check replays");
-const twice = await rejection(fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-2", blueprintId: "bp_list-full-page" }));
-assert.ok(twice instanceof ApiError && twice.status === 409, "a moved check can't move again");
-
-const scratch = await fixtureBlueprintClient.create({ requestId: "create-1", start: "scratch", kind: "step" });
-assert.equal(scratch.published, null);
-assert.ok(scratch.draft!.content.checklist.length > 0, "a scratch blueprint starts with a starter checklist");
-fixtureControls.reset();
 
 console.log("blueprint model self-check passed");

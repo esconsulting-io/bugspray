@@ -3,9 +3,8 @@ import type {
   archiveBlueprintSchema, createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema,
   returnBlueprintCheckSchema, saveDraftSchema
 } from "@shared/blueprints";
-import { useEffect, useState } from "react";
 import type { z } from "zod";
-import { api, ApiError } from "../api";
+import { api } from "../api";
 
 export type CreateBlueprint = z.infer<typeof createBlueprintSchema>;
 export type SaveDraft = z.infer<typeof saveDraftSchema>;
@@ -18,7 +17,7 @@ export type RecheckCheck = z.infer<typeof recheckBlueprintCheckSchema>;
 export type BlueprintStatusFilter = "active" | "archived" | "suggested";
 export type CheckPage = { items: BlueprintCheckSummary[]; nextCursor: string | null };
 
-/** Every Blueprints read and write the web app makes; the HTTP client and the development fixtures both implement it. */
+/** Every Blueprints read and write the web app makes. */
 export type BlueprintClient = {
   list(filter: { status?: BlueprintStatusFilter; kind?: BlueprintKind }, signal?: AbortSignal): Promise<BlueprintList>;
   get(id: string, signal?: AbortSignal): Promise<BlueprintDetail>;
@@ -77,84 +76,8 @@ export const httpBlueprintClient: BlueprintClient = {
   assetUrl: (assetId) => `/api/blueprint-assets/${encodeURIComponent(assetId)}`
 };
 
-/* ----------------------------------------------------------------------------------------------
- * Source selection
- * -------------------------------------------------------------------------------------------- */
+/** The Blueprints client the pages use. */
+export const blueprintApi: Omit<BlueprintClient, "assetUrl"> = httpBlueprintClient;
 
-export type BlueprintSource = "server" | "fixtures";
-const FIXTURE_FLAG = "bugspray:blueprint-fixtures";
-
-/** The server's catch-all answer for an /api path nothing handles, i.e. a build without the Blueprints routes. */
-export const isMissingRoute = (error: unknown) => error instanceof ApiError && error.status === 404 && error.message === "API route not found.";
-
-function fixturesForced() {
-  try {
-    return window.localStorage.getItem(FIXTURE_FLAG) === "on";
-  } catch {
-    return false;
-  }
-}
-
-let chosen: Promise<{ source: BlueprintSource; client: BlueprintClient }> | null = null;
-let resolved: BlueprintClient | null = null;
-
-/** An example asset's image URL; data read through blueprintApi has already settled which source to ask. */
-export const blueprintAssetUrl = (assetId: string) => (resolved ?? httpBlueprintClient).assetUrl(assetId);
-
-/**
- * Decides once per page load where Blueprints data comes from, so one screen never mixes server and sample data.
- * Development builds fall back to the synthetic fixtures while the server has no Blueprints routes (or when
- * localStorage `bugspray:blueprint-fixtures` is "on"); production builds always use the server.
- */
-function resolveClient() {
-  chosen ??= (async () => {
-    if (!import.meta.env.DEV) return { source: "server" as const, client: httpBlueprintClient };
-    const useFixtures = fixturesForced() || await httpBlueprintClient.list({}).then(() => false, (error) => {
-      if (isMissingRoute(error)) return true;
-      // Any other failure belongs to the server; let the page report it on its own read.
-      return false;
-    });
-    if (!useFixtures) return { source: "server" as const, client: httpBlueprintClient };
-    const { fixtureBlueprintClient } = await import("./blueprint-fixtures");
-    return { source: "fixtures" as const, client: fixtureBlueprintClient };
-  })();
-  return chosen;
-}
-
-const call = <K extends keyof BlueprintClient>(name: K) =>
-  (async (...args: unknown[]) => {
-    const { client } = await resolveClient();
-    resolved = client;
-    return (client[name] as (...rest: unknown[]) => unknown)(...args);
-  }) as unknown as BlueprintClient[K];
-
-/** The Blueprints client for the current source; see resolveClient. */
-export const blueprintApi: Omit<BlueprintClient, "assetUrl"> = {
-  list: call("list"),
-  get: call("get"),
-  create: call("create"),
-  saveDraft: call("saveDraft"),
-  discardDraft: call("discardDraft"),
-  publish: call("publish"),
-  archive: call("archive"),
-  restore: call("restore"),
-  revisions: call("revisions"),
-  screens: call("screens"),
-  checks: call("checks"),
-  failedChecks: call("failedChecks"),
-  check: call("check"),
-  returnCheck: call("returnCheck"),
-  recheck: call("recheck"),
-  uploadAsset: call("uploadAsset")
-};
-
-/** Which source Blueprints pages read from, once known; pages show a "Sample data" tag for fixtures. */
-export function useBlueprintSource() {
-  const [source, setSource] = useState<BlueprintSource | null>(null);
-  useEffect(() => {
-    let live = true;
-    void resolveClient().then((resolved) => { if (live) setSource(resolved.source); });
-    return () => { live = false; };
-  }, []);
-  return source;
-}
+/** An example asset's image URL on the server. */
+export const blueprintAssetUrl = (assetId: string) => httpBlueprintClient.assetUrl(assetId);

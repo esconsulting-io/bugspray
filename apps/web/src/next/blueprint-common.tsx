@@ -1,7 +1,6 @@
 import { checkMethodLabels, type BlueprintExample, type BlueprintHealth, type CheckMethod, type sketchTemplates } from "@shared/blueprints";
 import { ArrowRight } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
-import { useBlueprintSource } from "./blueprint-api";
 import { healthSummary, plural, toneDot, toneText } from "./blueprint-model";
 import { AcornButton, Callout, secondaryText, type Crumb } from "./shared";
 
@@ -196,17 +195,6 @@ export const MethodChip = ({ method }: { method: CheckMethod }) => (
 export const KindTag = ({ children }: { children: ReactNode }) => (
   <span className="inline-flex h-[22px] items-center rounded-lg bg-[#f4f4f5] px-2 text-xs font-medium leading-4 text-[#6b6b6b]">{children}</span>
 );
-
-/** Shown while Blueprints pages read the development fixtures instead of the server. */
-export function SampleDataTag() {
-  const source = useBlueprintSource();
-  if (source !== "fixtures") return null;
-  return (
-    <span title="The server has no Blueprints routes yet, so these pages show synthetic sample data." className="inline-flex h-[22px] items-center rounded-lg bg-[#fef3c7] px-2 text-xs font-medium leading-4 text-[#854d0e]">
-      Sample data
-    </span>
-  );
-}
 
 export type TabSpec = { value: string; label: string; count?: number | null };
 

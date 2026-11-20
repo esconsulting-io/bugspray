@@ -6,13 +6,13 @@ import { ApiError, errorMessage } from "../api";
 import { isVersionConflict, requestIdFor } from "../catalog-workflow-state";
 import { blueprintApi } from "./blueprint-api";
 import {
-  BLUEPRINTS_PATH, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SampleDataTag, SectionHeading, VerdictLabel, blueprintCrumbs, blueprintPath, exampleFrame
+  BLUEPRINTS_PATH, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SectionHeading, VerdictLabel, blueprintCrumbs, blueprintPath, exampleFrame
 } from "./blueprint-common";
 import { inheritedNote } from "./blueprint-detail";
 import { AgentPreviewDialog, ArchiveDialog, DiscardDialog, PublishDialog } from "./blueprint-dialogs";
 import { ExampleDialog, type ResolvedExample } from "./blueprint-example-dialog";
 import { LIMITS, canAddExample, contentProblems, kindSingular, methodChoices, moveItem, newItemId, plural, pointNumber, savableContent } from "./blueprint-model";
-import { AcornButton, Callout, FilterSelect, ShellHeader, formatRelativeTime, secondaryText, useLoad } from "./shared";
+import { AcornButton, Callout, FilterSelect, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
 
 /* ----------------------------------------------------------------------------------------------
  * Draft state and autosave
@@ -163,7 +163,6 @@ function HeadingFields({ draft, problems, locked }: { draft: Draft; problems: Re
           : <FilterSelect label="Kind of page" value={content.kind} options={blueprintKinds.map((kind) => ({ value: kind, label: kindSingular[kind] }))} onChange={(kind) => edit((current) => ({ ...current, kind: kind as BlueprintKind }))} />}
         <span aria-hidden="true" className={secondaryText}>Kind of page</span>
         {detail.parent && <span className={secondaryText}>· Specific version of <Link className="text-[#2563eb] hover:underline" to={blueprintPath(detail.parent.id)}>{detail.parent.name}</Link></span>}
-        <SampleDataTag />
       </div>
       <div className={`${fieldBox} px-2.5 py-1`}>
         <h1 className="m-0">
@@ -408,7 +407,7 @@ function ChecklistEditor({ draft, problems, publishedPoints, openId, setOpenId }
                 <span className={`bugspray-next-mono w-5 shrink-0 pl-0 text-xs ${changed ? "text-[#2563eb]" : "text-[#9e9e9e]"}`}>{number}</span>
                 <span className="flex min-w-0 grow basis-0 flex-col gap-0.5">
                   <span className={`text-sm leading-5 ${point.text ? "" : secondaryText}`}>{point.text || "Empty point"}</span>
-                  {(invalid || !point.text.trim() || !point.required || (changed && !old)) && <span className={`text-xs ${invalid ? "text-red-700" : secondaryText}`}>{invalid ?? (!point.text.trim() ? "Not saved until you write what must be true" : !old ? "New in this draft" : "Optional: reported, never blocks hand-off")}</span>}
+                  {(invalid || !point.text.trim() || !point.required || (changed && !old)) && <span className={`text-xs ${invalid ? "text-red-700" : secondaryText}`}>{invalid ?? (!point.text.trim() ? "Not saved until you write what must be true" : [!old && "New in this draft", !point.required && "Optional: reported, never blocks hand-off"].filter(Boolean).join(" · "))}</span>}
                 </span>
                 <span className="flex w-[170px] shrink-0 justify-end pr-1"><MethodChip method={point.method} /></span>
               </button>
@@ -652,16 +651,31 @@ function DraftEditor({ initial }: { initial: BlueprintDetail }) {
 export function BlueprintEditorPage({ canAuthor }: { canAuthor: boolean }) {
   const { blueprintId = "" } = useParams();
   const detail = useLoad((signal) => blueprintApi.get(blueprintId, signal), [blueprintId]);
+  const restore = useSubmission("Couldn't restore the blueprint.");
   const data = detail.data;
   const crumbs = blueprintCrumbs([{ label: data?.published?.content.name ?? data?.draft?.content.name ?? "Blueprint" }, { label: "Draft" }]);
   if (detail.error) return <div className="flex flex-col gap-6 px-7 pt-9"><ShellHeader crumbs={crumbs} /><LoadFailure title="This blueprint could not be loaded." error={detail.error} retry={detail.retry} /></div>;
   if (!data) return <div className="px-7 pt-9"><ShellHeader crumbs={crumbs} /><LoadingBlock label="Loading draft" /></div>;
   if (!canAuthor || !data.capabilities.canEdit || data.status === "archived" || (!data.draft && !data.published)) {
-    const reason = data.status === "archived" ? "Archived blueprints can't be edited. Restore it from its page first." : !data.draft && !data.published ? "This blueprint has nothing to edit." : "You can read blueprints, but your role can't edit them.";
+    // A never-published blueprint has no page of its own (it opens here), so an archived one is restored here.
+    const restorable = canAuthor && data.capabilities.canEdit && data.status === "archived" && !data.published;
+    const reason = restorable ? "Archived blueprints can't be edited. Restore it to edit it again."
+      : data.status === "archived" ? "Archived blueprints can't be edited. Restore it from its page first." : !data.draft && !data.published ? "This blueprint has nothing to edit." : "You can read blueprints, but your role can't edit them.";
+    async function restoreDraft() {
+      const body = { expectedVersion: data!.version };
+      const restored = await restore.submit(body, (requestId) => blueprintApi.restore(data!.id, { ...body, requestId }));
+      if (restored) detail.retry();
+    }
     return (
       <div className="flex flex-col gap-6 px-7 pt-9">
         <ShellHeader crumbs={crumbs} />
-        <Callout tone="neutral" title="This draft can't be edited." actions={<Link className="font-medium underline" to={data.published ? blueprintPath(data.id) : BLUEPRINTS_PATH}>Go back</Link>}><p>{reason}</p></Callout>
+        <Callout
+          tone="neutral" title="This draft can't be edited."
+          actions={<>{restorable && <AcornButton loading={restore.busy} onClick={() => void restoreDraft()}>Restore</AcornButton>}<Link className="font-medium underline" to={data.published ? blueprintPath(data.id) : BLUEPRINTS_PATH}>Go back</Link></>}
+        >
+          <p>{reason}</p>
+          {restore.error && <p className="text-red-700">{restore.conflict ? "Someone changed this blueprint. Reload the page and try again." : restore.error}</p>}
+        </Callout>
       </div>
     );
   }
