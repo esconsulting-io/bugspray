@@ -93,7 +93,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       screenshots: [shot("a"), shot("b"), shot("c"), shot("d")] }));
     assert.equal(posted.status, 201, JSON.stringify(posted.body).slice(0, 300));
     const check = posted.body as BlueprintCheck;
-    assert.equal(check.images.length, 4); assert.equal(check.results.length, 2);
+    const resolved = ((await api(`/blueprints/${child.id}`)).body as BlueprintDetail).published!.content;
+    assert.equal(check.images.length, 4); assert.deepEqual(check.results.map(result => result.pointId), resolved.checklist.map(point => point.id));
     assert.deepEqual((await api(`/blueprint-checks/${check.id}`)).body, check);
     assert.equal(((await api(`/blueprints/${child.id}/screens`)).body as unknown[]).length, 1);
     assert.equal(((await api(`/blueprints/${child.id}/checks?limit=5`)).body as { items: unknown[] }).items.length, 1);
