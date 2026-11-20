@@ -23,6 +23,8 @@ function loadImage(url: string) {
     const image = new Image();
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error("The image could not be read."));
+    // Images served from another origin must allow CORS, or the canvas can't be read back to upload a copy.
+    if (/^https?:/i.test(url) && new URL(url).origin !== window.location.origin) image.crossOrigin = "anonymous";
     image.src = url;
   });
 }
@@ -120,7 +122,8 @@ function Redactor({ imageUrl, boxes, onChange, alt }: { imageUrl: string; boxes:
  * Sources
  * -------------------------------------------------------------------------------------------- */
 
-function useFailedChecks(blueprintId: string, active: boolean) {
+/** Recent failed checks, newest per screen; a check the person came from is fetched directly and listed first. */
+function useFailedChecks(blueprintId: string, active: boolean, pinnedId?: string) {
   const [state, setState] = useState<{ items: FailedCheck[] | null; error: string }>({ items: null, error: "" });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -134,15 +137,16 @@ function useFailedChecks(blueprintId: string, active: boolean) {
         const summaries = (await blueprintApi.failedChecks(blueprintId, 30, controller.signal))
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
           .filter((summary) => { const key = `${summary.screen.repository ?? ""} ${summary.screen.route}`; if (seen.has(key)) return false; seen.add(key); return true; })
-          .slice(0, MAX_FAILED_CHECKS);
-        const full = await Promise.all(summaries.map((summary) => blueprintApi.check(summary.id, controller.signal)));
+          .filter((summary) => summary.id !== pinnedId)
+          .slice(0, pinnedId ? MAX_FAILED_CHECKS - 1 : MAX_FAILED_CHECKS);
+        const full = await Promise.all([...(pinnedId ? [pinnedId] : []), ...summaries.map((summary) => summary.id)].map((id) => blueprintApi.check(id, controller.signal)));
         if (!controller.signal.aborted) setState({ items: full.map((check) => ({ check, failure: check.results.find((result) => result.outcome === "fail") })), error: "" });
       } catch (failure) {
         if (!controller.signal.aborted) setState({ items: null, error: errorMessage(failure) });
       }
     })();
     return () => controller.abort();
-  }, [blueprintId, active, attempt]);
+  }, [blueprintId, active, pinnedId, attempt]);
   return { ...state, retry: () => setAttempt((n) => n + 1) };
 }
 
@@ -191,7 +195,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
   const [boxes, setBoxes] = useState<ImageRegion[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const failed = useFailedChecks(blueprintId, source === "check");
+  const failed = useFailedChecks(blueprintId, source === "check", initialCheckId);
   const chosen = failed.items?.find((entry) => entry.check.id === checkId);
 
   useEffect(() => () => { if (file) URL.revokeObjectURL(file.url); }, [file]);
