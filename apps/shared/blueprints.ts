@@ -24,13 +24,14 @@ import { catalogRequestId, catalogVersion } from "./catalog.js";
  *   POST   /api/blueprints/:id/restore             restoreBlueprintSchema      → BlueprintDetail
  *   GET    /api/blueprints/:id/revisions                                       → BlueprintRevision[]
  *   GET    /api/blueprints/:id/screens                                         → BlueprintScreen[] (latest check per screen)
- *   GET    /api/blueprints/:id/checks?route=…&limit&cursor                     → { items: BlueprintCheckSummary[]; nextCursor }
- *   GET    /api/blueprints/:id/failed-checks?days=30                           → BlueprintCheckSummary[] with images (for "Add example")
+ *   GET    /api/blueprints/:id/checks?route=…&repository=…&limit&cursor        → BlueprintChecksPage
+ *   GET    /api/blueprints/:id/failed-checks?days=30                           → BlueprintFailedCheck[] (for "Add example")
  *   POST   /api/blueprint-assets                   raw image body (png/jpeg/webp ≤ 2 MiB) → { assetId }
  *   GET    /api/blueprint-assets/:assetId                                      → the image bytes
  *   GET    /api/blueprint-checks/:id                                           → BlueprintCheck
  *   POST   /api/blueprint-checks                   submitBlueprintCheckSchema  → BlueprintCheck (also the agent path)
  *   POST   /api/blueprint-selection                selectBlueprintSchema       → BlueprintSelection
+ *   POST   /api/blueprint-suggestions              suggestBlueprintSchema      → BlueprintDetail (status suggested; the suggest_blueprint path)
  *
  * MCP tools (same domain functions): select_blueprint, get_blueprint (AgentBlueprint), check_blueprint
  * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema).
@@ -273,6 +274,10 @@ export type BlueprintCheck = BlueprintCheckSummary & {
   /** Ready to hand off: every required point passed. */
   handoffReady: boolean;
 };
+/** A page of GET /api/blueprints/:id/checks, newest first. */
+export type BlueprintChecksPage = { items: BlueprintCheckSummary[]; nextCursor: string | null };
+/** GET /api/blueprints/:id/failed-checks: recent checks with a failed point, their screenshots and the failed results only. */
+export type BlueprintFailedCheck = BlueprintCheckSummary & { images: BlueprintCheck["images"]; failed: BlueprintPointResult[] };
 /** The latest check per screen, for "Screens checked against it". */
 export type BlueprintScreen = { screen: BlueprintScreenRef; latest: BlueprintCheckSummary; earlierChecks: number };
 
