@@ -7,11 +7,8 @@ import { canonicalJson } from "./design-rules-content.js";
 /** Stored content was validated on write; parse restores schema key order. */
 export const storedContent = (json: unknown): BlueprintContent => blueprintContentSchema.parse(JSON.parse(String(json)));
 
-/** "List with side panel" → bp_starter-list-with-side-panel. Seeded starters keep these IDs so they can name each other. */
-export function starterBlueprintId(name: string) {
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40).replace(/-+$/, "");
-  return `bp_starter-${slug || "blueprint"}`;
-}
+/** Seeded starters keep these IDs so they can name each other; the starter library owns the scheme. */
+export { starterBlueprintId } from "./blueprint-starter.js";
 export const randomId = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll("-", "").slice(0, 20)}`;
 
 const pointLabel = (index: number) => `point ${String(index + 1).padStart(2, "0")}`;
