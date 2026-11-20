@@ -1,0 +1,196 @@
+import {
+  PHONE_MAX_WIDTH,
+  type BlueprintJudge, type BlueprintJudgeDecision, type BlueprintJudgeRequest, type BlueprintPointResult, type ChecklistPoint,
+  type EvaluateBlueprintCheck, type ImageRegion, type SubmitBlueprintCheck
+} from "../../shared/blueprints.js";
+import { canonicalProbes, isCanonicalProbe, probeObservationId, type CanonicalProbeId } from "../../shared/canonical-probes.js";
+import type { DesignRule } from "../../shared/design-rules.js";
+import type { UiReviewEvidence } from "../../shared/ui-review.js";
+import { starterInteractionProbes } from "./blueprint-starter.js";
+import { evaluateCanonicalProbe, evaluateWithClef, type ClefInvoker } from "./ui-review.js";
+
+/**
+ * Grades a screen against a blueprint's published checklist. Every result is pass, fail or unverified; missing or
+ * weak evidence is unverified, never a pass, and nothing the agent says about its own screen passes a point.
+ *
+ * - screenshot and wording points go to the judge (Clef in production); phone points go with only the screenshots
+ *   whose viewport is at most PHONE_MAX_WIDTH wide.
+ * - interaction points pass or fail only from observations a canonical Bugspray probe helper stamped, verified by
+ *   review_ui's own `evaluateCanonicalProbe`. The point must be mapped to the probe that proves it
+ *   (`interactionProbes`), so a stamped run of an unrelated probe cannot pass it.
+ * - A decision below minConfidence, or "unclear", is unverified.
+ */
+export const evaluateBlueprintCheck: EvaluateBlueprintCheck = async ({ content, evidence, minConfidence }, judge) =>
+  mapLimit(content.checklist, JUDGE_CONCURRENCY, point => evaluatePoint(point, evidence, minConfidence, judge));
+
+/**
+ * Interaction points Bugspray can verify, by checklist point ID, and the canonical probe that proves each one.
+ * Checklist points carry no probe in the contract yet, so only these IDs (the starter library's, which scratch
+ * templates and specific versions keep) can pass or fail; any other interaction point stays unverified.
+ */
+export const interactionProbes: Readonly<Record<string, CanonicalProbeId>> = starterInteractionProbes;
+
+/** Thrown by a judge that could not run at all (no model, timeout, unusable answer), as opposed to "couldn't tell". */
+export class BlueprintJudgeUnavailable extends Error {}
+
+/**
+ * Adapts Bugspray's Clef client. It asks Clef the point as a pass / fail / "can't tell" question and returns Clef's
+ * choice and confidence unfiltered: `evaluateBlueprintCheck` applies the threshold. Without Workers AI (`invoke`
+ * undefined, as in local Node), or when Clef fails, it throws BlueprintJudgeUnavailable and the point is unverified.
+ */
+export function createClefBlueprintJudge(invoke: ClefInvoker | undefined): BlueprintJudge {
+  return async request => {
+    if (!invoke) throw new BlueprintJudgeUnavailable("Bugspray's checking model isn't available here, so this point wasn't checked.");
+    // Threshold 0: reuse review_ui's request, timeout and parsing, and keep Clef's own choice and confidence.
+    const outcome = await evaluateWithClef({ criterion: clefCriterion(request), requiredText: request.text.map(item => item.id) },
+      request.text, request.images.map(image => ({ ...image, contentType: image.contentType as "image/png" })), 0, invoke);
+    const verdict = outcome.judge as { choice: "pass" | "fail" | "unverified"; confidence: number } | undefined;
+    if (!verdict) throw new BlueprintJudgeUnavailable("Bugspray couldn't reach its checking model, so this point wasn't checked. Try the check again.");
+    return { decision: verdict.choice === "unverified" ? "unclear" : verdict.choice, confidence: verdict.confidence };
+  };
+}
+
+const JUDGE_CONCURRENCY = 4;
+
+function clefCriterion({ criterion, method, images }: BlueprintJudgeRequest) {
+  const framing = {
+    screenshot: "Judge the screen in the attached screenshots against this point of an approved page layout.",
+    phone: `Judge the screen at phone size: the attached screenshots were taken at a viewport at most ${PHONE_MAX_WIDTH} pixels wide. Apply this point of an approved page layout.`,
+    wording: "Judge the visible wording given in state (and shown in any attached screenshots) against this point of an approved page layout."
+  }[method];
+  return `${framing} Point: ${criterion}${images.length ? "" : " No screenshots are attached."}`;
+}
+
+async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintCheck, minConfidence: number, judge: BlueprintJudge): Promise<BlueprintPointResult> {
+  const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required };
+  if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
+
+  const screenshots = point.method === "phone"
+    ? evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH)
+    // Prefer the wider screenshots for layout and wording; fall back to whatever was sent.
+    : preferWide(evidence.screenshots);
+  if (point.method === "phone" && !screenshots.length) {
+    return { ...base, ...unverified(`No phone-size screenshot was sent. Take one at ${PHONE_MAX_WIDTH} pixels wide or narrower and check again.`) };
+  }
+  const text = point.method === "wording" ? evidence.text ?? [] : [];
+  if (point.method === "wording" && !text.length) {
+    return { ...base, ...unverified("The agent didn't send the screen's visible wording (button labels, headings, messages), so it couldn't be read.") };
+  }
+  const images = screenshots.map(({ id, contentType, base64 }) => ({ id, contentType, base64 }));
+  let decision: BlueprintJudgeDecision;
+  try {
+    decision = await judge({ criterion: point.text, method: point.method, images, text });
+  } catch (error) {
+    return { ...base, ...unverified(error instanceof BlueprintJudgeUnavailable ? error.message : "Bugspray couldn't run this check. Try the check again.") };
+  }
+  if (decision.decision === "unclear") {
+    return { ...base, ...unverified(point.method === "phone"
+      ? "Bugspray couldn't tell from the phone-size screenshots. Send a screenshot that shows this part of the screen."
+      : "Bugspray couldn't tell from what was sent. Send a screenshot (or wording) that shows this part of the screen.") };
+  }
+  if (!(decision.confidence >= minConfidence)) {
+    return { ...base, ...unverified(`Bugspray wasn't sure enough to call this either way (${percent(decision.confidence)} sure; it needs ${percent(minConfidence)}).`) };
+  }
+  if (decision.decision === "pass") return { ...base, outcome: "pass", now: null, shouldBe: null, reason: null, imageId: null, region: null };
+  // A region with no image named belongs to the only image sent; an image the agent didn't send is dropped with its region.
+  const imageId = decision.imageId === undefined ? (images.length === 1 && decision.region ? images[0].id : null)
+    : images.some(image => image.id === decision.imageId) ? decision.imageId : null;
+  return {
+    ...base, outcome: "fail",
+    now: plain(decision.now) ?? failedNow(point),
+    shouldBe: plain(decision.shouldBe) ?? point.text,
+    reason: null,
+    imageId,
+    region: imageId && validRegion(decision.region) ? decision.region! : null
+  };
+}
+
+function failedNow(point: ChecklistPoint) {
+  return {
+    screenshot: "The screenshot doesn't show this.",
+    phone: "At phone size, the screen doesn't do this.",
+    wording: "The wording on the screen doesn't do this."
+  }[point.method as "screenshot" | "phone" | "wording"];
+}
+
+/**
+ * Observations name the helper's observation in `probe.id`: `<probe>.<observation>`, exactly the `id` the canonical
+ * helper records (e.g. `dialog-restores-focus.launcher`). A probe with a single observation may be named by its probe
+ * ID alone. Every observation of the mapped probe must be sent, as review_ui requires.
+ */
+function evaluateInteraction(point: ChecklistPoint, evidence: SubmitBlueprintCheck): Omit<BlueprintPointResult, "pointId" | "pointText" | "method" | "required"> {
+  const probeId = interactionProbes[point.id];
+  if (!probeId) return unverified("Bugspray doesn't have an automatic click-through for this point yet, so a person needs to try it.");
+  const sent = (evidence.observations ?? []).filter(observation => observation.pointId === point.id);
+  if (!sent.length) return unverified(`Bugspray needs to click through this itself. Run the ${probeId} check and send what it records.`);
+
+  const canonical = canonicalProbes[probeId];
+  const observations: UiReviewEvidence["observations"] = [];
+  for (const observation of sent) {
+    const named = resolveObservation(observation.probe.id);
+    if (!named || named.probe !== probeId) {
+      return unverified(`This point is proved by the ${probeId} click-through; the agent sent a different one.`);
+    }
+    const expectation = canonical.expect.find(item => item.observation === named.observation)!;
+    observations.push({
+      id: probeObservationId(probeId, named.observation), action: point.text, target: named.observation, state: expectation.state,
+      before: observation.before, after: observation.after,
+      probe: { id: probeId, version: observation.probe.version, facts: observation.probe.facts }
+    });
+  }
+  // review_ui's own verification: stamp, helper version, required facts, baseline, then the expected end state.
+  const rule = { probe: { id: probeId, steps: point.text } } as Extract<DesignRule, { enforcement: "probe" }>;
+  const outcome = evaluateCanonicalProbe(rule, { observations } as UiReviewEvidence);
+  if (outcome.verdict === "pass") return { outcome: "pass", now: null, shouldBe: null, reason: null, imageId: null, region: null };
+  if (outcome.verdict === "fail") {
+    return { outcome: "fail", now: interactionNow[probeId], shouldBe: point.text, reason: null, imageId: null, region: null };
+  }
+  return unverified(`Bugspray's click-through didn't finish, so this wasn't proved either way. Run the ${probeId} check again from a fresh start and send every observation it records.`);
+}
+
+function resolveObservation(id: string): { probe: CanonicalProbeId; observation: string } | null {
+  const [probe, observation, ...rest] = id.split(".");
+  if (rest.length || !isCanonicalProbe(probe)) return null;
+  const expectations = canonicalProbes[probe].expect;
+  if (observation === undefined) return expectations.length === 1 ? { probe, observation: expectations[0].observation } : null;
+  return expectations.some(item => item.observation === observation) ? { probe, observation } : null;
+}
+
+/** What a failed click-through showed, in plain words, per canonical probe. */
+const interactionNow: Record<CanonicalProbeId, string> = {
+  "row-opens-record": "Bugspray's click-through showed the row doesn't open its item the way it should (by clicking the row, by keyboard, or a control inside a row opened it too).",
+  "keyboard-opens-record": "Bugspray's click-through couldn't open the item with the keyboard.",
+  "destructive-opens-confirmation": "Bugspray's click-through showed the action didn't ask for confirmation first, or the item was gone before it was confirmed.",
+  "dialog-restores-focus": "Bugspray's click-through showed that after closing, the popup stayed open or the keyboard focus didn't go back to what opened it.",
+  "dismiss-returns-focus": "Bugspray's click-through showed that after closing, the keyboard focus didn't go back to what opened it.",
+  "failed-load-shows-error": "Bugspray's click-through made loading fail, and the screen didn't show an error with a way to try again (or showed an empty state instead).",
+  "no-horizontal-overflow": "Bugspray's click-through found the screen scrolls sideways at a narrow width.",
+  "disabled-when-unavailable": "Bugspray's click-through showed the control stays usable when it shouldn't be."
+};
+
+function unverified(reason: string) {
+  return { outcome: "unverified" as const, now: null, shouldBe: null, reason, imageId: null, region: null };
+}
+
+function preferWide<T extends { viewport: { width: number } }>(screenshots: T[]) {
+  const wide = screenshots.filter(shot => shot.viewport.width > PHONE_MAX_WIDTH);
+  return wide.length ? wide : screenshots;
+}
+
+const plain = (value: string | undefined) => value?.trim() ? value.trim() : null;
+const percent = (value: number) => `${Math.round(Math.max(0, Math.min(1, value || 0)) * 100)}%`;
+const validRegion = (region: ImageRegion | undefined) =>
+  !!region && [region.x, region.y].every(value => Number.isFinite(value) && value >= 0) && region.width > 0 && region.height > 0;
+
+async function mapLimit<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await map(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
