@@ -307,7 +307,7 @@ Input: `{ screen, purpose }`, where `purpose` is one sentence on what the screen
 
 ### `get_blueprint`
 
-Input: the blueprint ID. Returns `{ id, revisionSequence, content }`: the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
+Input: `{ blueprintId }`. Returns `{ id, revisionSequence, content }`: the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
 
 ### `check_blueprint`
 
@@ -334,7 +334,7 @@ Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `out
 
 ### `list_blueprint_checks`
 
-Lists stored checks for a blueprint, newest first, optionally for one route, with `limit` and a continuation `cursor`. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
+Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
 
 ### `suggest_blueprint`
 

@@ -188,9 +188,9 @@ assert.equal(interactionProbes["whole-row-opens"], "row-opens-record");
   assert.equal(by("open-with-keyboard").outcome, "fail");
   assert.match(by("open-with-keyboard").now ?? "", /keyboard/);
   assert.equal(by("open-with-keyboard").shouldBe, "Point open-with-keyboard.");
-  assertUnverified(by("no-overflow"), /proved by the no-horizontal-overflow click-through/);
+  assertUnverified(by("no-overflow"), /doesn't test this point.*no-horizontal-overflow/);
   assertUnverified(by("next-disabled"), /didn't finish/);
-  assertUnverified(by("load-error"), /Run the failed-load-shows-error check/);
+  assertUnverified(by("load-error"), /didn't send that click-through.*failed-load-shows-error/);
 }
 
 {
@@ -216,7 +216,7 @@ assert.equal(interactionProbes["whole-row-opens"], "row-opens-record");
   assertUnverified(half.by("popup-focus-returns"), /didn't finish/);
 
   const bare = await run([point("popup-focus-returns", "interaction")], {}, { observations: [observation("popup-focus-returns", "dialog-restores-focus", false, true)] });
-  assertUnverified(bare.by("popup-focus-returns"), /proved by the dialog-restores-focus click-through/);
+  assertUnverified(bare.by("popup-focus-returns"), /weren't labeled step by step.*dialog-restores-focus\.dialog/);
 
   const badBaseline = await run([point("popup-focus-returns", "interaction")], {}, { observations: [{ ...complete[0], before: false }, complete[1]] });
   assertUnverified(badBaseline.by("popup-focus-returns"), /didn't finish/);

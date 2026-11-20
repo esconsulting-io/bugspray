@@ -16,7 +16,7 @@ All tools below are on the authenticated hosted Bugspray MCP server.
    - `purpose`: one sentence saying what the screen is for, such as "Ops staff work through delivery exceptions one at a time."
    - It returns `candidates` (each with `useWhen` and `why`) and `noneFit`. Pick the candidate whose "Use this when…" matches the screen's task. Do not pick by the name of a component you plan to use.
 2. **If `noneFit` is true**, do not force a near miss. Call `suggest_blueprint` with a new `requestId` (a UUID), the `screen`, a one-sentence `reason` saying why nothing fit, and `content`: a name, kind, a "Use this when…" sentence, a checklist and alternatives, with no examples. A person reviews and publishes it, so build the screen from your proposal and say in your report that its blueprint is waiting for review. Do not call `check_blueprint` against a suggestion; it has no published revision.
-3. **Read it.** Call `get_blueprint` with the chosen blueprint's ID. It returns the published revision: `content.useWhen`, `examples` (each `do` or `avoid`, with a caption and an `imageUrl` when it is a real screenshot), `checklist` and `alternatives`. Points marked `inheritedFrom` come from a parent blueprint and apply in full. Note `revisionSequence`.
+3. **Read it.** Call `get_blueprint` with `{ blueprintId }` for the chosen blueprint. It returns the published revision: `content.useWhen`, `examples` (each `do` or `avoid`, with a caption and an `imageUrl` when it is a real screenshot), `checklist` and `alternatives`. Points marked `inheritedFrom` come from a parent blueprint and apply in full. Note `revisionSequence`.
 4. **Follow it.** Build the screen so every checklist point would be visibly true. Make it look like the `do` examples, not the `avoid` ones. If an alternative's `when` fits the screen better, switch to that blueprint and read it instead.
 
 ## After you build
@@ -56,7 +56,7 @@ Run the app in your workspace with representative synthetic data (several items,
    - `fail` carries `now` and `shouldBe` in plain words, and `imageId` and `region` when Bugspray can point at the spot.
    - `unverified` carries `reason`, saying which evidence was missing or that Bugspray wasn't sure enough. Collect what it names and check again. Never treat it as a pass.
    - `handoffReady` is true once every required point passed.
-5. **Fix and re-check.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. Each check is stored, and people see the latest one per screen. Use `list_blueprint_checks` to find earlier checks of the same screen. A check is `outdated` once a newer revision of the blueprint is published. If that happens, call `get_blueprint` again and re-check.
+5. **Fix and re-check.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. Each check is stored, and people see the latest one per screen. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks of the same screen. A check is `outdated` once a newer revision of the blueprint is published. If that happens, call `get_blueprint` again and re-check.
 
 ## Report
 

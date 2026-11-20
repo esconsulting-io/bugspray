@@ -128,7 +128,7 @@ const library: BlueprintContent[] = [
       screenshot("page-has-way-back", "The item's page has a clear way back to the list, such as a back link that names the list."),
       wording("remove-says-what-changes", "Buttons say exactly what they change: \"Delete asset\" removes it everywhere, while \"Remove from project\" only takes it out of this list.", false),
       phone("phone-list-readable", "At phone size the list stays readable: a wide table scrolls inside itself, not the whole page."),
-      interaction("whole-row-opens", "Clicking anywhere on a row, or pressing Enter on it, opens that item's page; a switch or button inside a row does only its own job.", true),
+      interaction("whole-row-opens", "Clicking anywhere on a row, or pressing Enter on it, opens that item's page; a switch or button inside a row does only its own job."),
       deleteConfirms
     ],
     alternatives: [

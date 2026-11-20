@@ -122,14 +122,17 @@ function evaluateInteraction(point: ChecklistPoint, evidence: SubmitBlueprintChe
   const probeId = interactionProbes[point.id];
   if (!probeId) return unverified("Bugspray doesn't have an automatic click-through for this point yet, so a person needs to try it.");
   const sent = (evidence.observations ?? []).filter(observation => observation.pointId === point.id);
-  if (!sent.length) return unverified(`Bugspray needs to click through this itself. Run the ${probeId} check and send what it records.`);
+  if (!sent.length) return unverified(`Bugspray needs to try this itself in the browser, and the agent didn't send that click-through (run the ${probeId} helper).`);
 
   const canonical = canonicalProbes[probeId];
   const observations: UiReviewEvidence["observations"] = [];
   for (const observation of sent) {
     const named = resolveObservation(observation.probe.id);
+    if (!named && observation.probe.id === probeId) {
+      return unverified(`The click-through results weren't labeled step by step, so Bugspray couldn't read them (send each observation under its own ID, like ${probeObservationId(probeId, canonical.expect[0].observation)}).`);
+    }
     if (!named || named.probe !== probeId) {
-      return unverified(`This point is proved by the ${probeId} click-through; the agent sent a different one.`);
+      return unverified(`The agent sent a click-through that doesn't test this point (it needs the ${probeId} helper).`);
     }
     const expectation = canonical.expect.find(item => item.observation === named.observation)!;
     observations.push({
@@ -145,7 +148,7 @@ function evaluateInteraction(point: ChecklistPoint, evidence: SubmitBlueprintChe
   if (outcome.verdict === "fail") {
     return { outcome: "fail", now: interactionNow[probeId], shouldBe: point.text, reason: null, imageId: null, region: null };
   }
-  return unverified(`Bugspray's click-through didn't finish, so this wasn't proved either way. Run the ${probeId} check again from a fresh start and send every observation it records.`);
+  return unverified(`Bugspray's click-through didn't finish, so this wasn't proved either way (run the ${probeId} helper again from a fresh start and send every observation it records).`);
 }
 
 function resolveObservation(id: string): { probe: CanonicalProbeId; observation: string } | null {
