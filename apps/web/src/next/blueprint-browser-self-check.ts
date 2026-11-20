@@ -104,6 +104,34 @@ async function checkJourney(base: string, page: Page) {
   await expect(page.getByText("Not checked against the latest version.")).toBeVisible();
 }
 
+async function unfinishedPointJourney(base: string, page: Page) {
+  // A blank point from "Add a point" must not stop other edits saving, and leaving in-app keeps saved edits.
+  await page.goto(`${base}/next/blueprints/bp_page-tabs`);
+  await page.getByRole("link", { name: "Add a point" }).click();
+  await expect(page.getByLabel("Point 04 — what must be true")).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Blueprint name" }).fill("Page with tabs under the title");
+  await expect(page.getByRole("status").filter({ hasText: /Saved a few seconds ago/ })).toBeVisible({ timeout: 5_000 });
+  await page.getByLabel("Point 04 — what must be true").fill("Tabs keep their order between visits.");
+  await page.getByRole("button", { name: "Done" }).click();
+  // Leave straight away through the sidebar: the last edit is saved on the way out, then come back in-app.
+  await page.getByRole("navigation", { name: "Bugspray" }).getByRole("link", { name: "Blueprints", exact: true }).click();
+  await page.getByRole("link", { name: /Page with tabs/ }).first().click();
+  await page.getByRole("button", { name: "Continue editing" }).click();
+  await expect(page.getByRole("textbox", { name: "Blueprint name" })).toHaveValue("Page with tabs under the title");
+  await expect(page.getByRole("button", { name: /^Edit point 04: Tabs keep their order between visits\./ })).toBeVisible();
+}
+
+async function pinnedCheckJourney(base: string, page: Page) {
+  // An older check of a screen that failed again since still opens as the chosen example.
+  await page.goto(`${base}/next/blueprints/bp_list-side-panel/checks/bpc_exceptions-0002`);
+  await page.getByRole("link", { name: "Use as a “Not this” example" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a “Not this” example" });
+  await expect(dialog.getByRole("radiogroup", { name: "Failed checks" }).getByRole("radio").first()).toBeChecked();
+  await expect(dialog.getByRole("img", { name: "The screenshot to use" })).toBeVisible();
+  await page.keyboard.press("Escape");
+}
+
 async function editorJourney(base: string, page: Page) {
   await page.goto(`${base}/next/blueprints/bp_list-side-panel/draft`);
   await expect(page.getByText("You're editing a draft.")).toBeVisible();
@@ -211,6 +239,8 @@ await withCatalogServer(async (base) => {
     await libraryJourney(base, page);
     await detailJourney(base, page);
     await checkJourney(base, page);
+    await unfinishedPointJourney(base, page);
+    await pinnedCheckJourney(base, page);
     await editorJourney(base, page);
     await narrowJourney(base, page);
     assert.deepEqual(errors, [], "no uncaught page errors");
