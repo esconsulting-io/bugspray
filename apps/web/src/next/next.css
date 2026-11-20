@@ -247,3 +247,70 @@
   border: 0;
   background: transparent;
 }
+
+/* Blueprints: underlined text tabs with a muted count, matching the design's tab rows. */
+.bugspray-blueprint-tabs > [data-acorn-tabs-list] {
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 0;
+  border-block-end: 1px solid #e5e5e5;
+}
+
+.bugspray-blueprint-tabs > [data-acorn-tabs-indicator] {
+  display: none;
+}
+
+.bugspray-blueprint-tabs > [data-acorn-tabs-list] > [data-acorn-tabs-tab] {
+  gap: 6px;
+  min-block-size: 30px;
+  margin-block-end: -1px;
+  padding: 0 0 10px;
+  border-radius: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--bugspray-next-secondary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.bugspray-blueprint-tabs > [data-acorn-tabs-list] > [aria-selected="true"] {
+  border-block-end-color: #171717;
+  background: transparent;
+  color: #171717;
+  font-weight: 500;
+}
+
+.bugspray-blueprint-tab-count {
+  color: var(--bugspray-next-disabled);
+  font-weight: 400;
+}
+
+/* The design's radio ring: a thick dark ring when chosen, a thin grey one otherwise. */
+.bugspray-blueprint-radio {
+  appearance: none;
+  flex-shrink: 0;
+  inline-size: 16px;
+  block-size: 16px;
+  border: 1.5px solid #a3a3a3;
+  border-radius: 50%;
+}
+
+.bugspray-blueprint-radio:checked {
+  border: 5px solid #171717;
+}
+
+.bugspray-blueprint-radio:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* New blueprint (E1) is 640px and Add example (E3) 720px wide in the design. */
+.bugspray-next-dialog:has(.bugspray-blueprint-new-dialog) {
+  --acorn-dialog-max-inline-size: 40rem;
+}
+
+.bugspray-next-dialog-wide:has(.bugspray-blueprint-example-dialog) {
+  --acorn-dialog-max-inline-size: 45rem;
+}
