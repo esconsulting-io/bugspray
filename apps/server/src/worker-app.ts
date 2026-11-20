@@ -213,6 +213,9 @@ import { createD1CatalogStore } from "./catalog-d1.js";
 import { createCatalog } from "./catalog.js";
 import { registerCatalogRoutes, dispatchCatalog, catalogRoutePattern } from "./catalog-routes.js";
 import { createDesignRuleService, designRuleRoutePattern, dispatchDesignRules, registerDesignRuleRoutes } from "./design-rule-routes.js";
+import { createBlueprints } from "./blueprints.js";
+import { hostedBlueprintDependencies } from "./blueprints-hosted.js";
+import { blueprintRoutePattern, dispatchBlueprints, registerBlueprintRoutes } from "./blueprints-routes.js";
 import { workerRuleRepositoryAccess } from "./suite-inventory-provider.js";
 import {
   authenticateManagedServiceToken,
@@ -888,6 +891,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   app.use("/api", accessControl.requireApiAccess);
   registerCatalogRoutes(app, createD1CatalogStore(env.DB), env.QA_SUITE_PUBLIC_URL, { videoStorage: r2CatalogVideoStorage(env), downloadKey: env.QA_SUITE_TOKEN });
   registerDesignRuleRoutes(app, createD1CatalogStore(env.DB), { baseUrl: env.QA_SUITE_PUBLIC_URL, environment: () => env.BUGSPRAY_UI_REVIEW_PROJECTS, access: () => workerRuleRepositoryAccess(env) });
+  registerBlueprintRoutes(app, createD1CatalogStore(env.DB), { baseUrl: env.QA_SUITE_PUBLIC_URL, dependencies: () => hostedBlueprintDependencies(env) });
 
   registerApplicationRoutes(app, env, upload, {
     getFinding,
@@ -2247,6 +2251,13 @@ export function createWorkerMcpApiRequest(
         administer: !actorRole || actorRole === "admin" || actorRole === "owner", baseUrl: env.QA_SUITE_PUBLIC_URL
       }, { environment: () => env.BUGSPRAY_UI_REVIEW_PROJECTS, access: () => workerRuleRepositoryAccess(env) });
       return dispatchDesignRules(service, method, url.pathname, Object.fromEntries(url.searchParams), ["POST", "PATCH", "DELETE"].includes(method) ? parseMcpJsonBody(init?.body) : undefined);
+    }
+    if (blueprintRoutePattern.test(url.pathname)) {
+      // Hosted MCP reaches blueprints in-process, like design rules; checks and selection need no write role.
+      const blueprints = createBlueprints(createD1CatalogStore(env.DB), {
+        principal: `${activityActor.type}:${activityActor.id}`, author: activityActor.name, canWrite: actorRole !== "read_only", baseUrl: env.QA_SUITE_PUBLIC_URL
+      }, hostedBlueprintDependencies(env));
+      return dispatchBlueprints(blueprints, method, url.pathname, Object.fromEntries(url.searchParams), ["POST", "PUT", "DELETE"].includes(method) ? parseMcpJsonBody(init?.body) : undefined);
     }
     if (catalogRoutePattern.test(url.pathname)) {
       if (method === "POST" && url.pathname.endsWith("/videos") && typeof init?.body === "string" && Buffer.byteLength(init.body, "utf8") > 40 * 1024 * 1024) throw new HttpError(413, "The video request must be at most 40 MiB.");
