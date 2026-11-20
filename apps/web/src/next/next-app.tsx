@@ -1,9 +1,13 @@
 import "./acorn";
 import type { FindingListResponse, TenantRole } from "@shared/types";
-import { Bug, ChevronsUpDown, MessageSquare, Package, Ruler, Settings, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
+import { Bug, ChevronsUpDown, LayoutTemplate, MessageSquare, Package, Ruler, Settings, SquareCheckBig, TriangleAlert, Undo2, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api";
+import { BlueprintCheckPage } from "./blueprint-check";
+import { BlueprintDetailPage } from "./blueprint-detail";
+import { BlueprintGuidePage } from "./blueprint-guide";
+import { BlueprintLibraryPage } from "./blueprint-library";
 import { DesignRulesPage } from "./design-rules";
 import { FindingReviewPage } from "./finding-review";
 import { FindingsHomePage } from "./findings-home";
@@ -55,6 +59,7 @@ function ApplicationNavigation({ pathname, user, findingsTotal }: { pathname: st
   ];
   const catalog: Destination[] = [
     { label: "Products", to: "/next/products", icon: Package, current: (path) => path.startsWith("/next/products") },
+    { label: "Blueprints", to: "/next/blueprints", icon: LayoutTemplate, current: (path) => path.startsWith("/next/blueprints") },
     { label: "Test suites", to: "/next/test-suites", icon: SquareCheckBig, current: (path) => path.startsWith("/next/test-suites") },
     { label: "Design rules", to: "/next/rules", icon: Ruler, current: (path) => path.startsWith("/next/rules") }
   ];
@@ -174,6 +179,10 @@ export default function NextApp({ user }: { user: NextUser }) {
                 <Route path="/next/products/:productId" element={<ProductDetailPage canAuthor={canAuthor} />} />
                 <Route path="/next/products/:productId/areas/:areaId" element={<ProductDetailPage canAuthor={canAuthor} />} />
                 <Route path="/next/products/:productId/workflows/:workflowId" element={<WorkflowPage canAuthor={canAuthor} />} />
+                <Route path="/next/blueprints" element={<BlueprintLibraryPage canAuthor={canAuthor} />} />
+                <Route path="/next/blueprints/how-it-works" element={<BlueprintGuidePage />} />
+                <Route path="/next/blueprints/:blueprintId" element={<BlueprintDetailPage canAuthor={canAuthor} />} />
+                <Route path="/next/blueprints/:blueprintId/checks/:checkId" element={<BlueprintCheckPage canAuthor={canAuthor} />} />
                 <Route path="/next/test-suites" element={<TestSuitesPage />} />
                 <Route path="/next/rules" element={<DesignRulesPage canAuthor={canAuthor} />} />
                 <Route path="/next/rules/traces" element={<RuleTracesPage />} />
