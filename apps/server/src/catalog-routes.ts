@@ -8,6 +8,13 @@ import type { CatalogStore } from "./catalog-store.js";
 export function catalogErrorBody(error: CatalogError) {
   return { error: error.message, code: error.code, ...(error.fieldErrors ? { fieldErrors: error.fieldErrors } : {}), ...(error.conflict ? { conflict: error.conflict } : {}) };
 }
+/** Answers a CatalogError as JSON (with its Allow header when it carries one); anything else goes to the host's error handler. */
+export function sendCatalogError(error: unknown, res: express.Response, next: express.NextFunction) {
+  if (!(error instanceof CatalogError)) return next(error);
+  const allow = (error as CatalogError & { allow?: string }).allow;
+  if (allow) res.setHeader("Allow", allow);
+  return res.status(error.status).json(catalogErrorBody(error));
+}
 export function registerCatalogRoutes(app: express.Express, store: CatalogStore, baseUrl: string, videoOptions: Pick<CatalogVideoContext, "videoStorage" | "downloadKey"> = {}) {
   app.all(["/api/product-workflows/:workflowId/video-uploads", "/api/product-workflows/:workflowId/video-uploads/:uploadId", "/api/product-workflows/:workflowId/video-uploads/:uploadId/complete", "/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", "/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId", "/api/product-workflows/:workflowId/videos/:artifactId/replace", "/api/product-workflows/:workflowId/videos/:artifactId/download", "/api/products", "/api/products/:productId", "/api/products/:productId/archive", "/api/products/:productId/restore", "/api/products/:productId/areas", "/api/product-areas/:areaId", "/api/product-areas/:areaId/archive", "/api/product-areas/:areaId/restore", "/api/product-areas/:areaId/workflows", "/api/product-workflows", "/api/product-workflows/:workflowId", "/api/product-workflows/:workflowId/move", "/api/product-workflows/:workflowId/archive", "/api/product-workflows/:workflowId/restore", "/api/product-workflows/:workflowId/definitions", "/api/product-workflows/:workflowId/definitions/:definitionId"], async (req, res, next) => {
     const identity = res.locals.bugsprayIdentity;
@@ -22,11 +29,8 @@ export function registerCatalogRoutes(app: express.Express, store: CatalogStore,
       const result = await dispatchCatalog(catalog, req.method, req.path, req.query, req.body);
       return res.status(req.method === "POST" && !isCatalogBatchRead(req.method, req.path) && !req.path.includes("/videos") && !req.path.includes("/video-uploads/") && !/\/(move|archive|restore)$/.test(req.path) && !("replayed" in result && result.replayed) ? 201 : 200).json(result);
     } catch (error) {
-      if (error instanceof CatalogError) {
-        if (error.status === 405) res.setHeader("Allow", req.path.includes("/video-uploads") ? (req.path.includes("/parts/") ? "PUT" : req.path.endsWith("/complete") || req.path.endsWith("/video-uploads") ? "POST" : "GET, HEAD") : isCatalogBatchRead("POST", req.path) ? "POST" : req.path.includes("/videos") ? (/\/(download|replace)$/.test(req.path) ? "POST" : /\/videos\/[^/]+$/.test(req.path) ? "PATCH, DELETE" : "GET, HEAD, POST") : /\/(move|archive|restore)$/.test(req.path) || req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
-        return res.status(error.status).json(catalogErrorBody(error));
-      }
-      next(error);
+      if (error instanceof CatalogError && error.status === 405) res.setHeader("Allow", req.path.includes("/video-uploads") ? (req.path.includes("/parts/") ? "PUT" : req.path.endsWith("/complete") || req.path.endsWith("/video-uploads") ? "POST" : "GET, HEAD") : isCatalogBatchRead("POST", req.path) ? "POST" : req.path.includes("/videos") ? (/\/(download|replace)$/.test(req.path) ? "POST" : /\/videos\/[^/]+$/.test(req.path) ? "PATCH, DELETE" : "GET, HEAD, POST") : /\/(move|archive|restore)$/.test(req.path) || req.path.endsWith("/workflows") ? "POST" : req.path.startsWith("/api/product-workflows") ? (req.path.includes("/definitions") || req.path === "/api/product-workflows" ? "GET, HEAD" : "GET, HEAD, PATCH") : req.path === "/api/products" || req.path.endsWith("/areas") ? "GET, HEAD, POST" : "GET, HEAD, PATCH");
+      return sendCatalogError(error, res, next);
     }
   });
 }

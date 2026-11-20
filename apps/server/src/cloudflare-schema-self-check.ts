@@ -102,6 +102,8 @@ const projectRepositoriesMigration = await readFile(path.join(rootDir, "migratio
 const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_ui_rule_traces.sql"), "utf8");
 const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0065_ui_review_change_detection.sql"), "utf8");
 const traceRuleExplanationMigration = await readFile(path.join(rootDir, "migrations/0066_ui_rule_trace_rule_explanation.sql"), "utf8");
+const blueprintsMigration = await readFile(path.join(rootDir, "migrations/0067_blueprints.sql"), "utf8");
+const blueprintCheckActionsMigration = await readFile(path.join(rootDir, "migrations/0068_blueprint_check_actions.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -673,6 +675,42 @@ database.prepare(`INSERT INTO ui_rule_trace_rules (trace_id, rule_id, rule_set_k
   VALUES ('trc_schema02', 'layout/after', 'set_core', 'acorn-ui', 'rule-set:acorn-ui', 'rev_1', 1, 'agent', 'P2', 'S.', 'Plain words. For example, this.', 'recommended', '{}', ?)`).run(timestamp);
 assert.deepEqual(database.prepare("SELECT rule_id, rule_explanation FROM ui_rule_trace_rules WHERE trace_id = 'trc_schema02' ORDER BY position").all().map(row => ({ ...row })),
   [{ rule_id: "layout/before", rule_explanation: null }, { rule_id: "layout/after", rule_explanation: "Plain words. For example, this." }]);
+
+// 0067 adds blueprints: kinds, statuses, check outcomes and JSON columns are constrained, and check rows cascade with their check.
+database.exec(blueprintsMigration);
+database.exec(blueprintsMigration);
+const insertBlueprint = database.prepare(`INSERT INTO blueprints (id, kind, parent_id, status, published_revision_id, version, author, created_at, updated_at)
+  VALUES (?, ?, ?, ?, ?, 1, 'admin', ?, ?)`);
+insertBlueprint.run("bp_schema01", "list", null, "active", "bpr_schema01", timestamp, timestamp);
+assert.throws(() => insertBlueprint.run("bp_schema02", "grid", null, "active", null, timestamp, timestamp), "blueprint kinds are constrained");
+assert.throws(() => insertBlueprint.run("bp_schema03", "page", null, "deleted", null, timestamp, timestamp), "blueprint statuses are constrained");
+database.prepare(`INSERT INTO blueprint_revisions (id, blueprint_id, sequence, name, content_json, changes_json, author, created_at)
+  VALUES ('bpr_schema01', 'bp_schema01', 1, 'List', '{}', '[]', 'admin', ?)`).run(timestamp);
+assert.throws(() => database.prepare(`INSERT INTO blueprint_revisions (id, blueprint_id, sequence, name, content_json, changes_json, author, created_at)
+  VALUES ('bpr_schema02', 'bp_schema01', 1, 'List', '{}', '[]', 'admin', ?)`).run(timestamp), "revision sequences are unique per blueprint");
+assert.throws(() => database.prepare(`INSERT INTO blueprint_drafts (blueprint_id, origin, content_json, author, updated_at)
+  VALUES ('bp_schema01', 'robot', '{}', 'admin', ?)`).run(timestamp), "draft origins are constrained");
+assert.throws(() => database.prepare(`INSERT INTO blueprint_assets (id, purpose, content_type, byte_size, sha256, storage_key, author, created_at)
+  VALUES ('bpa_schema01', 'example', 'image/svg+xml', 10, 'x', 'blueprint-assets/bpa_schema01', 'admin', ?)`).run(timestamp), "only raster images are stored");
+database.prepare(`INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, pass_count, fail_count, unverified_count, handoff_ready, principal, created_at)
+  VALUES ('bpc_schema01', 'bp_schema01', 'bpr_schema01', '/exceptions', 1, 0, 0, 1, 'mcp', ?)`).run(timestamp);
+const insertResult = database.prepare(`INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, region_json)
+  VALUES ('bpc_schema01', ?, 0, 'Point.', 'screenshot', 1, ?, ?)`);
+insertResult.run("open-item", "pass", null);
+assert.throws(() => insertResult.run("other", "maybe", null), "check outcomes are constrained");
+assert.throws(() => insertResult.run("other", "fail", "not json"), "regions are JSON");
+database.prepare("DELETE FROM blueprint_checks WHERE id = 'bpc_schema01'").run();
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM blueprint_check_results").get()?.count, 0, "check results cascade");
+
+// 0068 adds check actions: a check stored before it keeps null evidence, note and move; evidence must be JSON.
+database.prepare(`INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, pass_count, fail_count, unverified_count, handoff_ready, principal, created_at)
+  VALUES ('bpc_schema02', 'bp_schema01', 'bpr_schema01', '/exceptions', 1, 0, 0, 1, 'mcp', ?)`).run(timestamp);
+database.exec(blueprintCheckActionsMigration);
+assert.deepEqual({ ...database.prepare("SELECT evidence_json, returned_note, returned_by, returned_at, moved_to_check_id FROM blueprint_checks WHERE id = 'bpc_schema02'").get() },
+  { evidence_json: null, returned_note: null, returned_by: null, returned_at: null, moved_to_check_id: null }, "older checks have no stored evidence, note or move");
+database.prepare(`UPDATE blueprint_checks SET evidence_json = '{"text":[]}', returned_note = 'Fix the list.', returned_by = 'Andy', returned_at = ?, moved_to_check_id = 'bpc_schema03'
+  WHERE id = 'bpc_schema02'`).run(timestamp);
+assert.throws(() => database.prepare("UPDATE blueprint_checks SET evidence_json = 'not json' WHERE id = 'bpc_schema02'").run(), "stored evidence is JSON");
 
 database.close();
 

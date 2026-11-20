@@ -1,0 +1,89 @@
+---
+title: "Agree on page shapes with blueprints"
+sidebarTitle: "Blueprints"
+description: "Describe the approved shape of a screen once, and have every agent-built screen checked against it."
+---
+
+A **blueprint** is an approved page shape: a list with a side panel, a settings page with split sections, a step-by-step flow. You describe it once, in plain words, with pictures of what good and bad look like and a short checklist. Coding agents pick a blueprint before they build a screen, follow it, and then send screenshots for Bugspray to check against it.
+
+Blueprints are about the **shape of a whole screen**: where the list sits, where details open, where the headings and buttons go, and what happens at phone size. They sit beside two other parts of Bugspray:
+
+| | Answers | Example |
+| --- | --- | --- |
+| Blueprint | What shape should this screen have? | "The list stays on screen beside the open item's details." |
+| Design rule | Is this component used correctly? | "A Delete button asks for confirmation." |
+| [Catalog workflow](/concepts/catalog) | What should the product do? | "A saved view reopens with its filters." |
+
+## What a blueprint holds
+
+| Part | What to write | Example |
+| --- | --- | --- |
+| Use this when… | One sentence agents read to decide whether it fits | "Use this when people work through many items one after another and need the list in view while they look at the open one." |
+| Examples | Up to three **do** and three **avoid** pictures, each with a caption saying what it shows | Do: "The list stays put on the left; the open item is highlighted." Avoid: "Opening an item replaces the list, so people lose their place." |
+| Checklist | Points you could see are true or false, each marked required or optional | "The side panel's heading names the open item." |
+| Alternatives | Other blueprints to use instead, and when | "Each item's details are only a few lines" → List with details in the row |
+
+### Write checklist points that can be checked
+
+Write each point as something a person could look at and say yes or no to. "The open item is highlighted in the list" can be checked. "The page feels calm" can't.
+
+Each point also says how Bugspray checks it:
+
+| Check | What it means | Good for |
+| --- | --- | --- |
+| Seen in a screenshot | Bugspray looks at the agent's desktop screenshots | Layout: what sits where, what is highlighted, what is labeled |
+| Checked at phone size | Bugspray looks only at screenshots taken at phone width (480 pixels or narrower) | What happens on a small screen |
+| Agent reads the wording | Bugspray reads the visible text the agent sends | Button labels, headings, messages |
+| Bugspray clicks through | Bugspray's own click-through helpers try it in the browser | Keyboard use, focus after closing, confirmations, error states |
+
+Mark a point **required** when a screen shouldn't ship without it. Optional points are reported, but they never hold a screen back.
+
+## Start from the library
+
+Bugspray comes with a starter library written from the team's page and section pattern guide. Open **Blueprints** to see it, grouped by kind:
+
+- **Lists:** List with side panel, List with details in the row, List that opens a full page, List with a popup.
+- **Pages:** Settings page with split sections, Page with tabs, Long page with a side menu.
+- **Workspaces:** Editor with preview, Side-by-side comparison.
+- **Step by step:** Step-by-step flow, Step-by-step flow with branches.
+
+The starters use sketches instead of real screenshots. Replace them with screenshots from your own product as you find good and bad examples.
+
+To make a new blueprint, choose **New blueprint**, then either start from scratch, which gives you a short starter checklist for the kind you pick, or make a **specific version** of an existing blueprint. A specific version keeps everything from its parent and adds its own points and examples, such as a side-panel list for one product area.
+
+## Edit, publish and archive
+
+Every change happens in a **draft**. Agents keep using the published version until you publish the draft. Each publish is kept in the blueprint's history with an optional note, so you can see what changed and when.
+
+When you publish a change, screens that were checked against the older version are marked **outdated**. They aren't failing; they were checked against something that has since changed. The next check uses the new version.
+
+Archive a blueprint when it shouldn't be used anymore. You can point people to a replacement. Archived blueprints, and their checks, stay readable.
+
+## How agents use blueprints
+
+1. Before building, the agent describes the screen (its route and what it's for), and Bugspray suggests the blueprints that fit.
+2. The agent reads the chosen blueprint and builds the screen to match its examples and checklist.
+3. The agent sends screenshots at desktop and phone size, the screen's visible wording, and Bugspray's click-through results.
+4. Bugspray checks every point and shows the result under **Screens checked against it**.
+
+Each point comes back as one of three results:
+
+| Result | Meaning |
+| --- | --- |
+| Passes | The evidence shows the point is true. |
+| Needs a fix | The evidence shows it isn't. Bugspray says what the screen does **now** and what it **should** do, and marks the spot on the screenshot when it can. |
+| Couldn't tell | Something was missing, such as a phone-size screenshot, or Bugspray wasn't sure enough to call it either way. |
+
+A screen is **ready to hand off** once every required point passes. "Couldn't tell" is never treated as a pass, and an agent saying "I did it" never passes a point. Only the evidence counts.
+
+### When nothing fits
+
+If none of the blueprints fit, the agent can **suggest** one. Suggestions wait in the library until a person reviews them. Edit and publish a suggestion to make it a real blueprint, or archive it.
+
+### Turn a failed check into an example
+
+A failed check is often the clearest "avoid" picture you'll get. From a blueprint's editor, choose **Add example** and pick a recent failed check. You can cover anything sensitive in the screenshot before you save it.
+
+## For developers
+
+Agents use the [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) skill, and the tools are listed in the [MCP reference](/reference/mcp#build-screens-from-blueprints).

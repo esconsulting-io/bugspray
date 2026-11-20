@@ -27,6 +27,7 @@ import { selectUiRulesInputSchema, uiReviewInputSchema, type SelectUiRulesInput,
 import { catalogMcpCall } from "./catalog-mcp-call.js";
 import { registerCatalogTools } from "./catalog-mcp.js";
 import { registerDesignRuleTools } from "./design-rule-mcp.js";
+import { registerBlueprintTools } from "./blueprints-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
@@ -559,6 +560,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }, input => catalogMcpCall(() => selectUiRules(input)));
   registerCatalogTools(server, api);
   registerDesignRuleTools(server, api);
+  registerBlueprintTools(server, api);
   registerSuitePlanningTool(server, api);
   registerCatalogVideoTools(server, api, artifactMode === "path");
   server.registerTool(

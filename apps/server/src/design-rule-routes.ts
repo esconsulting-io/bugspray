@@ -4,7 +4,7 @@ import type { UiReviewProjectList } from "../../shared/design-rule-sets.js";
 import { resolveUiChangeDetection, type UiChangeDetectionResponse } from "../../shared/ui-change-detection.js";
 import { uiRuleTraceIdSchema } from "../../shared/ui-review.js";
 import { CatalogError } from "./catalog-common.js";
-import { catalogErrorBody } from "./catalog-routes.js";
+import { catalogJsonRoute, matchRoute, methodNotAllowed, routeHandlers, type CatalogRoute, type RouteHandler } from "./catalog-route-helpers.js";
 import type { CatalogStore } from "./catalog-store.js";
 import { createDesignRules } from "./design-rules.js";
 import { createDesignRuleRepository, describeEnvironmentProjects } from "./design-rule-repository.js";
@@ -18,8 +18,8 @@ export type DesignRuleRouteOptions = {
   access?: () => Promise<RuleRepositoryAccess | null> | RuleRepositoryAccess | null;
 };
 type Service = { context: DesignRuleContext; rules: ReturnType<typeof createDesignRules>; traces: UiRuleTraces; repository: () => Promise<ReturnType<typeof createDesignRuleRepository>>; environment?: string };
-type Handler = (service: Service, params: string[], query: Record<string, unknown>, body: unknown) => Promise<unknown>;
-type Route = { pattern: RegExp; methods: Partial<Record<"GET" | "POST" | "PATCH" | "DELETE", Handler>>; created?: "POST" };
+type Handler = RouteHandler<Service>;
+type Route = CatalogRoute<Service, "GET" | "POST" | "PATCH" | "DELETE">;
 
 export const designRuleRoutePattern = /^\/api\/(?:ui-review\/(?:projects(?:\/[^/]+(?:\/(?:rules|change-detection))?)?|traces(?:\/[^/]+(?:\/rules\/[^/]+)?)?)|design-rule-sets(?:\/[^/]+(?:\/(?:export|export-status|rules(?:\/[^/]+)?|revisions(?:\/[^/]+(?:\/restore)?)?))?)?)$/;
 
@@ -30,21 +30,13 @@ export function createDesignRuleService(store: CatalogStore, context: DesignRule
   return { context, rules, traces: createUiRuleTraces(store, { principal: context.principal }), environment, repository: async () => createDesignRuleRepository(rules, context, (await options.access?.()) ?? null, environment) };
 }
 
-const noQuery = (query: Record<string, unknown>) => {
-  if (Object.keys(query).length) throw new CatalogError(400, "validation", "This design rule operation accepts no query fields.");
-};
 const ruleQuery = z.strictObject({ revisionId: z.string().min(1).max(64).optional() });
 const traceRuleQuery = z.strictObject({ ruleSet: z.string().min(1).max(512).optional() });
 const traceId = (id: string) => {
   if (!uiRuleTraceIdSchema.safeParse(id).success) throw new CatalogError(400, "validation", "Rule trace IDs are trc_ followed by 8 to 64 letters, digits, _ or -.");
   return id;
 };
-const read = (operation: (service: Service, params: string[], query: Record<string, unknown>) => Promise<unknown>): Handler =>
-  (service, params, query) => operation(service, params, query);
-const fixed = (operation: (service: Service, params: string[]) => Promise<unknown>): Handler =>
-  (service, params, query) => { noQuery(query); return operation(service, params); };
-const write = (operation: (service: Service, params: string[], body: unknown) => Promise<unknown>): Handler =>
-  (service, params, query, body) => { noQuery(query); return operation(service, params, body); };
+const { read, fixed, write } = routeHandlers<Service>("design rule");
 
 async function listProjects({ rules, environment, context }: Service): Promise<UiReviewProjectList> {
   const count = await rules.countProjects();
@@ -132,31 +124,18 @@ const actions: Record<string, { route: RegExp; run: Handler }> = {
 
 /** Routes one design rule request. `created` tells an HTTP host to answer 201. 405s carry the Allow list. */
 export async function routeDesignRules(service: Service, method: string, path: string, query: unknown, body: unknown) {
-  const relative = path.replace(/^\/api\//, "").replace(/\/+$/, "");
-  const verb = (method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase()) as keyof Route["methods"];
-  for (const route of routes) {
-    const match = relative.match(route.pattern);
-    if (!match) continue;
-    let params: string[];
-    try { params = match.slice(1).map(decodeURIComponent); }
-    catch { throw new CatalogError(400, "validation", "Invalid design rule record ID."); }
-    const action = Object.hasOwn(actions, params[0]) ? actions[params[0]] : undefined;
-    const actionHere = action?.route === route.pattern;
-    if (verb === "POST" && action && actionHere) {
-      const result = await action.run(service, params, (query ?? {}) as Record<string, unknown>, body) as Record<string, unknown> & { created: boolean };
-      const { created, ...rest } = result;
-      return { result: rest, created: created && !rest.replayed };
-    }
-    const handler = route.methods[verb];
-    if (!handler) {
-      const allowed = Object.keys(route.methods).flatMap(name => name === "GET" ? ["GET", "HEAD"] : [name]);
-      if (actionHere) allowed.push("POST");
-      throw Object.assign(new CatalogError(405, "method_not_allowed", "This design rule operation is not supported."), { allow: allowed.join(", ") });
-    }
-    const result = await handler(service, params, (query ?? {}) as Record<string, unknown>, body) as Record<string, unknown>;
-    return { result, created: route.created === verb && !result.replayed };
+  const { route, params, verb } = matchRoute(routes, method, path, "design rule");
+  const action = Object.hasOwn(actions, params[0]) ? actions[params[0]] : undefined;
+  const actionHere = action?.route === route.pattern;
+  if (verb === "POST" && action && actionHere) {
+    const result = await action.run(service, params, (query ?? {}) as Record<string, unknown>, body) as Record<string, unknown> & { created: boolean };
+    const { created, ...rest } = result;
+    return { result: rest, created: created && !rest.replayed };
   }
-  throw new CatalogError(404, "not_found", "Design rule route not found.");
+  const handler = route.methods[verb];
+  if (!handler) throw methodNotAllowed(route, "design rule", actionHere ? ["POST"] : []);
+  const result = await handler(service, params, (query ?? {}) as Record<string, unknown>, body) as Record<string, unknown>;
+  return { result, created: route.created === verb && !result.replayed };
 }
 
 /** The in-process form used by hosted MCP: the response body only. */
@@ -176,16 +155,8 @@ export function designRuleRequestContext(res: express.Response, fallbackBaseUrl:
 }
 
 export function registerDesignRuleRoutes(app: express.Express, store: CatalogStore, options: DesignRuleRouteOptions) {
-  app.all(designRuleRoutePattern, async (req, res, next) => {
+  app.all(designRuleRoutePattern, catalogJsonRoute((req, res) => {
     const context = designRuleRequestContext(res, options.baseUrl || `${req.protocol}://${req.get("host")}`);
-    try {
-      const { result, created } = await routeDesignRules(createDesignRuleService(store, context, options), req.method, req.path, req.query, req.body);
-      return res.status(created ? 201 : 200).json(result);
-    } catch (error) {
-      if (!(error instanceof CatalogError)) return next(error);
-      const allow = (error as CatalogError & { allow?: string }).allow;
-      if (allow) res.setHeader("Allow", allow);
-      return res.status(error.status).json(catalogErrorBody(error));
-    }
-  });
+    return routeDesignRules(createDesignRuleService(store, context, options), req.method, req.path, req.query, req.body);
+  }));
 }

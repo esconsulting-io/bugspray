@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import {
   AFBadge,
   AFButton,
@@ -132,4 +132,28 @@ export function Skeleton({ className }: { className?: string }) {
 
 export function EmptyState({ children }: { children: ReactNode }) {
   return <AFEmpty variant="compact"><AFEmptyDescription>{children}</AFEmptyDescription></AFEmpty>;
+}
+
+export type CopyStatus = "idle" | "copied" | "failed";
+
+/**
+ * Copies text to the clipboard and reports the outcome. "copied" returns to "idle" after `resetMs`; "failed" stays
+ * until the next copy unless `resetFailure` is set.
+ */
+export function useCopyStatus(resetMs: number, { resetFailure = false } = {}) {
+  const [status, setStatus] = useState<CopyStatus>("idle");
+  useEffect(() => {
+    if (status === "idle" || (status === "failed" && !resetFailure)) return;
+    const timer = window.setTimeout(() => setStatus("idle"), resetMs);
+    return () => window.clearTimeout(timer);
+  }, [status, resetMs, resetFailure]);
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("copied");
+    } catch {
+      setStatus("failed");
+    }
+  }
+  return [status, copy] as const;
 }

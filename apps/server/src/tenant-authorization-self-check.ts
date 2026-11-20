@@ -102,3 +102,29 @@ for (const [method, path, minimum] of designRuleRoles) for (const role of roleOr
   assert.equal(tenantRoleAllowsRequest(role, method, path), roleOrder.indexOf(role) >= roleOrder.indexOf(minimum), `${role} ${method} ${path}`);
 }
 console.log("design rule authorization self-check passed");
+
+// Blueprints: reading, selection and checks are the agent path for every member; authoring and suggestions are reviewer work.
+const blueprintRoles: [method: string, path: string, minimum: typeof roleOrder[number]][] = [
+  ["GET", "/api/blueprints", "read_only"],
+  ["GET", "/api/blueprints/bp_starter-list/failed-checks", "read_only"],
+  ["GET", "/api/blueprint-assets/bpa_abcdefgh", "read_only"],
+  ["GET", "/api/blueprint-checks/bpc_abcdefgh", "read_only"],
+  ["POST", "/api/blueprint-selection", "read_only"],
+  ["POST", "/api/blueprint-checks", "read_only"],
+  ["POST", "/api/blueprints", "reviewer"],
+  ["PUT", "/api/blueprints/bp_starter-list/draft", "reviewer"],
+  ["DELETE", "/api/blueprints/bp_starter-list/draft", "reviewer"],
+  ["POST", "/api/blueprints/bp_starter-list/publish", "reviewer"],
+  ["POST", "/api/blueprints/bp_starter-list/archive", "reviewer"],
+  ["POST", "/api/blueprints/bp_starter-list/restore", "reviewer"],
+  ["POST", "/api/blueprint-assets", "reviewer"],
+  ["POST", "/api/blueprint-suggestions", "reviewer"],
+  ["POST", "/api/blueprint-checks/bpc_abcdefgh/return", "reviewer"],
+  ["POST", "/api/blueprint-checks/bpc_abcdefgh/recheck", "reviewer"],
+  ["DELETE", "/api/blueprints/bp_starter-list", "owner"],
+  ["PATCH", "/api/blueprint-checks/bpc_abcdefgh", "owner"]
+];
+for (const [method, path, minimum] of blueprintRoles) for (const role of roleOrder) {
+  assert.equal(tenantRoleAllowsRequest(role, method, path), roleOrder.indexOf(role) >= roleOrder.indexOf(minimum), `${role} ${method} ${path}`);
+}
+console.log("blueprint authorization self-check passed");

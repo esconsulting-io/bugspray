@@ -2,7 +2,7 @@ import { createIconScope } from "@esconsulting-io/acorn-ui-core";
 import searchInputIcons from "@esconsulting-io/acorn-ui-elements/search-input-icons.svg?url&no-inline";
 import type { FindingStatus, ReproOutcome } from "@shared/types";
 import { findingSeverityLevel, type FindingSeverityLevel } from "@shared/severity";
-import { ArrowRight, MoreHorizontal, X } from "lucide-react";
+import { ArrowRight, ChevronRight, MoreHorizontal, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useRef, useState, type DependencyList, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -166,6 +166,9 @@ export async function runBusy(setBusy: (busy: boolean) => void, setError: (messa
  * -------------------------------------------------------------------------------------------- */
 
 export const secondaryText = "text-[#6b6b6b]";
+
+/** The trailing chevron of a table row that opens a detail page. */
+export const RowChevron = () => <ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" />;
 export const disabledText = "text-[#9e9e9e]";
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive" | "link";
@@ -393,7 +396,8 @@ export function ModalForm({ submission, submitLabel, submitVariant = "primary", 
   blocked?: boolean;
   note?: ReactNode;
   conflict?: { noun: string; message: string; onReload: () => void };
-  onSubmit: () => void;
+  /** May be async: the submission reports its own failures. */
+  onSubmit: () => void | Promise<unknown>;
   children: ReactNode;
 }) {
   const id = useId();
@@ -414,7 +418,7 @@ export function ModalForm({ submission, submitLabel, submitVariant = "primary", 
         </Callout>
       ) : null}
       <acorn-form layout="vertical" controlSize="sm">
-        <form id={id} noValidate aria-label={frame.title} className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>{children}</form>
+        <form id={id} noValidate aria-label={frame.title} className="flex flex-col gap-4" onSubmit={(event) => { event.preventDefault(); void onSubmit(); }}>{children}</form>
       </acorn-form>
     </ModalTask>
   );
