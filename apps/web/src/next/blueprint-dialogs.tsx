@@ -52,13 +52,18 @@ export function PublishDialog({ detail, name, onClose, onDone }: { detail: Bluep
   );
 }
 
-/** Confirm throwing the draft away; a never-published blueprint has nothing left afterwards. */
+/**
+ * Confirm throwing the draft away. A blueprint that was never published (a new one, or an agent's suggestion) has
+ * nothing to fall back to, so it is archived instead: it leaves the library and agents, and can be restored.
+ */
 export function DiscardDialog({ detail, onClose, onDone }: { detail: BlueprintDetail; onClose: () => void; onDone: (detail: BlueprintDetail) => void }) {
-  const submission = useSubmission("Couldn't discard the draft.");
   const suggestion = detail.status === "suggested";
+  const submission = useSubmission(suggestion ? "Couldn't dismiss the suggestion." : "Couldn't discard the draft.");
   async function submit() {
     const body = { expectedVersion: detail.version };
-    const result = await submission.submit(body, (requestId) => blueprintApi.discardDraft(detail.id, { ...body, requestId }));
+    const result = await submission.submit(body, (requestId) => detail.published
+      ? blueprintApi.discardDraft(detail.id, { ...body, requestId })
+      : blueprintApi.archive(detail.id, { ...body, requestId }));
     if (result) onDone(result);
   }
   return (
@@ -71,9 +76,9 @@ export function DiscardDialog({ detail, onClose, onDone }: { detail: BlueprintDe
       onSubmit={() => void submit()}
     >
       <p className="text-sm leading-5 text-[#404040]">
-        {suggestion ? "The agent's suggestion is removed from the library. The agent can suggest it again later."
+        {suggestion ? "The suggestion moves to Archived, and agents never see it. You can restore it from there."
           : detail.published ? `Every change in this draft is deleted. Agents keep using the version published ${new Date(detail.published.publishedAt).toLocaleDateString()}.`
-            : "This blueprint was never published, so discarding the draft removes it."}
+            : "This blueprint was never published, so it moves to Archived. You can restore it from there."}
       </p>
     </ModalForm>
   );

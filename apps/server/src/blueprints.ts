@@ -80,7 +80,14 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return parent?.published ? { ref: ref(parent), content: parent.published.content, publishedAt: parent.published.publishedAt } : null;
     };
     const resolve = (record: BlueprintRecord, own: BlueprintContent) => resolveContent(own, parentOf(record), refOf, assetUrl);
-    return { records, get, ref, refOf, parentOf, resolve, shown };
+    /** Where agents go instead of an archived blueprint: its redirect, followed past redirects that were archived since. */
+    const redirectOf = (record: BlueprintRecord) => {
+      const seen = new Set([record.id]);
+      let next = record.redirectId ? get(record.redirectId) : null;
+      while (next && next.status === "archived" && next.redirectId && !seen.has(next.id)) { seen.add(next.id); next = get(next.redirectId); }
+      return next && next.status === "active" && next.published ? ref(next) : null;
+    };
+    return { records, get, ref, refOf, parentOf, resolve, redirectOf, shown };
   }
   type Snapshot = Awaited<ReturnType<typeof snapshot>>;
 
@@ -201,7 +208,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     const draft = record.draft;
     return {
       id: record.id, status: record.status, parent: record.parentId ? snap.refOf(record.parentId) : null, children,
-      archivedRedirect: record.redirectId ? snap.refOf(record.redirectId) : null, version: record.version,
+      archivedRedirect: snap.redirectOf(record), version: record.version,
       published: record.published && {
         revisionId: record.published.revisionId, sequence: record.published.sequence, content: snap.resolve(record, record.published.content),
         publishedAt: record.published.publishedAt, publishedBy: record.published.publishedBy
@@ -513,7 +520,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       const evidence = parseDesignRules(submitBlueprintCheckSchema, raw);
       const snap = await snapshot(), found = await record(snap, evidence.blueprintId);
       if (found.status === "archived") {
-        const redirect = found.redirectId ? snap.refOf(found.redirectId) : null;
+        const redirect = snap.redirectOf(found);
         throw new CatalogError(410, "archived", redirect ? `This blueprint was archived. Check the screen against “${redirect.name}” (${redirect.id}) instead.` : "This blueprint was archived. Call select_blueprint to pick another.");
       }
       if (!found.published) throw new CatalogError(409, "not_published", "This blueprint has not been published yet, so screens cannot be checked against it.");

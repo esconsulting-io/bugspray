@@ -522,9 +522,9 @@ export const fixtureBlueprintClient: BlueprintClient = {
   async discardDraft(id, body) {
     const input = parse(discardDraftSchema, body);
     return mutate(id, input, (stored) => {
+      // Like the server: a never-published blueprint's draft is all there is, so it is archived, not discarded.
+      if (!stored.revisions.length) throw new ApiError("This blueprint has never been published, so its draft is all there is. Archive it instead.", 409, { code: "never_published" });
       stored.draft = null;
-      // A blueprint that was never published has nothing left without its draft.
-      if (!stored.revisions.length) stored.status = "archived";
     });
   },
   async publish(id, body) {

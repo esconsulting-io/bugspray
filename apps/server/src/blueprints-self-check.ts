@@ -256,6 +256,11 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.ok(!(await agent.select({ screen, purpose: "A queue of delivery exceptions." })).candidates.some(item => [listId, child.id].includes(item.blueprint.id)));
   const gone = await expectError(agent.submitCheck(evidence), 410, "archived");
   assert.match(gone.message, /Settings page/);
+  // Redirects follow a chain of archived blueprints to the first active one.
+  const settingsArchived = await editor.archive(settingsId, { requestId: "archive-settings", expectedVersion: (await reader.get(settingsId)).version, redirectTo: accepted.id });
+  assert.equal((await reader.get(listId)).archivedRedirect?.id, accepted.id);
+  assert.match((await expectError(agent.submitCheck(evidence), 410, "archived")).message, /Full-screen map/);
+  await editor.restore(settingsId, { requestId: "restore-settings", expectedVersion: settingsArchived.version });
   await expectError(editor.restore(child.id, { requestId: "restore-child", expectedVersion: archivedChild.version }), 409, "parent_archived");
   const restored = await editor.restore(listId, { requestId: "restore-list", expectedVersion: archived.version });
   assert.equal(restored.status, "active"); assert.equal(restored.archivedRedirect, null);
