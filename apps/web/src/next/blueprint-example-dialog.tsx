@@ -32,11 +32,21 @@ function loadImage(url: string) {
 const toBlob = (canvas: HTMLCanvasElement, type: string, quality?: number) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
 
 /**
+ * Blueprint image URLs are absolute (built from the server's public URL, for agents). The canvas needs a same-origin
+ * image, so a Bugspray asset URL is read through this page's own origin, whatever host the person browsed to.
+ */
+export function sameOriginAssetUrl(url: string) {
+  if (url.startsWith("blob:") || url.startsWith("data:")) return url;
+  const parsed = new URL(url, window.location.href);
+  return parsed.pathname.startsWith("/api/blueprint-assets/") ? `${parsed.pathname}${parsed.search}` : url;
+}
+
+/**
  * Draws the image at its natural size, paints every box solid, and encodes the result. PNG first; a JPEG
  * fallback keeps large screenshots under the asset limit. The server only ever receives the baked copy.
  */
 export async function bakeRedactedImage(url: string, boxes: ImageRegion[]) {
-  const image = await loadImage(url);
+  const image = await loadImage(sameOriginAssetUrl(url));
   const natural = { width: image.naturalWidth, height: image.naturalHeight };
   const canvas = document.createElement("canvas");
   canvas.width = natural.width;
@@ -211,7 +221,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
 
   const currentAsset = editing?.image.type === "asset" ? editing.imageUrl ?? blueprintAssetUrl(editing.image.assetId) : null;
   const chosenImage = chosen ? chosen.check.images.find((image) => image.id === chosen.failure?.imageId) ?? chosen.check.images[0] : undefined;
-  const previewUrl = source === "check" ? chosenImage?.url : source === "upload" ? file?.url : source === "current" ? currentAsset ?? undefined : undefined;
+  const previewUrl = source === "check" ? chosenImage && sameOriginAssetUrl(chosenImage.url) : source === "upload" ? file?.url : source === "current" ? currentAsset ?? undefined : undefined;
   const ready = source === "current" ? true : Boolean(previewUrl);
 
   function pickFile(next: File | null) {
