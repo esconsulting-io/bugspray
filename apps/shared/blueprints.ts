@@ -31,6 +31,7 @@ import { catalogRequestId, catalogVersion } from "./catalog.js";
  *   GET    /api/blueprint-checks/:id                                           → BlueprintCheck
  *   POST   /api/blueprint-checks                   submitBlueprintCheckSchema  → BlueprintCheck (also the agent path)
  *   POST   /api/blueprint-selection                selectBlueprintSchema       → BlueprintSelection
+ *   POST   /api/blueprint-suggestions              suggestBlueprintSchema      → BlueprintDetail (status suggested; the suggest_blueprint path)
  *
  * MCP tools (same domain functions): select_blueprint, get_blueprint (AgentBlueprint), check_blueprint
  * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema).
