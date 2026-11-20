@@ -16,10 +16,7 @@ export function starterBlueprintId(name: string) {
   return `bp_starter-${slug}`;
 }
 
-/**
- * Interaction points Bugspray can verify with a canonical probe helper, by checklist point ID. Starter and scratch
- * points use only these IDs for interaction checks; the checker (`blueprint-check.ts`) reads the map.
- */
+/** The canonical probe helper that proves each starter interaction point; `interaction()` sets it as the point's `probe`. */
 export const starterInteractionProbes = {
   "open-with-keyboard": "keyboard-opens-record",
   "focus-returns-to-list": "dismiss-returns-focus",
@@ -51,7 +48,8 @@ const NAMES = {
 const screenshot = (id: string, text: string, required = true): ChecklistPoint => ({ id, text, method: "screenshot", required });
 const wording = (id: string, text: string, required = true): ChecklistPoint => ({ id, text, method: "wording", required });
 const phone = (id: string, text: string, required = true): ChecklistPoint => ({ id, text, method: "phone", required });
-const interaction = (id: InteractionPointId, text: string, required = false): ChecklistPoint => ({ id, text, method: "interaction", required });
+const interaction = (id: InteractionPointId, text: string, required = false): ChecklistPoint =>
+  ({ id, text, method: "interaction", required, probe: starterInteractionProbes[id] });
 
 const openWithKeyboard = (text = "You can open an item with the keyboard alone (Tab to it, then Enter).") => interaction("open-with-keyboard", text);
 const deleteConfirms = interaction("delete-confirms", "Deleting an item asks you to confirm first, and the item stays until you do.");

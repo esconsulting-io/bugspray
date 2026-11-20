@@ -32,18 +32,18 @@ Run the app in your workspace with representative synthetic data (several items,
 
 1. **Screenshots.** Send 1 to 4: `{ id, label, viewport: { width, height }, contentType, base64 }`. `viewport` is the browser viewport size you used, not the image size. Each decoded image must be 2 MiB or less. With Playwright, `await page.setViewportSize({ width: 1440, height: 900 })` and then `(await page.screenshot()).toString("base64")`, and again at `{ width: 390, height: 844 }`. If points need different states (a list page and an item's page), use separate screenshots with clear labels. Without a phone screenshot, every `phone` point stays unverified.
 2. **Wording.** For `wording` points, read the visible text from the rendered page, never from source code, and send it as `text: [{ id, text }]` with short IDs such as `primary-button` or `page-heading` (up to 16 entries).
-3. **Interactions.** Use the canonical probe helpers from the `review-ui-before-push` skill: `import { createUiReviewCapture, createUiReviewProbes } from "<review-ui-before-push skill>/probes/bugspray-probes.mjs"`. It is a sibling directory of this skill in the Bugspray plugin. If you copied this skill on its own, copy that skill too. Each interaction point is proved by one probe:
+3. **Interactions.** Use the canonical probe helpers from the `review-ui-before-push` skill: `import { createUiReviewCapture, createUiReviewProbes } from "<review-ui-before-push skill>/probes/bugspray-probes.mjs"`. It is a sibling directory of this skill in the Bugspray plugin. If you copied this skill on its own, copy that skill too. Each interaction point names the probe that proves it in its `probe` field (from `get_blueprint`):
 
-   | Point ID | Probe | Targets to supply |
-   | --- | --- | --- |
-   | `open-with-keyboard` | `keyboard-opens-record` | `keyboardTarget`, `destination` |
-   | `focus-returns-to-list` | `dismiss-returns-focus` | `launcher`, `dialog` (the panel), `dismiss` |
-   | `popup-focus-returns` | `dialog-restores-focus` | `launcher`, `dialog`, `dismiss` |
-   | `whole-row-opens` | `row-opens-record` | `cell`, `destination`, `keyboardTarget`, `cellControl`, `reset` |
-   | `delete-confirms` | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` |
-   | `load-error` | `failed-load-shows-error` | `failRequest`, `load`, `errorState`, `emptyState` |
-   | `no-overflow` | `no-horizontal-overflow` | `workspace`, optional `width` |
-   | `next-disabled` | `disabled-when-unavailable` | `control`, `makeUnavailable` |
+   | Probe | Targets to supply |
+   | --- | --- |
+   | `keyboard-opens-record` | `keyboardTarget`, `destination` |
+   | `dismiss-returns-focus` | `launcher`, `dialog` (the panel), `dismiss` |
+   | `dialog-restores-focus` | `launcher`, `dialog`, `dismiss` |
+   | `row-opens-record` | `cell`, `destination`, `keyboardTarget`, `cellControl`, `reset` |
+   | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` |
+   | `failed-load-shows-error` | `failRequest`, `load`, `errorState`, `emptyState` |
+   | `no-horizontal-overflow` | `workspace`, optional `width` |
+   | `disabled-when-unavailable` | `control`, `makeUnavailable` |
 
    Run `createUiReviewProbes(capture).run(probe, targets)` from a fresh baseline for each interaction point. Convert every observation the helper recorded for that probe, from `(await capture.evidence()).observations`, into one blueprint observation each:
 
@@ -51,7 +51,7 @@ Run the app in your workspace with representative synthetic data (several items,
    { pointId, probe: { id: observation.id, version: observation.probe.version, facts: observation.probe.facts ?? {} }, before: observation.before, after: observation.after }
    ```
 
-   `probe.id` is the observation's own `id`, such as `dialog-restores-focus.launcher`, not the bare probe name. Send every observation of the probe; a partial run is unverified. Do not hand-write or edit observations. An interaction point without a probe in the table cannot be checked automatically. Try it yourself and report it as open.
+   `probe.id` is the observation's own `id`, such as `dialog-restores-focus.launcher`, not the bare probe name. Send every observation of the probe; a partial run is unverified. Do not hand-write or edit observations. An interaction point with no `probe` cannot be checked automatically. Try it yourself and report it as open.
 4. **Check.** Call `check_blueprint` with `blueprintId`, the same `screen`, `source: { agent, sessionId? }`, `screenshots`, and `text` and `observations` when you have them. Bugspray grades each point as `pass`, `fail` or `unverified` ("couldn't tell"):
    - `fail` carries `now` and `shouldBe` in plain words, and `imageId` and `region` when Bugspray can point at the spot.
    - `unverified` carries `reason`, saying which evidence was missing or that Bugspray wasn't sure enough. Collect what it names and check again. Never treat it as a pass.

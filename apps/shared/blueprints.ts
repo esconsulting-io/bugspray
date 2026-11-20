@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { canonicalProbes, type CanonicalProbeId } from "./canonical-probes.js";
 import { catalogRequestId, catalogVersion } from "./catalog.js";
 
 /**
@@ -79,8 +80,25 @@ export const checklistPointSchema = z.strictObject({
   /** Must pass before the agent hands off. Optional points are reported but never block. */
   required: z.boolean(),
   /** An example that illustrates this point. */
-  exampleId: blueprintItemIdSchema.optional()
-});
+  exampleId: blueprintItemIdSchema.optional(),
+  /**
+   * Interaction points only: the canonical Bugspray probe helper whose stamped run proves this point. Without one the
+   * point is always unverified, because no other click-through can stand in for it.
+   */
+  probe: z.enum(Object.keys(canonicalProbes) as [CanonicalProbeId, ...CanonicalProbeId[]]).optional()
+}).refine(point => point.probe === undefined || point.method === "interaction", { path: ["probe"], message: "Only click-through points name a probe." });
+
+/** What each canonical probe tries, in words a product person can pick from. */
+export const probeLabels: Record<CanonicalProbeId, string> = {
+  "row-opens-record": "Clicking a row opens it, and controls inside a row don't",
+  "keyboard-opens-record": "An item opens with the keyboard alone",
+  "destructive-opens-confirmation": "A destructive action asks to confirm first",
+  "dialog-restores-focus": "Closing a popup closes it and returns focus to what opened it",
+  "dismiss-returns-focus": "Closing a panel or popup returns focus to what opened it",
+  "failed-load-shows-error": "A failed load shows an error with Try again, not an empty state",
+  "no-horizontal-overflow": "The page doesn't scroll sideways at a narrow width",
+  "disabled-when-unavailable": "A control can't be used while it isn't available"
+};
 
 /** Built-in starter sketches, for blueprints that have no real screenshot yet. */
 export const sketchTemplates = ["list-side-panel", "list-inline", "list-full-page", "list-popup", "settings", "tabs", "side-menu", "workspace-split", "steps", "custom"] as const;

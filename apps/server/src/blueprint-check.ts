@@ -6,7 +6,6 @@ import {
 import { canonicalProbes, isCanonicalProbe, probeObservationId, type CanonicalProbeId } from "../../shared/canonical-probes.js";
 import type { DesignRule } from "../../shared/design-rules.js";
 import type { UiReviewEvidence } from "../../shared/ui-review.js";
-import { starterInteractionProbes } from "./blueprint-starter.js";
 import { evaluateCanonicalProbe, evaluateWithClef, type ClefInvoker } from "./ui-review.js";
 
 /**
@@ -16,19 +15,12 @@ import { evaluateCanonicalProbe, evaluateWithClef, type ClefInvoker } from "./ui
  * - screenshot and wording points go to the judge (Clef in production); phone points go with only the screenshots
  *   whose viewport is at most PHONE_MAX_WIDTH wide.
  * - interaction points pass or fail only from observations a canonical Bugspray probe helper stamped, verified by
- *   review_ui's own `evaluateCanonicalProbe`. The point must be mapped to the probe that proves it
- *   (`interactionProbes`), so a stamped run of an unrelated probe cannot pass it.
+ *   review_ui's own `evaluateCanonicalProbe`. The point must name the probe that proves it (`point.probe`), so a
+ *   stamped run of an unrelated probe cannot pass it.
  * - A decision below minConfidence, or "unclear", is unverified.
  */
 export const evaluateBlueprintCheck: EvaluateBlueprintCheck = async ({ content, evidence, minConfidence }, judge) =>
   mapLimit(content.checklist, JUDGE_CONCURRENCY, point => evaluatePoint(point, evidence, minConfidence, judge));
-
-/**
- * Interaction points Bugspray can verify, by checklist point ID, and the canonical probe that proves each one.
- * Checklist points carry no probe in the contract yet, so only these IDs (the starter library's, which scratch
- * templates and specific versions keep) can pass or fail; any other interaction point stays unverified.
- */
-export const interactionProbes: Readonly<Record<string, CanonicalProbeId>> = starterInteractionProbes;
 
 /** Thrown by a judge that could not run at all (no model, timeout, unusable answer), as opposed to "couldn't tell". */
 export class BlueprintJudgeUnavailable extends Error {}
@@ -119,8 +111,8 @@ function failedNow(point: ChecklistPoint) {
  * ID alone. Every observation of the mapped probe must be sent, as review_ui requires.
  */
 function evaluateInteraction(point: ChecklistPoint, evidence: SubmitBlueprintCheck): Omit<BlueprintPointResult, "pointId" | "pointText" | "method" | "required"> {
-  const probeId = interactionProbes[point.id];
-  if (!probeId) return unverified("Bugspray doesn't have an automatic click-through for this point yet, so a person needs to try it.");
+  const probeId = point.probe;
+  if (!probeId) return unverified("This point doesn't name a click-through Bugspray can run, so a person needs to try it. Pick one in the blueprint's checklist to have Bugspray check it.");
   const sent = (evidence.observations ?? []).filter(observation => observation.pointId === point.id);
   if (!sent.length) return unverified(`Bugspray needs to try this itself in the browser, and the agent didn't send that click-through (run the ${probeId} helper).`);
 

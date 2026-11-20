@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { blueprintContentSchema, blueprintIdSchema, blueprintKinds, type BlueprintContent } from "../../shared/blueprints.js";
 import { canonicalProbes, isCanonicalProbe } from "../../shared/canonical-probes.js";
-import { interactionProbes } from "./blueprint-check.js";
 import { starterBlueprintId, starterBlueprints, starterContentFor, starterInteractionProbes, starterLibrary } from "./blueprint-starter.js";
 
 const library = starterLibrary();
@@ -42,7 +41,7 @@ const checkContent = (content: BlueprintContent, label: string, { starter }: { s
     // Plain language for product people: no rule codes, no engineering vocabulary.
     assert.doesNotMatch(point.text, /\b[PSBF]\d{2}\b|locator|aria|DOM|viewport|px\b/i, `${label}: ${point.id} is plain language`);
     if (point.method === "interaction") {
-      assert.ok(Object.hasOwn(starterInteractionProbes, point.id), `${label}: interaction point ${point.id} has a probe that can prove it`);
+      assert.ok(point.probe && isCanonicalProbe(point.probe), `${label}: interaction point ${point.id} names a probe that can prove it`);
     }
   }
   assert.ok(content.checklist.some(point => point.method === "phone" && point.required), `${label}: has a required phone point`);
@@ -63,7 +62,6 @@ const reachable = new Set(library.flatMap(content => content.alternatives.map(al
 for (const id of ids) assert.ok(reachable.has(id), `${id} is offered as an alternative somewhere`);
 
 // Interaction points map to canonical probes the checker uses.
-assert.equal(interactionProbes, starterInteractionProbes);
 for (const [pointId, probe] of Object.entries(starterInteractionProbes)) {
   assert.ok(isCanonicalProbe(probe), `${pointId}: ${probe} is a canonical probe`);
   assert.ok(canonicalProbes[probe].version >= 1);

@@ -1,4 +1,4 @@
-import { blueprintKinds, checkMethods, type BlueprintDetail, type BlueprintExample, type BlueprintKind, type ChecklistPoint, type ResolvedBlueprintContent } from "@shared/blueprints";
+import { blueprintKinds, checkMethods, probeLabels, type BlueprintDetail, type BlueprintExample, type BlueprintKind, type ChecklistPoint, type ResolvedBlueprintContent } from "@shared/blueprints";
 import { ArrowDown, ArrowUp, GripVertical, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -268,6 +268,7 @@ function PointEditor({ point, number, examples, error, canMoveUp, canMoveDown, o
     });
     return () => window.cancelAnimationFrame(frame);
   }, []);
+  const probeOptions = [{ value: "none", label: "No click-through yet" }, ...Object.entries(probeLabels).map(([value, label]) => ({ value, label }))];
   const options = [{ value: "none", label: "No example" }, ...examples.map((example) => ({ value: example.id, label: `${example.verdict === "do" ? "Do this" : "Not this"}: ${example.caption}` }))];
   return (
     <li className="my-1.5 flex gap-3 rounded-lg border border-[#93b4f5] bg-[#fafafa] pb-[18px] pl-1.5 pr-4 pt-4" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onDone(); } }}>
@@ -297,7 +298,7 @@ function PointEditor({ point, number, examples, error, canMoveUp, canMoveDown, o
               const selected = point.method === method;
               return (
                 <label key={method} className={`flex cursor-pointer flex-col gap-0.5 rounded-md bg-white p-2.5 ${selected ? "border-2 border-[#171717] p-[9px]" : "border border-[#e0e0e0]"} has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[#2563eb]`}>
-                  <input type="radio" name={`${id}-method`} value={method} checked={selected} className="sr-only" onChange={() => onChange({ ...point, method })} />
+                  <input type="radio" name={`${id}-method`} value={method} checked={selected} className="sr-only" onChange={() => onChange(method === "interaction" ? { ...point, method } : (({ probe: _p, ...rest }) => ({ ...rest, method }))(point))} />
                   <span className={`text-[13px] leading-[18px] ${selected ? "font-semibold" : ""}`}>{methodChoices[method].label}</span>
                   <span className={`text-xs leading-4 ${secondaryText}`}>{methodChoices[method].hint}</span>
                 </label>
@@ -305,6 +306,15 @@ function PointEditor({ point, number, examples, error, canMoveUp, canMoveDown, o
             })}
           </div>
         </fieldset>
+        {point.method === "interaction" && (
+          <div className="flex flex-col gap-1.5">
+            <FilterSelect label={`Click-through for point ${number}`} value={point.probe ?? "none"} options={probeOptions}
+              onChange={(value) => onChange(value === "none" ? (({ probe: _p, ...rest }) => rest)(point) : { ...point, probe: value as NonNullable<ChecklistPoint["probe"]> })} />
+            <p className={`text-xs leading-4 ${point.probe ? secondaryText : "text-[#854d0e]"}`}>
+              {point.probe ? "Agents run this click-through and send the result; Bugspray grades it." : "Without a click-through, Bugspray can't check this point, so it always shows as couldn't tell."}
+            </p>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-4">
             <label className="flex items-center gap-1.5 text-[13px] leading-[18px]">

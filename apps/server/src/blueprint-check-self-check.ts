@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import type {
   BlueprintJudge, BlueprintJudgeDecision, BlueprintJudgeRequest, BlueprintPointResult, ChecklistPoint, ResolvedBlueprintContent, SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
-import { BlueprintJudgeUnavailable, createClefBlueprintJudge, evaluateBlueprintCheck, interactionProbes } from "./blueprint-check.js";
+import { BlueprintJudgeUnavailable, createClefBlueprintJudge, evaluateBlueprintCheck } from "./blueprint-check.js";
+import { starterInteractionProbes } from "./blueprint-starter.js";
 import type { ClefInvoker } from "./ui-review.js";
 
 const png = "iVBORw0KGgo=";
@@ -10,7 +11,11 @@ const desktop = { id: "desktop", label: "Desktop", viewport: { width: 1440, heig
 const narrow = { id: "phone", label: "Phone", viewport: { width: 390, height: 844 }, contentType: "image/png" as const, base64: png };
 const atLimit = { ...narrow, id: "phone-480", viewport: { width: 480, height: 800 } };
 
-const point = (id: string, method: ChecklistPoint["method"], required = true): ChecklistPoint => ({ id, text: `Point ${id}.`, method, required });
+// Interaction points with a starter ID name that starter's probe, as the starter library does; other IDs name none.
+const point = (id: string, method: ChecklistPoint["method"], required = true): ChecklistPoint => {
+  const probe = method === "interaction" ? (starterInteractionProbes as Record<string, ChecklistPoint["probe"]>)[id] : undefined;
+  return { id, text: `Point ${id}.`, method, required, ...(probe ? { probe } : {}) };
+};
 const content = (checklist: ResolvedBlueprintContent["checklist"]): ResolvedBlueprintContent =>
   ({ name: "List with side panel", kind: "list", useWhen: "Use this when testing.", examples: [], alternatives: [], checklist });
 const evidence = (extra: Partial<SubmitBlueprintCheck> = {}): SubmitBlueprintCheck =>
@@ -157,9 +162,12 @@ const stamp = (id: string, facts: Record<string, boolean | number | string> = {}
 const observation = (pointId: string, probeId: string, before: boolean | null, after: boolean | null, facts?: Record<string, boolean | number | string>, version?: number) =>
   ({ pointId, probe: stamp(probeId, facts, version), before, after });
 
-assert.equal(interactionProbes["focus-returns-to-list"], "dismiss-returns-focus");
-assert.equal(interactionProbes["popup-focus-returns"], "dialog-restores-focus");
-assert.equal(interactionProbes["whole-row-opens"], "row-opens-record");
+// The probe comes from the point, not its ID: a person's own point that names a probe is checked by it.
+{
+  const own: ChecklistPoint = { id: "close-returns-focus", text: "Closing the panel puts focus back on the order.", method: "interaction", required: true, probe: "dismiss-returns-focus" };
+  const { by } = await run([own], {}, { observations: [observation("close-returns-focus", "dismiss-returns-focus", false, true)] });
+  assert.equal(by("close-returns-focus").outcome, "pass");
+}
 
 {
   const { by, calls } = await run([
@@ -183,7 +191,7 @@ assert.equal(interactionProbes["whole-row-opens"], "row-opens-record");
     ]
   });
   assert.equal(calls.length, 0, "interaction points never go to the judge");
-  assertUnverified(by("not-mapped"), /doesn't have an automatic click-through/);
+  assertUnverified(by("not-mapped"), /doesn't name a click-through/);
   assert.equal(by("focus-returns-to-list").outcome, "pass");
   assert.equal(by("open-with-keyboard").outcome, "fail");
   assert.match(by("open-with-keyboard").now ?? "", /keyboard/);
