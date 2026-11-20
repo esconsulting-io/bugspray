@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { AgentBlueprint, BlueprintCheck, BlueprintDetail, BlueprintList } from "../../shared/blueprints.js";
+import type { AgentBlueprint, BlueprintCheck, BlueprintChecksPage, BlueprintDetail, BlueprintList } from "../../shared/blueprints.js";
 import { withCatalogServer } from "./catalog-api-self-check.js";
 import { createBugsprayMcpServer, type BugsprayMcpServerOptions } from "./mcp.js";
 import { pngBase64, pngBytes } from "./blueprints-self-check.js";
@@ -35,8 +35,9 @@ export async function checkBlueprintTools(call: (name: string, args?: Record<str
     screenshots: [{ id: "phone", label: "Phone", viewport: { width: 390, height: 844 }, contentType: "image/png", base64: pngBase64() }] })) as BlueprintCheck;
   assert.equal(checked.blueprint.id, blueprintId); assert.equal(checked.results.length, agentView.content.checklist.length);
   assert.equal(checked.images[0].label, "Phone");
+  assert.equal(checked.returned, null); assert.equal(checked.movedTo, null);
   const listed = content(await call("list_blueprint_checks", { blueprintId, route: "/exceptions", limit: 1 }));
-  assert.equal(listed.items[0].id, checked.id);
+  assert.equal(listed.items[0].id, checked.id); assert.equal(listed.items[0].returned, null);
   const invalid = await call("check_blueprint", { blueprintId, screen: { route: "https://example.com/x" }, screenshots: [] });
   assert.equal(invalid.isError, true);
   const suggested = content(await call("suggest_blueprint", { requestId: `suggest-${blueprintId}`, screen: { route: "/map" }, reason: "Nothing fits a full-screen map.",
@@ -102,7 +103,43 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const selection = await api("/blueprint-selection", jsonRequest("POST", { screen: { route: "/exceptions" }, purpose: "A queue of delivery exceptions." }));
     assert.equal(selection.status, 200);
 
-    await withMcpClient({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false }, (call, tools) => checkBlueprintTools(call, tools, child.id));
+    // Send back and re-check, over HTTP (reviewer work), on their own route so the agent flow below is unaffected.
+    const settings = list.items.find(item => item.kind === "page")!;
+    const toReturn = (await api("/blueprint-checks", jsonRequest("POST", { blueprintId: child.id, screen: { route: "/api-recheck", repository: "acme/ops" },
+      text: [{ id: "count", text: "3 exceptions left" }], screenshots: [shot("desktop")] }))).body as BlueprintCheck;
+    const sent = await api(`/blueprint-checks/${toReturn.id}/return`, jsonRequest("POST", { requestId: "api-return", note: "Show how many are left." }));
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal((sent.body as BlueprintCheck).returned?.note, "Show how many are left.");
+    assert.equal((await api(`/blueprint-checks/${toReturn.id}/return`, jsonRequest("POST", { requestId: "api-return-empty", note: "" }))).status, 400);
+    const getReturn = await api(`/blueprint-checks/${toReturn.id}/return`);
+    assert.equal(getReturn.status, 405); assert.equal(getReturn.headers.get("allow"), "POST");
+    assert.equal((await api("/blueprint-checks/bpc_doesnotexist/return", jsonRequest("POST", { requestId: "api-return-missing", note: "Fix it." }))).status, 404);
+    const sameTarget = await api(`/blueprint-checks/${toReturn.id}/recheck`, jsonRequest("POST", { requestId: "api-recheck-same", blueprintId: child.id }));
+    assert.equal(sameTarget.status, 400); assert.ok((sameTarget.body as { fieldErrors?: Record<string, string[]> }).fieldErrors?.blueprintId, JSON.stringify(sameTarget.body));
+    const rechecked = await api(`/blueprint-checks/${toReturn.id}/recheck`, jsonRequest("POST", { requestId: "api-recheck", blueprintId: settings.id }));
+    assert.equal(rechecked.status, 201, JSON.stringify(rechecked.body));
+    const moved = rechecked.body as BlueprintCheck;
+    assert.equal(moved.blueprint.id, settings.id); assert.deepEqual(moved.images.map(image => image.url), toReturn.images.map(image => image.url));
+    assert.equal(((await api(`/blueprint-checks/${toReturn.id}/recheck`, jsonRequest("POST", { requestId: "api-recheck", blueprintId: settings.id }))).body as BlueprintCheck).id, moved.id);
+    assert.equal((await api(`/blueprint-checks/${toReturn.id}/recheck`, jsonRequest("POST", { requestId: "api-recheck-again", blueprintId: settings.id }))).status, 409);
+    const movedFrom = (await api(`/blueprint-checks/${toReturn.id}`)).body as BlueprintCheck;
+    assert.deepEqual(movedFrom.movedTo, { checkId: moved.id, blueprint: moved.blueprint });
+
+    await withMcpClient({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false }, async (call, tools) => {
+      await checkBlueprintTools(call, tools, child.id);
+      // Agents read the note and the move from list_blueprint_checks, and the tool descriptions say to look before hand-off.
+      const page = content(await call("list_blueprint_checks", { blueprintId: child.id, route: "/api-recheck", repository: "acme/ops" })) as BlueprintChecksPage;
+      assert.equal(page.items[0].id, toReturn.id);
+      assert.equal(page.items[0].returned?.note, "Show how many are left."); assert.deepEqual(page.items[0].movedTo, movedFrom.movedTo);
+    });
+    const server = createBugsprayMcpServer({ apiBaseUrl: base, apiToken: "", authenticatedDiscovery: false });
+    const client = new Client({ name: "blueprint-descriptions", version: "1.0" });
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    await server.connect(remote); await client.connect(local);
+    try {
+      const described = Object.fromEntries((await client.listTools()).tools.map(tool => [tool.name, tool.description ?? ""]));
+      for (const name of ["check_blueprint", "list_blueprint_checks"]) assert.match(described[name], /Before you hand off, call list_blueprint_checks for your screen.*returned/, name);
+    } finally { await client.close(); await server.close(); }
   });
   console.log("blueprint API and local MCP self-check passed");
 }

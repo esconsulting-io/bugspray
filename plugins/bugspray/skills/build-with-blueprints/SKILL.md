@@ -57,6 +57,7 @@ Run the app in your workspace with representative synthetic data (several items,
    - `unverified` carries `reason`, saying which evidence was missing or that Bugspray wasn't sure enough. Collect what it names and check again. Never treat it as a pass.
    - `handoffReady` is true once every required point passed.
 5. **Fix and re-check.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. Each check is stored, and people see the latest one per screen. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks of the same screen. A check is `outdated` once a newer revision of the blueprint is published. If that happens, call `get_blueprint` again and re-check.
+6. **Before you hand off, look for a returned check.** Call `list_blueprint_checks` with `{ blueprintId, route, repository }` for your screen. If the latest check has `returned`, a reviewer sent it back: do what `returned.note` says, then call `check_blueprint` again. If it has `movedTo`, a reviewer re-checked the screen against another blueprint: call `get_blueprint` for `movedTo.blueprint.id` and follow that one from now on.
 
 ## Report
 

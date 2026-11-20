@@ -31,11 +31,14 @@ import { catalogRequestId, catalogVersion } from "./catalog.js";
  *   GET    /api/blueprint-assets/:assetId                                      → the image bytes
  *   GET    /api/blueprint-checks/:id                                           → BlueprintCheck
  *   POST   /api/blueprint-checks                   submitBlueprintCheckSchema  → BlueprintCheck (also the agent path)
+ *   POST   /api/blueprint-checks/:id/return        returnBlueprintCheckSchema  → BlueprintCheck (sends it back to the agent with a note; replaces an earlier note)
+ *   POST   /api/blueprint-checks/:id/recheck       recheckBlueprintCheckSchema → BlueprintCheck (the new check: the stored evidence re-graded against another blueprint)
  *   POST   /api/blueprint-selection                selectBlueprintSchema       → BlueprintSelection
  *   POST   /api/blueprint-suggestions              suggestBlueprintSchema      → BlueprintDetail (status suggested; the suggest_blueprint path)
  *
  * MCP tools (same domain functions): select_blueprint, get_blueprint (AgentBlueprint), check_blueprint
- * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema).
+ * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema). Returning and
+ * re-checking are reviewer work in the web app; agents read a returned note from list_blueprint_checks.
  */
 
 export const blueprintIdSchema = z.string().regex(/^bp_[A-Za-z0-9_-]{8,64}$/, "Blueprint IDs are bp_ followed by 8 to 64 letters, digits, _ or -.");
@@ -199,6 +202,17 @@ export const submitBlueprintCheckSchema = z.strictObject({
 });
 export type SubmitBlueprintCheck = z.infer<typeof submitBlueprintCheckSchema>;
 
+// ── Reviewer actions on a check ─────────────────────────────────────────────
+
+export const BLUEPRINT_RETURN_NOTE_MAX = 600;
+/** Sends a check back to the agent: the note is what the agent reads on its next list_blueprint_checks. */
+export const returnBlueprintCheckSchema = z.strictObject({
+  requestId: catalogRequestId,
+  note: z.string().trim().min(1, "Write what the agent should do.").max(BLUEPRINT_RETURN_NOTE_MAX, `Keep the note to ${BLUEPRINT_RETURN_NOTE_MAX} characters.`)
+});
+/** The agent picked the wrong blueprint: grade the same screenshots, text and observations against another active, published one. */
+export const recheckBlueprintCheckSchema = z.strictObject({ requestId: catalogRequestId, blueprintId: blueprintIdSchema });
+
 export const suggestBlueprintSchema = z.strictObject({
   requestId: catalogRequestId,
   screen: blueprintScreenSchema,
@@ -284,6 +298,10 @@ export type BlueprintCheckSummary = {
   screen: BlueprintScreenRef;
   counts: Record<CheckOutcome, number>;
   createdAt: string;
+  /** A reviewer sent this check back to the agent: address the note, then check the screen again. */
+  returned: { note: string; by: string; at: string } | null;
+  /** A reviewer re-checked this screen against another blueprint; the new check replaces this one. */
+  movedTo: { checkId: string; blueprint: BlueprintRef } | null;
 };
 export type BlueprintCheck = BlueprintCheckSummary & {
   source: { agent: string; sessionId: string | null } | null;

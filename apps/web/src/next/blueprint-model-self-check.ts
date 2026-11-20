@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { blueprintContentSchema, type BlueprintDetail, type ResolvedBlueprintContent } from "../../../shared/blueprints.js";
+import { blueprintContentSchema, type BlueprintCheck, type BlueprintDetail, type BlueprintPointResult, type ResolvedBlueprintContent } from "../../../shared/blueprints.js";
 import { ApiError } from "../api.js";
 import { fixtureBlueprintClient, fixtureControls } from "./blueprint-fixtures.js";
 import {
-  boxBetween, checkStatus, contentProblems, healthSummary, moveItem, newItemId, nudgeBox, plural, regionPercent, savableContent, toEditableContent, toNaturalRegion
+  boxBetween, checkStatus, contentProblems, fixInstructions, healthSummary, moveItem, newItemId, nudgeBox, plural, regionPercent, savableContent, sendBackNote,
+  toEditableContent, toNaturalRegion
 } from "./blueprint-model.js";
 
 // Pure checks for the Blueprints web model and the development fixtures behind the same client the pages use.
@@ -71,6 +72,24 @@ assert.equal(checkStatus({ outdated: true, counts: { pass: 0, fail: 2, unverifie
 assert.equal(checkStatus({ outdated: false, counts: { pass: 3, fail: 0, unverified: 1 } }).label, "Couldn't tell");
 
 /* ----------------------------------------------------------------------------------------------
+ * Send back to the agent
+ * -------------------------------------------------------------------------------------------- */
+
+const pointResult = (pointId: string, outcome: BlueprintPointResult["outcome"], extra: Partial<BlueprintPointResult> = {}): BlueprintPointResult =>
+  ({ pointId, pointText: `Point ${pointId} is visible.`, method: "screenshot", required: true, outcome, now: null, shouldBe: null, reason: null, imageId: null, region: null, ...extra });
+const sendBack = { blueprint: { id: "bp_list-side-panel", name: "List with side panel", kind: "list" as const }, screen: { route: "/exceptions" } };
+const oneFix = { ...sendBack, results: [pointResult("a", "fail", { now: "The row looks like the others.", shouldBe: "Highlight the open row." }), pointResult("b", "pass")] };
+assert.equal(sendBackNote(oneFix), fixInstructions(oneFix, [oneFix.results[0]]), "a short note carries every fix in full");
+const manyFixes = { ...sendBack, results: Array.from({ length: 6 }, (_, index) => pointResult(`p${index}`, "fail", { now: "x".repeat(80), shouldBe: `Fix number ${index}.` })) };
+const compact = sendBackNote(manyFixes);
+assert.ok(compact.length <= 600 && compact.includes("6. Fix number 5."), "long fixes shrink to one line each");
+const huge = sendBackNote({ ...sendBack, results: Array.from({ length: 20 }, (_, index) => pointResult(`p${index}`, "fail", { shouldBe: "y".repeat(60) })) });
+assert.equal(huge.length, 600); assert.ok(huge.endsWith("…"), "a note is cut to the limit as a last resort");
+const unclearNote = sendBackNote({ ...sendBack, results: [pointResult("c", "unverified", { reason: "No phone-size screenshot was sent." }), pointResult("d", "unverified", { required: false })] });
+assert.match(unclearNote, /couldn't tell/); assert.match(unclearNote, /No phone-size screenshot/); assert.doesNotMatch(unclearNote, /Point d/, "optional points never block hand-off");
+assert.equal(sendBackNote({ ...sendBack, results: [pointResult("e", "pass")] }), "");
+
+/* ----------------------------------------------------------------------------------------------
  * Image coordinates
  * -------------------------------------------------------------------------------------------- */
 
@@ -130,6 +149,27 @@ const archived = await fixtureBlueprintClient.archive(sidePanel.id, { requestId:
 assert.equal(archived.status, "archived");
 assert.equal(archived.archivedRedirect?.id, "bp_list-full-page");
 assert.equal((await fixtureBlueprintClient.get("bp_support-inbox")).status, "archived", "archiving also archives specific versions");
+
+// Check actions: send back (replayed by requestId) and re-check against another active, published blueprint.
+const fresh = await fixtureBlueprintClient.check("bpc_exceptions-0004");
+assert.equal(fresh.returned, null); assert.equal(fresh.movedTo, null);
+assert.ok((await fixtureBlueprintClient.check("bpc_exceptions-0003")).returned, "the fixtures include a check that was sent back");
+const sentBack = await fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-1", note: "Highlight the open row." });
+assert.equal(sentBack.returned?.note, "Highlight the open row.");
+assert.deepEqual((await fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-1", note: "Highlight the open row." })).returned, sentBack.returned, "a repeated requestId replays");
+const conflicting = await rejection(fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-1", note: "Other." }));
+assert.ok(conflicting instanceof ApiError && conflicting.status === 409);
+const tooLong = await rejection(fixtureBlueprintClient.returnCheck(fresh.id, { requestId: "return-long", note: "x".repeat(601) }));
+assert.ok(tooLong instanceof ApiError && tooLong.status === 400);
+const sameBlueprint = await rejection(fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-same", blueprintId: "bp_list-side-panel" }));
+assert.ok(sameBlueprint instanceof ApiError && sameBlueprint.status === 400 && sameBlueprint.response.fieldErrors?.blueprintId, "re-checking needs a different blueprint");
+const moved: BlueprintCheck = await fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-1", blueprintId: "bp_list-full-page" });
+assert.equal(moved.blueprint.id, "bp_list-full-page"); assert.deepEqual(moved.screen, fresh.screen); assert.deepEqual(moved.images, fresh.images);
+assert.equal(moved.results.length, (await fixtureBlueprintClient.get("bp_list-full-page")).published!.content.checklist.length);
+assert.deepEqual((await fixtureBlueprintClient.check(fresh.id)).movedTo, { checkId: moved.id, blueprint: moved.blueprint });
+assert.equal((await fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-1", blueprintId: "bp_list-full-page" })).id, moved.id, "a repeated re-check replays");
+const twice = await rejection(fixtureBlueprintClient.recheck(fresh.id, { requestId: "recheck-2", blueprintId: "bp_list-full-page" }));
+assert.ok(twice instanceof ApiError && twice.status === 409, "a moved check can't move again");
 
 const scratch = await fixtureBlueprintClient.create({ requestId: "create-1", start: "scratch", kind: "step" });
 assert.equal(scratch.published, null);

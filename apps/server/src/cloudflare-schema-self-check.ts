@@ -103,6 +103,7 @@ const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_u
 const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0065_ui_review_change_detection.sql"), "utf8");
 const traceRuleExplanationMigration = await readFile(path.join(rootDir, "migrations/0066_ui_rule_trace_rule_explanation.sql"), "utf8");
 const blueprintsMigration = await readFile(path.join(rootDir, "migrations/0067_blueprints.sql"), "utf8");
+const blueprintCheckActionsMigration = await readFile(path.join(rootDir, "migrations/0068_blueprint_check_actions.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -700,6 +701,16 @@ assert.throws(() => insertResult.run("other", "maybe", null), "check outcomes ar
 assert.throws(() => insertResult.run("other", "fail", "not json"), "regions are JSON");
 database.prepare("DELETE FROM blueprint_checks WHERE id = 'bpc_schema01'").run();
 assert.equal(database.prepare("SELECT COUNT(*) AS count FROM blueprint_check_results").get()?.count, 0, "check results cascade");
+
+// 0068 adds check actions: a check stored before it keeps null evidence, note and move; evidence must be JSON.
+database.prepare(`INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, pass_count, fail_count, unverified_count, handoff_ready, principal, created_at)
+  VALUES ('bpc_schema02', 'bp_schema01', 'bpr_schema01', '/exceptions', 1, 0, 0, 1, 'mcp', ?)`).run(timestamp);
+database.exec(blueprintCheckActionsMigration);
+assert.deepEqual({ ...database.prepare("SELECT evidence_json, returned_note, returned_by, returned_at, moved_to_check_id FROM blueprint_checks WHERE id = 'bpc_schema02'").get() },
+  { evidence_json: null, returned_note: null, returned_by: null, returned_at: null, moved_to_check_id: null }, "older checks have no stored evidence, note or move");
+database.prepare(`UPDATE blueprint_checks SET evidence_json = '{"text":[]}', returned_note = 'Fix the list.', returned_by = 'Andy', returned_at = ?, moved_to_check_id = 'bpc_schema03'
+  WHERE id = 'bpc_schema02'`).run(timestamp);
+assert.throws(() => database.prepare("UPDATE blueprint_checks SET evidence_json = 'not json' WHERE id = 'bpc_schema02'").run(), "stored evidence is JSON");
 
 database.close();
 

@@ -330,11 +330,18 @@ Each checklist point is graded by its `method`:
 
 Clef decisions below Bugspray's confidence threshold (0.7), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
 
-Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain.
+Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
 
 ### `list_blueprint_checks`
 
 Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
+
+Each item also has:
+
+- `returned`: `{ note, by, at }` when a reviewer sent the check back to the agent from the check page, otherwise `null`. A newer note replaces the earlier one.
+- `movedTo`: `{ checkId, blueprint }` when a reviewer re-checked the screen against a different blueprint, otherwise `null`. Bugspray grades the same screenshots, wording and observations against that blueprint's published revision and stores the result as a new check.
+
+Before handing off, an agent lists the checks for its screen (`{ blueprintId, route, repository }`). If the latest check has `returned`, it addresses `returned.note` and calls `check_blueprint` again. If it has `movedTo`, it follows `movedTo.blueprint` from then on. Sending a check back and re-checking it are reviewer actions in the web app (`POST /api/blueprint-checks/:id/return` and `/recheck`), not MCP tools.
 
 ### `suggest_blueprint`
 

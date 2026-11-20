@@ -119,6 +119,8 @@ const blueprintRoles: [method: string, path: string, minimum: typeof roleOrder[n
   ["POST", "/api/blueprints/bp_starter-list/restore", "reviewer"],
   ["POST", "/api/blueprint-assets", "reviewer"],
   ["POST", "/api/blueprint-suggestions", "reviewer"],
+  ["POST", "/api/blueprint-checks/bpc_abcdefgh/return", "reviewer"],
+  ["POST", "/api/blueprint-checks/bpc_abcdefgh/recheck", "reviewer"],
   ["DELETE", "/api/blueprints/bp_starter-list", "owner"],
   ["PATCH", "/api/blueprint-checks/bpc_abcdefgh", "owner"]
 ];

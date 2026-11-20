@@ -1,6 +1,7 @@
 import type {
   BlueprintCheck, BlueprintCheckSummary, BlueprintDetail, BlueprintKind, BlueprintList, BlueprintRevision, BlueprintScreen,
-  archiveBlueprintSchema, createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, restoreBlueprintSchema, saveDraftSchema
+  archiveBlueprintSchema, createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema,
+  returnBlueprintCheckSchema, saveDraftSchema
 } from "@shared/blueprints";
 import { useEffect, useState } from "react";
 import type { z } from "zod";
@@ -12,6 +13,8 @@ export type DiscardDraft = z.infer<typeof discardDraftSchema>;
 export type PublishBlueprint = z.infer<typeof publishBlueprintSchema>;
 export type ArchiveBlueprint = z.infer<typeof archiveBlueprintSchema>;
 export type RestoreBlueprint = z.infer<typeof restoreBlueprintSchema>;
+export type ReturnCheck = z.infer<typeof returnBlueprintCheckSchema>;
+export type RecheckCheck = z.infer<typeof recheckBlueprintCheckSchema>;
 export type BlueprintStatusFilter = "active" | "archived" | "suggested";
 export type CheckPage = { items: BlueprintCheckSummary[]; nextCursor: string | null };
 
@@ -30,6 +33,10 @@ export type BlueprintClient = {
   checks(id: string, query: { route?: string; limit?: number; cursor?: string | null }, signal?: AbortSignal): Promise<CheckPage>;
   failedChecks(id: string, days: number, signal?: AbortSignal): Promise<BlueprintCheckSummary[]>;
   check(checkId: string, signal?: AbortSignal): Promise<BlueprintCheck>;
+  /** Sends a check back to the agent with a note (replacing an earlier one); answers with the check. */
+  returnCheck(checkId: string, body: ReturnCheck): Promise<BlueprintCheck>;
+  /** Re-checks the screen against another blueprint; answers with the new check. */
+  recheck(checkId: string, body: RecheckCheck): Promise<BlueprintCheck>;
   /** Uploads a png, jpeg or webp image of at most 2 MiB as a new example asset. */
   uploadAsset(image: Blob): Promise<{ assetId: string }>;
   assetUrl(assetId: string): string;
@@ -63,6 +70,8 @@ export const httpBlueprintClient: BlueprintClient = {
   },
   failedChecks: (id, days, signal) => api(path(id, `/failed-checks?days=${days}`), { signal }),
   check: (checkId, signal) => api(`/api/blueprint-checks/${encodeURIComponent(checkId)}`, { signal }),
+  returnCheck: (checkId, body) => api(`/api/blueprint-checks/${encodeURIComponent(checkId)}/return`, json("POST", body)),
+  recheck: (checkId, body) => api(`/api/blueprint-checks/${encodeURIComponent(checkId)}/recheck`, json("POST", body)),
   // The asset route takes the raw image bytes; api() would otherwise label the body as JSON.
   uploadAsset: (image) => api("/api/blueprint-assets", { method: "POST", body: image, headers: { "Content-Type": image.type } }),
   assetUrl: (assetId) => `/api/blueprint-assets/${encodeURIComponent(assetId)}`
@@ -134,6 +143,8 @@ export const blueprintApi: Omit<BlueprintClient, "assetUrl"> = {
   checks: call("checks"),
   failedChecks: call("failedChecks"),
   check: call("check"),
+  returnCheck: call("returnCheck"),
+  recheck: call("recheck"),
   uploadAsset: call("uploadAsset")
 };
 

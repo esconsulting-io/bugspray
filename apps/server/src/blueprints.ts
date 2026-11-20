@@ -1,12 +1,12 @@
 import { z } from "zod";
 import {
   archiveBlueprintSchema, blueprintContentSchema, blueprintIdSchema, blueprintCheckIdSchema, blueprintAssetIdSchema, blueprintKindSchema,
-  createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, restoreBlueprintSchema, saveDraftSchema, selectBlueprintSchema,
-  submitBlueprintCheckSchema, suggestBlueprintSchema,
+  createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema, returnBlueprintCheckSchema,
+  saveDraftSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
   type BlueprintCheck, type BlueprintCheckSummary, type BlueprintChecksPage, type BlueprintContent, type BlueprintDetail,
   type BlueprintFailedCheck, type BlueprintHealth, type BlueprintJudge, type BlueprintKind, type BlueprintList, type BlueprintPointResult,
   type BlueprintRef, type BlueprintRevision, type BlueprintScreen, type BlueprintScreenRef, type BlueprintSelection, type BlueprintSummary,
-  type CheckOutcome, type EvaluateBlueprintCheck, type ResolvedBlueprintContent
+  type CheckOutcome, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
 import { base64Url } from "../../shared/crypto.js";
 import { CatalogError, catalogReceipt, type CatalogContext } from "./catalog-common.js";
@@ -44,6 +44,10 @@ type BlueprintRecord = {
   version: number; updatedAt: string; published: Published | null; draft: Draft | null;
 };
 type MutationInput = { requestId: string; expectedVersion: number };
+/** Extra conditions on a stored check's inserts: none for an agent's check, the mutation admission for a re-check. */
+type Guard = { sql: string; values: CatalogValue[] };
+type CheckImage = { imageId: string; assetId: string; label: string; width: number; height: number };
+type Graded = { results: BlueprintPointResult[]; counts: Record<CheckOutcome, number>; handoffReady: boolean };
 
 const AUTHOR_STARTER = "Bugspray";
 const DEFAULT_MIN_CONFIDENCE = 0.7;
@@ -55,6 +59,9 @@ const checksQuery = z.strictObject({
 const failedQuery = z.strictObject({ days: z.coerce.number().int().min(1).max(90).optional() });
 const forbidden = () => new CatalogError(403, "forbidden", "Your Bugspray role cannot edit blueprints.");
 const notFound = () => new CatalogError(404, "not_found", "Blueprint not found.");
+const checkNotFound = () => new CatalogError(404, "not_found", "Blueprint check not found.");
+const alreadyMoved = () => new CatalogError(409, "rechecked", "This check was already re-checked against another blueprint. Open the new check instead.");
+const unguarded: Guard = { sql: "1 = 1", values: [] };
 const conflict = (version: number) => new CatalogError(409, "version_conflict", "This blueprint changed. Refresh it before saving again.", undefined, { currentVersion: version });
 const emptyHealth = (): BlueprintHealth => ({ screens: 0, needsFix: 0, passing: 0, outdated: 0, unverified: 0 });
 
@@ -116,15 +123,17 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
 
   /**
    * The latest check per screen (route + repository) of the given blueprints, newest first, with how many checks that
-   * screen has. Checks stored in the same millisecond are ordered by insertion (rowid), since IDs are random.
+   * screen has. Checks stored in the same millisecond are ordered by insertion (rowid), since IDs are random. A check
+   * re-checked against another blueprint belongs to that blueprint now, so it no longer counts here.
    */
   async function latestChecks(blueprintIds: string[]) {
     if (!blueprintIds.length) return [];
     return store.all(`SELECT c.*, r.sequence AS revision_sequence,
-        (SELECT COUNT(*) FROM blueprint_checks e WHERE e.blueprint_id = c.blueprint_id AND e.screen_route = c.screen_route AND e.repository IS c.repository) AS screen_checks
+        (SELECT m.blueprint_id FROM blueprint_checks m WHERE m.id = c.moved_to_check_id) AS moved_blueprint_id,
+        (SELECT COUNT(*) FROM blueprint_checks e WHERE e.blueprint_id = c.blueprint_id AND e.screen_route = c.screen_route AND e.repository IS c.repository AND e.moved_to_check_id IS NULL) AS screen_checks
       FROM blueprint_checks c JOIN blueprint_revisions r ON r.id = c.revision_id
-      WHERE c.blueprint_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM blueprint_checks n
-        WHERE n.blueprint_id = c.blueprint_id AND n.screen_route = c.screen_route AND n.repository IS c.repository
+      WHERE c.blueprint_id IN (SELECT value FROM json_each(?)) AND c.moved_to_check_id IS NULL AND NOT EXISTS (SELECT 1 FROM blueprint_checks n
+        WHERE n.blueprint_id = c.blueprint_id AND n.screen_route = c.screen_route AND n.repository IS c.repository AND n.moved_to_check_id IS NULL
           AND (n.created_at > c.created_at OR (n.created_at = c.created_at AND n.rowid > c.rowid)))
       ORDER BY c.created_at DESC, c.rowid DESC`, [JSON.stringify(blueprintIds)]);
   }
@@ -157,12 +166,16 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
   function screenOf(row: CatalogRow): BlueprintScreenRef {
     return { route: String(row.screen_route), ...(row.repository === null ? {} : { repository: String(row.repository) }), ...(row.screen_file === null ? {} : { file: String(row.screen_file) }) };
   }
+  const refOrUnknown = (snap: Snapshot, id: string): BlueprintRef => snap.refOf(id) ?? { id, name: "Unknown blueprint", kind: "page" };
   function checkSummary(snap: Snapshot, row: CatalogRow): BlueprintCheckSummary {
-    const owner = snap.get(String(row.blueprint_id));
     return {
-      id: String(row.id), blueprint: owner ? snap.ref(owner) : { id: String(row.blueprint_id), name: "Unknown blueprint", kind: "page" },
+      id: String(row.id), blueprint: refOrUnknown(snap, String(row.blueprint_id)),
       revisionSequence: Number(row.revision_sequence), outdated: isOutdated(snap, row), screen: screenOf(row),
-      counts: { pass: Number(row.pass_count), fail: Number(row.fail_count), unverified: Number(row.unverified_count) }, createdAt: String(row.created_at)
+      counts: { pass: Number(row.pass_count), fail: Number(row.fail_count), unverified: Number(row.unverified_count) }, createdAt: String(row.created_at),
+      returned: row.returned_note === null || row.returned_note === undefined ? null
+        : { note: String(row.returned_note), by: String(row.returned_by), at: String(row.returned_at) },
+      movedTo: row.moved_to_check_id === null || row.moved_to_check_id === undefined ? null
+        : { checkId: String(row.moved_to_check_id), blueprint: refOrUnknown(snap, String(row.moved_blueprint_id)) }
     };
   }
   async function checkImages(checkIds: string[]) {
@@ -190,7 +203,81 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     }
     return results;
   }
-  const checkColumns = "c.*, r.sequence AS revision_sequence FROM blueprint_checks c JOIN blueprint_revisions r ON r.id = c.revision_id";
+  const checkColumns = `c.*, r.sequence AS revision_sequence, m.blueprint_id AS moved_blueprint_id
+    FROM blueprint_checks c JOIN blueprint_revisions r ON r.id = c.revision_id LEFT JOIN blueprint_checks m ON m.id = c.moved_to_check_id`;
+
+  /** The stored row of one check, or 404. */
+  async function checkRow(id: string) {
+    if (!blueprintCheckIdSchema.safeParse(id).success) throw checkNotFound();
+    const row = (await store.all("SELECT * FROM blueprint_checks WHERE id = ?", [id]))[0];
+    if (!row) throw checkNotFound();
+    return row;
+  }
+
+  /**
+   * Grades evidence against a blueprint's published revision (resolved). Shared by an agent's check and a re-check, so
+   * both align results to the checklist and decide hand-off the same way.
+   */
+  async function grade(snap: Snapshot, found: BlueprintRecord, evidence: SubmitBlueprintCheck): Promise<Graded> {
+    const content = snap.resolve(found, found.published!.content);
+    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_MIN_CONFIDENCE }, deps.judge));
+    const counts = { pass: 0, fail: 0, unverified: 0 };
+    for (const result of results) counts[result.outcome]++;
+    return { results, counts, handoffReady: results.every(result => !result.required || result.outcome === "pass") };
+  }
+
+  /** Inserts one check with its screenshots (existing assets) and results, each statement subject to `guard`. */
+  function insertCheck(checkId: string, found: BlueprintRecord, evidence: SubmitBlueprintCheck, images: CheckImage[], graded: Graded, now: string, guard: Guard): CatalogCommand[] {
+    const field = (name: string) => `json_extract(j.value, '$.${name}')`;
+    const { counts } = graded;
+    // Text and observations are kept for a faithful re-check; keys the agent didn't send stay absent.
+    const stored = JSON.stringify({ ...(evidence.text ? { text: evidence.text } : {}), ...(evidence.observations ? { observations: evidence.observations } : {}) });
+    return [{
+      sql: `INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, repository, screen_file, source_agent, source_session_id,
+          pass_count, fail_count, unverified_count, handoff_ready, principal, created_at, evidence_json)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+      values: [checkId, found.id, found.published!.revisionId, evidence.screen.route, evidence.screen.repository ?? null, evidence.screen.file ?? null,
+        evidence.source?.agent ?? null, evidence.source?.sessionId ?? null, counts.pass, counts.fail, counts.unverified, graded.handoffReady ? 1 : 0,
+        context.principal, now, stored, ...guard.values]
+    }, {
+      sql: `INSERT INTO blueprint_check_images (check_id, image_id, asset_id, label, viewport_width, viewport_height, position)
+        SELECT ?, ${field("imageId")}, ${field("assetId")}, ${field("label")}, ${field("width")}, ${field("height")}, CAST(j.key AS INTEGER) FROM json_each(?) j WHERE ${guard.sql}`,
+      values: [checkId, JSON.stringify(images), ...guard.values]
+    }, {
+      sql: `INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, now_text, should_text, reason, image_id, region_json)
+        SELECT ?, ${field("pointId")}, CAST(j.key AS INTEGER), ${field("pointText")}, ${field("method")}, ${field("required")}, ${field("outcome")},
+          ${field("now")}, ${field("shouldBe")}, ${field("reason")}, ${field("imageId")}, ${field("region")} FROM json_each(?) j WHERE ${guard.sql}`,
+      values: [checkId, JSON.stringify(graded.results.map(result => ({ ...result, required: result.required ? 1 : 0, region: result.region ? JSON.stringify(result.region) : null }))), ...guard.values]
+    }];
+  }
+
+  /**
+   * A stored check's evidence, ready to grade against `blueprintId`: its screenshots read back from asset storage, plus
+   * the text and observations kept since 0068 (a check stored before then has screenshots only).
+   */
+  async function storedEvidence(row: CatalogRow, blueprintId: string): Promise<{ evidence: SubmitBlueprintCheck; images: CheckImage[] }> {
+    const rows = await store.all(`SELECT i.image_id, i.asset_id, i.label, i.viewport_width, i.viewport_height, a.content_type, a.storage_key
+      FROM blueprint_check_images i JOIN blueprint_assets a ON a.id = i.asset_id WHERE i.check_id = ? ORDER BY i.position`, [String(row.id)]);
+    const missing = () => new CatalogError(409, "evidence_missing", "The screenshots from this check are no longer stored, so it cannot be re-checked. Ask the agent to check the screen again.");
+    if (!rows.length) throw missing();
+    const screenshots = await Promise.all(rows.map(async image => {
+      const bytes = await deps.assets.get(String(image.storage_key));
+      if (!bytes) throw missing();
+      return { id: String(image.image_id), label: String(image.label), viewport: { width: Number(image.viewport_width), height: Number(image.viewport_height) },
+        contentType: String(image.content_type), base64: toBase64(bytes) };
+    }));
+    const kept = row.evidence_json === null || row.evidence_json === undefined ? {} : JSON.parse(String(row.evidence_json)) as Pick<SubmitBlueprintCheck, "text" | "observations">;
+    const source = row.source_agent === null ? undefined : { agent: String(row.source_agent), ...(row.source_session_id === null ? {} : { sessionId: String(row.source_session_id) }) };
+    const evidence = parseDesignRules(submitBlueprintCheckSchema, { blueprintId, screen: screenOf(row), ...(source ? { source } : {}), screenshots, ...kept });
+    return { evidence, images: rows.map(image => ({ imageId: String(image.image_id), assetId: String(image.asset_id), label: String(image.label),
+      width: Number(image.viewport_width), height: Number(image.viewport_height) })) };
+  }
+
+  /** A check mutation already admitted for this requestId answers with the check as it is now. */
+  async function replayedCheck(requestId: string, hash: string) {
+    const receipt = await catalogReceipt(store, context.principal, requestId, hash);
+    return receipt ? api.getCheck(String(receipt.result_id)) : null;
+  }
 
   function summary(snap: Snapshot, record: BlueprintRecord, health: BlueprintHealth): BlueprintSummary {
     const own = snap.shown(record), resolved = snap.resolve(record, own), parent = record.parentId ? snap.refOf(record.parentId) : null;
@@ -504,9 +591,9 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return rows.map(row => ({ ...checkSummary(snap, row), images: images.get(String(row.id)) ?? [], failed: failed.get(String(row.id)) ?? [] }));
     },
     async getCheck(id: string): Promise<BlueprintCheck> {
-      if (!blueprintCheckIdSchema.safeParse(id).success) throw new CatalogError(404, "not_found", "Blueprint check not found.");
+      if (!blueprintCheckIdSchema.safeParse(id).success) throw checkNotFound();
       const row = (await store.all(`SELECT ${checkColumns} WHERE c.id = ?`, [id]))[0];
-      if (!row) throw new CatalogError(404, "not_found", "Blueprint check not found.");
+      if (!row) throw checkNotFound();
       const snap = await snapshot(), images = await checkImages([id]), results = await checkResults([id]);
       return { ...checkSummary(snap, row), source: row.source_agent === null ? null : { agent: String(row.source_agent), sessionId: nullable(row.source_session_id) },
         images: images.get(id) ?? [], results: results.get(id) ?? [], handoffReady: Boolean(Number(row.handoff_ready)) };
@@ -524,41 +611,77 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
         throw new CatalogError(410, "archived", redirect ? `This blueprint was archived. Check the screen against “${redirect.name}” (${redirect.id}) instead.` : "This blueprint was archived. Call select_blueprint to pick another.");
       }
       if (!found.published) throw new CatalogError(409, "not_published", "This blueprint has not been published yet, so screens cannot be checked against it.");
-      const content = snap.resolve(found, found.published.content);
       const screenshots = evidence.screenshots.map((shot, index) => {
         const bytes = Uint8Array.from(atob(shot.base64), character => character.charCodeAt(0));
         checkedImage(bytes, shot.contentType, `screenshots.${index}.base64`);
         return { shot, bytes, assetId: randomId("bpa") };
       });
-      const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_MIN_CONFIDENCE }, deps.judge));
-      const counts = { pass: 0, fail: 0, unverified: 0 };
-      for (const result of results) counts[result.outcome]++;
-      const handoffReady = results.every(result => !result.required || result.outcome === "pass");
+      const graded = await grade(snap, found, evidence);
       const assets = await Promise.all(screenshots.map(async ({ shot, bytes, assetId }) => {
         await deps.assets.put(blueprintAssetKey(assetId), bytes, shot.contentType);
         return { id: assetId, contentType: shot.contentType, size: bytes.byteLength, sha256: await sha256(bytes), key: blueprintAssetKey(assetId) };
       }));
       const checkId = randomId("bpc"), now = new Date().toISOString(), field = (name: string) => `json_extract(j.value, '$.${name}')`;
+      const images = screenshots.map(({ shot, assetId }) => ({ imageId: shot.id, assetId, label: shot.label, width: shot.viewport.width, height: shot.viewport.height }));
       await store.batch([{
         sql: `INSERT INTO blueprint_assets (id, purpose, content_type, byte_size, sha256, storage_key, author, created_at)
           SELECT ${field("id")}, 'check', ${field("contentType")}, ${field("size")}, ${field("sha256")}, ${field("key")}, ?, ? FROM json_each(?) j`,
         values: [context.principal, now, JSON.stringify(assets)]
-      }, {
-        sql: `INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, repository, screen_file, source_agent, source_session_id,
-            pass_count, fail_count, unverified_count, handoff_ready, principal, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        values: [checkId, found.id, found.published.revisionId, evidence.screen.route, evidence.screen.repository ?? null, evidence.screen.file ?? null,
-          evidence.source?.agent ?? null, evidence.source?.sessionId ?? null, counts.pass, counts.fail, counts.unverified, handoffReady ? 1 : 0, context.principal, now]
-      }, {
-        sql: `INSERT INTO blueprint_check_images (check_id, image_id, asset_id, label, viewport_width, viewport_height, position)
-          SELECT ?, ${field("imageId")}, ${field("assetId")}, ${field("label")}, ${field("width")}, ${field("height")}, CAST(j.key AS INTEGER) FROM json_each(?) j`,
-        values: [checkId, JSON.stringify(screenshots.map(({ shot, assetId }) => ({ imageId: shot.id, assetId, label: shot.label, width: shot.viewport.width, height: shot.viewport.height })))]
-      }, {
-        sql: `INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, now_text, should_text, reason, image_id, region_json)
-          SELECT ?, ${field("pointId")}, CAST(j.key AS INTEGER), ${field("pointText")}, ${field("method")}, ${field("required")}, ${field("outcome")},
-            ${field("now")}, ${field("shouldBe")}, ${field("reason")}, ${field("imageId")}, ${field("region")} FROM json_each(?) j`,
-        values: [checkId, JSON.stringify(results.map(result => ({ ...result, required: result.required ? 1 : 0, region: result.region ? JSON.stringify(result.region) : null })))]
-      }]);
+      }, ...insertCheck(checkId, found, evidence, images, graded, now, unguarded)]);
       return api.getCheck(checkId);
+    },
+
+    /** Sends a check back to the agent with a note, replacing any earlier one. Agents read it from list_blueprint_checks. */
+    async returnCheck(checkId: string, raw: unknown): Promise<BlueprintCheck> {
+      requireWrite();
+      const input = parseDesignRules(returnBlueprintCheckSchema, raw);
+      const hash = await designRuleHash({ operation: "return_check", checkId, input });
+      const previous = await replayedCheck(input.requestId, hash);
+      if (previous) return previous;
+      if ((await checkRow(checkId)).moved_to_check_id !== null) throw alreadyMoved();
+      const receipt = await commit("return_check", input.requestId, hash, { id: checkId, version: 1 },
+        "SELECT 1 FROM blueprint_checks WHERE id = ? AND moved_to_check_id IS NULL", [checkId], attempt => [{
+          sql: `UPDATE blueprint_checks SET returned_note = ?, returned_by = ?, returned_at = ? WHERE id = ? AND ${attempt.admitted}`,
+          values: [input.note, author, attempt.now, checkId, ...attempt.admission]
+        }]);
+      if (!receipt) throw alreadyMoved();
+      return api.getCheck(String(receipt.result_id));
+    },
+
+    /**
+     * The agent picked the wrong blueprint: grades the check's stored screenshots, text and observations against another
+     * active, published blueprint (the same evaluator as submitCheck), stores the result as a new check on it that reuses
+     * the screenshots, and links the old check to it. Returns the new check.
+     */
+    async recheck(checkId: string, raw: unknown): Promise<BlueprintCheck> {
+      requireWrite();
+      const input = parseDesignRules(recheckBlueprintCheckSchema, raw);
+      const hash = await designRuleHash({ operation: "recheck_check", checkId, input });
+      const previous = await replayedCheck(input.requestId, hash);
+      if (previous) return previous;
+      const row = await checkRow(checkId);
+      if (row.moved_to_check_id !== null) throw alreadyMoved();
+      const snap = await snapshot(), target = snap.get(input.blueprintId);
+      const wrongTarget = (message: string) => new CatalogError(400, "validation", message, { blueprintId: [message] });
+      if (!target) throw wrongTarget("No blueprint has this ID.");
+      if (target.id === String(row.blueprint_id)) throw wrongTarget("This screen was already checked against this blueprint. Choose a different one.");
+      if (target.status !== "active" || !target.published) throw wrongTarget("Choose an active, published blueprint.");
+      const { evidence, images } = await storedEvidence(row, target.id);
+      const graded = await grade(snap, target, evidence);
+      const newId = randomId("bpc");
+      const receipt = await commit("recheck_check", input.requestId, hash, { id: newId, version: 1 },
+        `SELECT 1 FROM blueprint_checks WHERE id = ? AND moved_to_check_id IS NULL
+          AND EXISTS (SELECT 1 FROM blueprints WHERE id = ? AND status = 'active' AND published_revision_id = ?)`,
+        [checkId, target.id, target.published.revisionId], attempt => [
+          ...insertCheck(newId, target, evidence, images, graded, attempt.now, { sql: attempt.admitted, values: attempt.admission }),
+          { sql: `UPDATE blueprint_checks SET moved_to_check_id = ? WHERE id = ? AND ${attempt.admitted}`, values: [newId, checkId, ...attempt.admission] }
+        ]);
+      if (!receipt) {
+        if ((await checkRow(checkId)).moved_to_check_id !== null) throw alreadyMoved();
+        throw new CatalogError(409, "blueprint_changed", "The blueprint changed while the screen was being re-checked. Try again.");
+      }
+      // A concurrent retry with the same requestId may have won; its check is the answer.
+      return api.getCheck(String(receipt.result_id));
     },
 
     /** Ranks active, published blueprints for a screen; see blueprints-selection.ts. */
@@ -566,7 +689,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       const input = parseDesignRules(selectBlueprintSchema, raw);
       await ensureSeeded();
       const snap = await snapshot();
-      const checked = new Set((await store.all("SELECT DISTINCT blueprint_id FROM blueprint_checks WHERE screen_route = ? AND repository IS ?",
+      const checked = new Set((await store.all("SELECT DISTINCT blueprint_id FROM blueprint_checks WHERE screen_route = ? AND repository IS ? AND moved_to_check_id IS NULL",
         [input.screen.route, input.screen.repository ?? null])).map(row => String(row.blueprint_id)));
       const candidates = [...snap.records.values()].filter(item => item.status === "active" && item.published)
         .map(item => ({ ref: snap.ref(item), content: snap.resolve(item, item.published!.content), checkedHere: checked.has(item.id) }));
@@ -609,6 +732,12 @@ function alignedResults(content: ResolvedBlueprintContent, results: BlueprintPoi
 }
 
 const nullable = (value: unknown) => value === null || value === undefined ? null : String(value);
+/** Standard base64 (what check_blueprint accepts), built in chunks so a 2 MiB screenshot doesn't overflow the call stack. */
+function toBase64(bytes: Uint8Array) {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  return btoa(binary);
+}
 async function sha256(bytes: Uint8Array) {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");

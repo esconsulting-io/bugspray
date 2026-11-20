@@ -1,5 +1,6 @@
 import {
-  archiveBlueprintSchema, blueprintKinds, createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, restoreBlueprintSchema, saveDraftSchema,
+  PHONE_MAX_WIDTH, archiveBlueprintSchema, blueprintKinds, createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, recheckBlueprintCheckSchema,
+  restoreBlueprintSchema, returnBlueprintCheckSchema, saveDraftSchema,
   type BlueprintChange, type BlueprintCheck, type BlueprintCheckSummary, type BlueprintContent, type BlueprintDetail, type BlueprintExample,
   type BlueprintHealth, type BlueprintKind, type BlueprintPointResult, type BlueprintRef, type BlueprintRevision, type BlueprintScreen,
   type BlueprintScreenRef, type BlueprintSummary, type CheckMethod, type ChecklistPoint, type ResolvedBlueprintContent
@@ -234,7 +235,7 @@ function exceptionsCheck(id: string, days: number, hours: number, fixed: boolean
   return {
     id, blueprintId: "bp_list-side-panel", blueprint: { id: "bp_list-side-panel", name: "List with side panel", kind: "list" }, revisionSequence: 3, outdated: false,
     screen: { route: "/exceptions", repository: "acme/delivery-web", file: "src/routes/exceptions/+page.svelte" }, counts: counts(results), createdAt: ago(days, hours),
-    source: { agent: "Claude Code", sessionId: "sess_9f2c1d" },
+    source: { agent: "Claude Code", sessionId: "sess_9f2c1d" }, returned: null, movedTo: null,
     images: [{ id: "desktop", label: "Exceptions, desktop", viewport: { width: 1440, height: 900 }, url: listScreen({ title: "Exceptions", columns: ["ORDER", "REASON", "REGION"], rows: exceptionRows, open: 1, highlight: fixed, panelTitle: "Late delivery · #8812", panelMeta: "East region · 2 days late" }) }],
     results, handoffReady: results.every((r) => !r.required || r.outcome === "pass")
   };
@@ -252,7 +253,7 @@ function simpleCheck(stored: Stored, index: number, route: string, repository: s
   });
   return {
     id: `bpc_${stored.id.slice(3)}-${index}`, blueprintId: stored.id, blueprint: { id: stored.id, name: content.name, kind: content.kind }, revisionSequence: sequence,
-    outdated: outcome === "outdated", screen: { route, repository }, counts: counts(results), createdAt: ago(days), source: { agent: "Claude Code", sessionId: null },
+    outdated: outcome === "outdated", screen: { route, repository }, counts: counts(results), createdAt: ago(days), source: { agent: "Claude Code", sessionId: null }, returned: null, movedTo: null,
     images: [{ id: "desktop", label: "Desktop", viewport: { width: 1280, height: 800 }, url: pageScreen(content.name) }], results,
     handoffReady: results.every((r) => !r.required || r.outcome === "pass")
   };
@@ -263,7 +264,8 @@ function seedChecks(blueprints: Stored[]): StoredCheck[] {
   const sidePanel = byId.get("bp_list-side-panel")!;
   const checks: StoredCheck[] = [
     exceptionsCheck("bpc_exceptions-0004", 0, 2, false),
-    exceptionsCheck("bpc_exceptions-0003", 1, 5, false),
+    // A reviewer sent this one back; the agent's next check (0004) still failed the same point.
+    { ...exceptionsCheck("bpc_exceptions-0003", 1, 5, false), returned: { note: "Highlight the open row so people can see which order they're reading, then check the screen again.", by: "Andy Park", at: ago(1, 4) } },
     exceptionsCheck("bpc_exceptions-0002", 2, 3, false),
     exceptionsCheck("bpc_exceptions-0001", 6, 1, false),
     simpleCheck(sidePanel, 1, "/support/queue", "acme/helpdesk-app", "pass", 2),
@@ -299,11 +301,14 @@ function seedChecks(blueprints: Stored[]): StoredCheck[] {
 let blueprints: Stored[] = [];
 let checks: StoredCheck[] = [];
 const replays = new Map<string, BlueprintDetail>();
+/** Check actions replay by requestId like the server's, answering with the check as it is now. */
+const checkReplays = new Map<string, { hash: string; checkId: string }>();
 
 function reset() {
   blueprints = seedBlueprints();
   checks = seedChecks(blueprints);
   replays.clear();
+  checkReplays.clear();
 }
 reset();
 
@@ -473,6 +478,38 @@ const starterPoints: Record<BlueprintKind, Array<[string, CheckMethod]>> = {
 const starterSketch: Record<BlueprintKind, Extract<BlueprintExample["image"], { type: "sketch" }>["template"]> = { list: "list-side-panel", page: "settings", workspace: "workspace-split", step: "steps" };
 
 let created = 0;
+let rechecked = 0;
+
+function mustFindCheck(checkId: string) {
+  const found = checks.find((check) => check.id === checkId);
+  if (!found) throw new ApiError("We couldn't find that check.", 404, { code: "not_found" });
+  return found;
+}
+const checkAnswer = (found: StoredCheck): BlueprintCheck => { const { blueprintId: _b, ...check } = found; return { ...check, outdated: isOutdated(found) }; };
+
+/** Runs a check action once per requestId; a repeat with the same body answers with the check as it is now. */
+function checkAction(requestId: string, body: unknown, act: () => StoredCheck): BlueprintCheck {
+  const hash = JSON.stringify(body), replay = checkReplays.get(requestId);
+  if (replay && replay.hash !== hash) throw new ApiError("This request ID was already used for different content.", 409, { code: "request_conflict" });
+  if (replay) return checkAnswer(mustFindCheck(replay.checkId));
+  const result = act();
+  checkReplays.set(requestId, { hash, checkId: result.id });
+  return checkAnswer(result);
+}
+const alreadyMoved = () => new ApiError("This check was already re-checked against another blueprint. Open the new check instead.", 409, { code: "rechecked" });
+
+/** Sample grading for a re-check: the fixtures have no Clef, so only what the sample screenshots plainly show passes. */
+function sampleResults(content: ResolvedBlueprintContent, images: BlueprintCheck["images"]): BlueprintPointResult[] {
+  const phone = images.some((image) => image.viewport.width <= PHONE_MAX_WIDTH);
+  return content.checklist.map((entry) => {
+    const base = { pointId: entry.id, pointText: entry.text, method: entry.method, required: entry.required, now: null, shouldBe: null, imageId: null, region: null };
+    if (entry.method === "screenshot" || (entry.method === "phone" && phone)) return { ...base, outcome: "pass", reason: null };
+    const reason = entry.method === "phone" ? `No phone-size screenshot was sent. Take one at ${PHONE_MAX_WIDTH} pixels wide or narrower and check again.`
+      : entry.method === "wording" ? "The agent didn't send the screen's visible wording (button labels, headings, messages), so it couldn't be read."
+        : "Bugspray needs to try this itself in the browser, and the agent didn't send that click-through.";
+    return { ...base, outcome: "unverified", reason };
+  });
+}
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "blueprint";
 
 export const fixtureBlueprintClient: BlueprintClient = {
@@ -578,8 +615,41 @@ export const fixtureBlueprintClient: BlueprintClient = {
     await wait();
     const found = checks.find((check) => check.id === checkId);
     if (!found) throw new ApiError("We couldn't find that check.", 404, { code: "not_found" });
-    const { blueprintId: _b, ...check } = found;
-    return { ...check, outdated: isOutdated(found) };
+    return checkAnswer(found);
+  },
+  async returnCheck(checkId, body) {
+    await wait();
+    const input = parse(returnBlueprintCheckSchema, body);
+    return checkAction(input.requestId, { checkId, input }, () => {
+      const found = mustFindCheck(checkId);
+      if (found.movedTo) throw alreadyMoved();
+      found.returned = { note: input.note, by: "You", at: new Date().toISOString() };
+      return found;
+    });
+  },
+  async recheck(checkId, body) {
+    await wait(400);
+    const input = parse(recheckBlueprintCheckSchema, body);
+    return checkAction(input.requestId, { checkId, input }, () => {
+      const found = mustFindCheck(checkId);
+      if (found.movedTo) throw alreadyMoved();
+      const target = find(input.blueprintId);
+      const wrong = (message: string) => new ApiError(message, 400, { code: "validation_failed", fieldErrors: { blueprintId: [message] } });
+      if (!target) throw wrong("No blueprint has this ID.");
+      if (target.id === found.blueprintId) throw wrong("This screen was already checked against this blueprint. Choose a different one.");
+      const revision = latestRevision(target);
+      if (target.status !== "active" || !revision) throw wrong("Choose an active, published blueprint.");
+      const results = sampleResults(resolve(target, revision.content), found.images);
+      rechecked++;
+      const next: StoredCheck = {
+        id: `bpc_recheck-${rechecked}${Date.now().toString(36).slice(-4)}`, blueprintId: target.id, blueprint: ref(target), revisionSequence: revision.sequence, outdated: false,
+        screen: found.screen, counts: counts(results), createdAt: new Date().toISOString(), source: found.source, returned: null, movedTo: null,
+        images: found.images, results, handoffReady: results.every((r) => !r.required || r.outcome === "pass")
+      };
+      checks.push(next);
+      found.movedTo = { checkId: next.id, blueprint: ref(target) };
+      return next;
+    });
   },
   async uploadAsset(image) {
     await wait(300);

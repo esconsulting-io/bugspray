@@ -1,5 +1,7 @@
-import type {
-  BlueprintContent, BlueprintExample, BlueprintHealth, BlueprintKind, CheckMethod, ChecklistPoint, ImageRegion, ResolvedBlueprintContent
+import {
+  BLUEPRINT_RETURN_NOTE_MAX,
+  type BlueprintCheck, type BlueprintContent, type BlueprintExample, type BlueprintHealth, type BlueprintKind, type BlueprintPointResult, type CheckMethod,
+  type ChecklistPoint, type ImageRegion, type ResolvedBlueprintContent
 } from "@shared/blueprints";
 
 /* ----------------------------------------------------------------------------------------------
@@ -184,4 +186,34 @@ export function nudgeBox(box: ImageRegion, key: string, resize: boolean, step = 
     return { ...box, width, height };
   }
   return { ...box, x: Math.max(0, Math.min(1 - box.width, box.x + dx)), y: Math.max(0, Math.min(1 - box.height, box.y + dy)) };
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * Sending a check back to the agent
+ * -------------------------------------------------------------------------------------------- */
+
+/** Plain-text instructions an agent can act on, for "Copy fix for the agent". */
+export function fixInstructions(check: Pick<BlueprintCheck, "blueprint" | "screen">, failures: BlueprintPointResult[]) {
+  const lines = failures.map((result, index) => [`${index + 1}. ${result.pointText}`, result.now ? `   Now: ${result.now}` : null, result.shouldBe ? `   Should be: ${result.shouldBe}` : null].filter(Boolean).join("\n"));
+  return `Bugspray checked ${check.screen.route} against the “${check.blueprint.name}” blueprint. Fix these, then check the screen again:\n\n${lines.join("\n\n")}`;
+}
+
+/**
+ * The prefilled "Send back to the agent" note, within the note's limit: every fix in full when it fits, else one line
+ * per fix, cut short as a last resort. Without failures it lists the required points Bugspray couldn't tell, with what
+ * to send. Empty when there is nothing to send back.
+ */
+export function sendBackNote(check: Pick<BlueprintCheck, "blueprint" | "screen" | "results">, max = BLUEPRINT_RETURN_NOTE_MAX) {
+  const failures = check.results.filter((result) => result.outcome === "fail");
+  const unclear = check.results.filter((result) => result.outcome === "unverified" && result.required);
+  const numbered = (results: BlueprintPointResult[], line: (result: BlueprintPointResult) => string) => results.map((result, index) => `${index + 1}. ${line(result)}`).join("\n");
+  const candidates = failures.length ? [
+    fixInstructions(check, failures),
+    `Fix these on ${check.screen.route}, then check the screen again:\n${numbered(failures, (result) => result.shouldBe ?? result.pointText)}`
+  ] : unclear.length ? [
+    `Bugspray couldn't tell these on ${check.screen.route}. Send what each one needs, then check the screen again:\n\n${unclear.map((result, index) => `${index + 1}. ${result.pointText}${result.reason ? `\n   ${result.reason}` : ""}`).join("\n\n")}`,
+    `Bugspray couldn't tell these on ${check.screen.route}. Send what each one needs, then check the screen again:\n${numbered(unclear, (result) => result.pointText)}`
+  ] : [];
+  const fit = candidates.find((candidate) => candidate.length <= max) ?? candidates.at(-1) ?? "";
+  return fit.length <= max ? fit : `${fit.slice(0, max - 1).trimEnd()}…`;
 }

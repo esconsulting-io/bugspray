@@ -1,21 +1,18 @@
-import { PHONE_MAX_WIDTH, type BlueprintCheck, type BlueprintPointResult } from "@shared/blueprints";
+import { BLUEPRINT_RETURN_NOTE_MAX, PHONE_MAX_WIDTH, type BlueprintCheck, type BlueprintPointResult } from "@shared/blueprints";
 import { Check, ChevronRight, PanelsTopLeft } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { editedSearchParams } from "../findings-query";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
-import { BLUEPRINTS_PATH, EmptyPanel, LoadFailure, LoadingBlock, SampleDataTag, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath } from "./blueprint-common";
-import { checkStatus, regionPercent, toneDot, toneText } from "./blueprint-model";
-import { AcornButton, Callout, ManagementTable, ModalTask, Pager, ShellHeader, formatRelativeTime, secondaryText, useLoad } from "./shared";
+import { EmptyPanel, LoadFailure, LoadingBlock, SampleDataTag, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath } from "./blueprint-common";
+import { checkStatus, fixInstructions, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
+import { AcornButton, Callout, FormSelect, FormText, ManagementTable, ModalForm, Pager, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
 
 const viewportLabel = (viewport: { width: number }) => `${viewport.width <= PHONE_MAX_WIDTH ? "Phone" : "Desktop"} · ${viewport.width} wide`;
 
-/** Plain-text instructions an agent can act on, for "Copy fix for the agent". */
-export function fixInstructions(check: Pick<BlueprintCheck, "blueprint" | "screen">, failures: BlueprintPointResult[]) {
-  const lines = failures.map((result, index) => [`${index + 1}. ${result.pointText}`, result.now ? `   Now: ${result.now}` : null, result.shouldBe ? `   Should be: ${result.shouldBe}` : null].filter(Boolean).join("\n"));
-  return `Bugspray checked ${check.screen.route} against the “${check.blueprint.name}” blueprint. Fix these, then check the screen again:\n\n${lines.join("\n\n")}`;
-}
+/** "2 hr. ago" reads inside a sentence; "Just now" needs lowering. */
+const sinceText = (at: string) => { const text = formatRelativeTime(at); return text === "Just now" ? "just now" : text; };
 
 function CopyButton({ text, label, variant = "secondary" }: { text: string; label: string; variant?: "primary" | "secondary" }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
@@ -194,7 +191,10 @@ function EarlierChecks({ check }: { check: BlueprintCheck }) {
           return (
             <tr key={item.id} data-muted={current || undefined} className="cursor-pointer hover:bg-[#fafafa]" onClick={() => navigate(to)}>
               <th scope="row" className="font-normal"><Link to={to} className="text-[13px] hover:underline" onClick={(event) => event.stopPropagation()}>{formatDateTime(item.createdAt)}</Link>{current && <span className={`ml-2 text-xs ${secondaryText}`}>(this check)</span>}</th>
-              <td><span className={`flex items-center gap-2 text-[13px] ${toneText[status.tone]}`}><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${toneDot[status.tone]}`} />{status.label}</span></td>
+              <td>
+                <span className={`flex items-center gap-2 text-[13px] ${toneText[status.tone]}`}><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${toneDot[status.tone]}`} />{status.label}</span>
+                {(item.movedTo || item.returned) && <span className={`block pl-3.5 text-xs ${secondaryText}`}>{item.movedTo ? `Re-checked against ${item.movedTo.blueprint.name}` : "Sent back"}</span>}
+              </td>
               <td className={`text-[13px] ${secondaryText}`}>{item.counts.pass} pass · {item.counts.fail} fail · {item.counts.unverified} unclear</td>
               <td className={`text-[13px] ${secondaryText}`}>v{item.revisionSequence}</td>
               <td><ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" /></td>
@@ -211,19 +211,74 @@ function EarlierChecks({ check }: { check: BlueprintCheck }) {
  * Page
  * -------------------------------------------------------------------------------------------- */
 
+/** Records a note on the check that the agent reads from list_blueprint_checks before it hands off. */
+function SendBackDialog({ check, onClose, onDone }: { check: BlueprintCheck; onClose: () => void; onDone: (check: BlueprintCheck) => void }) {
+  const [note, setNote] = useState(() => check.returned?.note ?? sendBackNote(check));
+  const submission = useSubmission("Couldn't send the check back.");
+  const length = note.trim().length, tooLong = length > BLUEPRINT_RETURN_NOTE_MAX;
+  async function submit() {
+    if (!length || tooLong) return;
+    const body = { note: note.trim() };
+    const saved = await submission.submit(body, (requestId) => blueprintApi.returnCheck(check.id, { ...body, requestId }));
+    if (saved) onDone(saved);
+  }
+  return (
+    <ModalForm
+      title="Send back to the agent"
+      description={<>The agent reads this note before it hands off {check.screen.route}, when it lists the checks for its screen.{check.returned ? " It replaces the note sent earlier." : ""}</>}
+      submission={submission}
+      submitLabel="Send back"
+      blocked={!length || tooLong}
+      note={<CopyButton text={note} label="Copy" />}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+    >
+      <FormText
+        id="send-back-note" label="What should the agent do?" rows={10} value={note} onChange={setNote}
+        error={tooLong ? `Keep the note to ${BLUEPRINT_RETURN_NOTE_MAX} characters. It's ${length} now.` : submission.fieldErrors.note?.join(" ")}
+        help={`${length} of ${BLUEPRINT_RETURN_NOTE_MAX} characters. To paste it into an agent session yourself, use Copy.`}
+      />
+    </ModalForm>
+  );
+}
+
+/** Re-grades this check's screenshots, wording and click-throughs against another blueprint, then opens the new check. */
 function WrongBlueprintDialog({ check, onClose }: { check: BlueprintCheck; onClose: () => void }) {
   const navigate = useNavigate();
+  const [target, setTarget] = useState("");
+  const submission = useSubmission("Couldn't check the screen again.");
+  const active = useLoad((signal) => blueprintApi.list({ status: "active" }, signal), []);
+  const options = (active.data?.items ?? []).filter((item) => item.id !== check.blueprint.id)
+    .map((item) => ({ value: item.id, label: item.parent ? `${item.parent.name}: ${item.name}` : item.name }));
+  async function submit() {
+    if (!target) return;
+    const moved = await submission.submit({ target }, (requestId) => blueprintApi.recheck(check.id, { requestId, blueprintId: target }));
+    if (!moved) return;
+    // The page stays mounted across the route change, so close first or the dialog reopens on the new check.
+    onClose();
+    navigate(checkPath(moved.blueprint.id, moved.id));
+  }
   return (
-    <ModalTask title="Wrong blueprint?" busy={false} onClose={onClose} footer={<>
-      <AcornButton onClick={() => navigate(BLUEPRINTS_PATH)}>Browse blueprints</AcornButton>
-      <AcornButton variant="primary" onClick={() => navigate(blueprintPath(check.blueprint.id, "/draft"))}>Edit {check.blueprint.name}</AcornButton>
-    </>}>
-      <p className="text-sm leading-5 text-[#404040]">The agent picked “{check.blueprint.name}” by matching the screen against each blueprint's “Use this when…” sentence.</p>
-      <ul className="list-disc pl-5 text-sm leading-5 text-[#404040]">
-        <li>If another blueprint fits better, tell the agent which one and ask it to check the screen again.</li>
-        <li>To stop agents picking this one for screens like {check.screen.route}, edit its “Use this when…” or add a “Pick a different blueprint when” line.</li>
-      </ul>
-    </ModalTask>
+    <ModalForm
+      title="Wrong blueprint?"
+      description="Bugspray checks the same screenshots, wording and click-throughs against the blueprint you pick. This check then links to the new one."
+      submission={submission}
+      submitLabel="Check against it"
+      blocked={!target}
+      onClose={onClose}
+      onSubmit={() => void submit()}
+    >
+      <FormSelect
+        id="recheck-blueprint" label="Blueprint this screen should follow" value={target || "none"}
+        error={submission.fieldErrors.blueprintId?.join(" ")}
+        help={active.error ? `Blueprints could not be loaded. ${active.error}` : "Only published blueprints can be checked against."}
+        options={[{ value: "none", label: active.data ? "Choose a blueprint" : "Loading blueprints…" }, ...options]}
+        onChange={(value) => setTarget(value === "none" ? "" : value)}
+      />
+      <p className={`text-[13px] leading-[19px] ${secondaryText}`}>
+        The agent picked “{check.blueprint.name}” by matching the screen against each blueprint's “Use this when…” sentence. To stop agents picking it for screens like {check.screen.route}, <Link to={blueprintPath(check.blueprint.id, "/draft")} className="text-[#2563eb] hover:underline">edit its “Use this when…”</Link>.
+      </p>
+    </ModalForm>
   );
 }
 
@@ -231,10 +286,13 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
   const { blueprintId = "", checkId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "earlier" ? "earlier" : "latest";
-  const [wrong, setWrong] = useState(false);
+  const [dialog, setDialog] = useState<"wrong" | "send-back" | null>(null);
   const check = useLoad((signal) => blueprintApi.check(checkId, signal), [checkId]);
+  // A sent-back note answers with the updated check; show it without reading the check again.
+  const [updated, setUpdated] = useState<BlueprintCheck | null>(null);
   const earlier = useLoad((signal) => check.data ? blueprintApi.checks(blueprintId, { route: check.data.screen.route, limit: 50 }, signal) : Promise.resolve(null), [blueprintId, check.data?.screen.route]);
-  const data = check.data;
+  // useLoad keeps the previous check while the next loads; never show (or act on) another check's data.
+  const data = updated?.id === checkId ? updated : check.data?.id === checkId ? check.data : undefined;
   const crumbs = blueprintCrumbs([{ label: data?.blueprint.name ?? "Blueprint", to: blueprintPath(blueprintId) }, { label: "Checks", to: `${blueprintPath(blueprintId)}?tab=screens` }, { label: data?.screen.route ?? "Check" }]);
 
   if (check.error) return <div className="flex flex-col gap-6 px-7 pt-9"><ShellHeader crumbs={crumbs} /><LoadFailure title="This check could not be loaded." error={check.error} retry={check.retry} /></div>;
@@ -263,10 +321,14 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
           </p>
           {data.screen.file && <p className={`bugspray-next-mono text-xs ${secondaryText}`}>{data.screen.file}</p>}
         </div>
-        <div className="flex shrink-0 flex-wrap gap-2 pt-1">
-          <AcornButton onClick={() => setWrong(true)}>Wrong blueprint?</AcornButton>
-          {failures.length > 0 && <CopyButtonLarge text={fixInstructions(data, failures)} />}
-        </div>
+        {!data.movedTo && (
+          <div className="flex shrink-0 flex-wrap gap-2 pt-1">
+            {canAuthor && <AcornButton onClick={() => setDialog("wrong")}>Wrong blueprint?</AcornButton>}
+            {canAuthor && !data.handoffReady
+              ? <AcornButton variant="primary" onClick={() => setDialog("send-back")}>{data.returned ? "Send back again" : "Send back to the agent"}</AcornButton>
+              : failures.length > 0 && <CopyButtonLarge text={fixInstructions(data, failures)} />}
+          </div>
+        )}
       </div>
 
       <UnderlineTabs label="Check views" value={tab} onChange={(value) => setParams((current) => editedSearchParams(current, (next) => { if (value === "earlier") next.set("tab", "earlier"); else next.delete("tab"); }))}
@@ -274,6 +336,16 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
         <div className="flex flex-col gap-7 pt-7">
           {tab === "earlier" ? <EarlierChecks check={data} /> : (
             <>
+              {data.movedTo && (
+                <Callout tone="neutral" title={`Re-checked against ${data.movedTo.blueprint.name}`} actions={<Link to={checkPath(data.movedTo.blueprint.id, data.movedTo.checkId)} className="whitespace-nowrap font-medium underline">Open the new check</Link>}>
+                  <p>A reviewer decided this screen follows “{data.movedTo.blueprint.name}”, so Bugspray checked the same screenshots against it. This result no longer applies.</p>
+                </Callout>
+              )}
+              {data.returned && (
+                <Callout tone="neutral" title={`Sent back ${sinceText(data.returned.at)} by ${data.returned.by}`}>
+                  <p className="whitespace-pre-wrap">{data.returned.note}</p>
+                </Callout>
+              )}
               {data.outdated && (
                 <Callout tone="warning" title="Not checked against the latest version." actions={<Link to={blueprintPath(data.blueprint.id)} className="whitespace-nowrap font-medium underline">See the latest version</Link>}>
                   <p>This check used version {data.revisionSequence} of “{data.blueprint.name}”. The blueprint has changed since, so this result may no longer apply until an agent checks the screen again.</p>
@@ -291,7 +363,8 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
           )}
         </div>
       </UnderlineTabs>
-      {wrong && <WrongBlueprintDialog check={data} onClose={() => setWrong(false)} />}
+      {dialog === "wrong" && <WrongBlueprintDialog check={data} onClose={() => setDialog(null)} />}
+      {dialog === "send-back" && <SendBackDialog check={data} onClose={() => setDialog(null)} onDone={(saved) => { setUpdated(saved); setDialog(null); }} />}
     </div>
   );
 }

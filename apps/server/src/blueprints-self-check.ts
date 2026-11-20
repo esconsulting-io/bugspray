@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import type {
-  BlueprintContent, BlueprintKind, BlueprintPointResult, CheckOutcome, EvaluateBlueprintCheck, ResolvedBlueprintContent
+  BlueprintContent, BlueprintDetail, BlueprintKind, BlueprintPointResult, CheckOutcome, EvaluateBlueprintCheck, ResolvedBlueprintContent, SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
+import { evaluateBlueprintCheck } from "./blueprint-check.js";
 import { CatalogError } from "./catalog-common.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
 import type { CatalogStore } from "./catalog-store.js";
@@ -11,7 +12,7 @@ import { blueprintChanges, starterBlueprintId } from "./blueprints-content.js";
 import { initializeBlueprints } from "./blueprints-sqlite.js";
 import { createBlueprints, type BlueprintContext, type BlueprintDependencies } from "./blueprints.js";
 
-/** Blueprints over real SQLite with a fake engine: seeding, drafts, publishing, inheritance, archive, suggestions, checks, selection, images. */
+/** Blueprints over real SQLite with a fake engine: seeding, drafts, publishing, inheritance, archive, suggestions, checks, check actions, selection, images. */
 
 export const pngBytes = (size = 64) => { const bytes = new Uint8Array(size); bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]); return bytes; };
 export const pngBase64 = (size = 64) => Buffer.from(pngBytes(size)).toString("base64");
@@ -45,10 +46,10 @@ export function memoryAssets(): BlueprintAssetStorage & { objects: Map<string, U
 
 /** Grades each point from `outcomes` (default pass) and records what it was asked. */
 export function fakeEngine() {
-  const calls: { content: ResolvedBlueprintContent; minConfidence: number }[] = [];
+  const calls: { content: ResolvedBlueprintContent; minConfidence: number; evidence: SubmitBlueprintCheck }[] = [];
   const outcomes = new Map<string, CheckOutcome>();
-  const evaluate: EvaluateBlueprintCheck = async ({ content, minConfidence }, judge) => {
-    calls.push({ content, minConfidence });
+  const evaluate: EvaluateBlueprintCheck = async ({ content, minConfidence, evidence }, judge) => {
+    calls.push({ content, minConfidence, evidence });
     await judge({ criterion: "probe", method: "screenshot", images: [], text: [] });
     return content.checklist.filter(point => point.id !== "skipped").map((point): BlueprintPointResult => {
       const outcome = outcomes.get(point.id) ?? "pass";
@@ -246,6 +247,8 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   const accepted = await editor.publish(suggestion.id, { requestId: "accept", expectedVersion: 1 });
   assert.equal(accepted.status, "active"); assert.equal((await reader.list()).suggestionsWaiting, 0);
 
+  await checkCheckActions(store, deps, engine, { childId: child.id, settingsId });
+
   // Archive cascades to specific versions and redirects agents; restore brings one back.
   await expectError(editor.archive(listId, { requestId: "archive-bad", expectedVersion: (await reader.get(listId)).version, redirectTo: child.id }), 400, "validation");
   const listVersion = (await reader.get(listId)).version;
@@ -270,6 +273,103 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.equal((await store.all("SELECT COUNT(*) AS n FROM blueprints WHERE id LIKE 'bp_starter-%'", []))[0].n, 3);
   await expectError(reader.get("not-an-id"), 404);
   return { child, listId, settingsId };
+}
+
+/**
+ * Sending a check back and re-checking it against another blueprint. Runs on its own routes so selection, health and
+ * paging assertions elsewhere are unaffected. `childId` and `settingsId` are active and published.
+ */
+async function checkCheckActions(store: CatalogStore, deps: BlueprintDependencies, engine: ReturnType<typeof fakeEngine>, { childId, settingsId }: { childId: string; settingsId: string }) {
+  const { editor, other, reader, agent } = blueprintServices(store, deps);
+  engine.outcomes.clear();
+  engine.outcomes.set("open-item", "fail");
+  const text = [{ id: "queue-count", text: "12 exceptions left" }];
+  const observations = [{ pointId: "count", probe: { id: "keyboard-opens-record.open", version: 1, facts: { opened: true } }, before: false, after: true }];
+  const evidence = { blueprintId: childId, screen: { route: "/recheck-me", repository: "acme/ops", file: "src/recheck.tsx" }, source: { agent: "Claude Code", sessionId: "s-9" },
+    screenshots: [{ id: "desktop", label: "Desktop", viewport: { width: 1280, height: 800 }, contentType: "image/png", base64: pngBase64(80) }], text, observations };
+  const original = await agent.submitCheck(evidence);
+  assert.equal(original.returned, null); assert.equal(original.movedTo, null);
+  assert.deepEqual(JSON.parse(String((await store.all("SELECT evidence_json FROM blueprint_checks WHERE id = ?", [original.id]))[0].evidence_json)), { text, observations },
+    "a check keeps its text and observations for a re-check");
+
+  // Return: reviewer work, idempotent on requestId, a newer note replaces the earlier one, and agents see it in the list.
+  await expectError(reader.returnCheck(original.id, { requestId: "return-ro", note: "Fix it." }), 403, "forbidden");
+  await expectError(editor.returnCheck(original.id, { requestId: "return-empty", note: "   " }), 400, "validation");
+  await expectError(editor.returnCheck(original.id, { requestId: "return-long", note: "x".repeat(601) }), 400, "validation");
+  await expectError(editor.returnCheck("bpc_doesnotexist", { requestId: "return-missing", note: "Fix it." }), 404, "not_found");
+  const returned = await editor.returnCheck(original.id, { requestId: "return-1", note: "  Highlight the open row, then check again.  " });
+  assert.equal(returned.returned?.note, "Highlight the open row, then check again."); assert.equal(returned.returned?.by, "Andy");
+  assert.equal(returned.counts.fail, 1, "returning changes nothing about the grading");
+  const replayed = await editor.returnCheck(original.id, { requestId: "return-1", note: "  Highlight the open row, then check again.  " });
+  assert.deepEqual(replayed.returned, returned.returned, "a retried return replays instead of stamping a new time");
+  await expectError(editor.returnCheck(original.id, { requestId: "return-1", note: "Something else." }), 409, "request_conflict");
+  await new Promise(resolve => setTimeout(resolve, 2));
+  const again = await other.returnCheck(original.id, { requestId: "return-2", note: "Also keep the list visible." });
+  assert.equal(again.returned?.note, "Also keep the list visible."); assert.equal(again.returned?.by, "Sam"); assert.ok(again.returned!.at > returned.returned!.at);
+  const listed = await agent.checks(childId, { route: "/recheck-me", repository: "acme/ops" });
+  assert.deepEqual(listed.items[0].returned, again.returned, "agents read the note from the list of checks");
+
+  // Re-check: the target must be another active, published blueprint.
+  await expectError(reader.recheck(original.id, { requestId: "recheck-ro", blueprintId: settingsId }), 403, "forbidden");
+  const same = await expectError(editor.recheck(original.id, { requestId: "recheck-same", blueprintId: childId }), 400, "validation");
+  assert.deepEqual(Object.keys(same.fieldErrors!), ["blueprintId"]);
+  await expectError(editor.recheck(original.id, { requestId: "recheck-unknown", blueprintId: "bp_doesnotexist" }), 400, "validation");
+  const draftOnly = await editor.create({ requestId: "recheck-draft-target", start: "scratch", kind: "page", name: "Never published" });
+  assert.match((await expectError(editor.recheck(original.id, { requestId: "recheck-draft", blueprintId: draftOnly.id }), 400, "validation")).message, /active, published/);
+  await expectError(editor.recheck("bpc_doesnotexist", { requestId: "recheck-missing", blueprintId: settingsId }), 404, "not_found");
+
+  // The stored screenshots, text and observations are re-graded against the target's published revision.
+  engine.outcomes.clear();
+  const assetsBefore = Number((await store.all("SELECT COUNT(*) AS n FROM blueprint_assets", []))[0].n);
+  const moved = await editor.recheck(original.id, { requestId: "recheck-1", blueprintId: settingsId });
+  const graded = engine.calls.at(-1)!;
+  assert.equal(graded.evidence.blueprintId, settingsId);
+  assert.deepEqual(graded.evidence.screen, evidence.screen); assert.deepEqual(graded.evidence.source, evidence.source);
+  assert.deepEqual(graded.evidence.screenshots, evidence.screenshots, "the screenshot bytes are read back from asset storage");
+  assert.deepEqual(graded.evidence.text, text); assert.deepEqual(graded.evidence.observations, observations);
+  assert.deepEqual(graded.content.checklist.map(point => point.id), ["open-item", "phone"], "graded against the target's checklist");
+  assert.equal(moved.blueprint.id, settingsId); assert.notEqual(moved.id, original.id);
+  assert.deepEqual(moved.screen, evidence.screen); assert.deepEqual(moved.source, evidence.source);
+  assert.deepEqual(moved.results.map(result => [result.pointId, result.outcome]), [["open-item", "pass"], ["phone", "pass"]]);
+  assert.equal(moved.handoffReady, true); assert.equal(moved.returned, null, "a note stays with the check it was written for");
+  assert.deepEqual(moved.images.map(image => image.url), original.images.map(image => image.url), "the screenshots are reused, not copied");
+  assert.equal(Number((await store.all("SELECT COUNT(*) AS n FROM blueprint_assets", []))[0].n), assetsBefore);
+  const old = await reader.getCheck(original.id);
+  assert.deepEqual(old.movedTo, { checkId: moved.id, blueprint: moved.blueprint });
+  assert.deepEqual((await agent.checks(childId, { route: "/recheck-me" })).items[0].movedTo, old.movedTo, "agents see where the screen moved");
+  assert.equal((await reader.checks(settingsId, { route: "/recheck-me" })).items[0].id, moved.id);
+  // The screen now belongs to the new blueprint: it leaves the old one's screens, and selection no longer favours the old one.
+  assert.ok(!(await reader.screens(childId)).some(item => item.screen.route === "/recheck-me"), "a moved screen leaves the old blueprint's screens");
+  assert.ok((await reader.screens(settingsId)).some(item => item.latest.id === moved.id));
+  const why = (await agent.select({ screen: evidence.screen, purpose: "Recheck me." })).candidates;
+  assert.ok(!why.find(item => item.blueprint.id === childId)?.why.includes("checked against it before"), "the old blueprint isn't boosted for the moved screen");
+  assert.equal((await editor.recheck(original.id, { requestId: "recheck-1", blueprintId: settingsId })).id, moved.id, "a retried re-check replays");
+  assert.equal(Number((await store.all("SELECT COUNT(*) AS n FROM blueprint_checks WHERE screen_route = '/recheck-me'", []))[0].n), 2);
+  await expectError(editor.recheck(original.id, { requestId: "recheck-2", blueprintId: settingsId }), 409, "rechecked");
+  await expectError(editor.returnCheck(original.id, { requestId: "return-moved", note: "Too late." }), 409, "rechecked");
+  // The new check holds the same evidence, so it can move on again.
+  assert.deepEqual(JSON.parse(String((await store.all("SELECT evidence_json FROM blueprint_checks WHERE id = ?", [moved.id]))[0].evidence_json)), { text, observations });
+
+  // With the real evaluator: a check stored before 0068 has no text or observations, so wording and click-through points
+  // come back unverified with the evaluator's own reasons; a check with stored wording is graded on it.
+  const target = await editor.create({ requestId: "recheck-target", start: "scratch", kind: "page", name: "Recheck target" });
+  const targetContent: BlueprintContent = { name: "Recheck target", kind: "page", useWhen: "People confirm a re-check worked.", examples: [], alternatives: [], checklist: [
+    { id: "layout", text: "The list is on the left.", method: "screenshot", required: true },
+    { id: "label", text: "The count says how many are left.", method: "wording", required: true },
+    { id: "keyboard", text: "An item opens with the keyboard.", method: "interaction", required: false, probe: "keyboard-opens-record" }
+  ] };
+  await editor.saveDraft(target.id, { requestId: "recheck-target-save", expectedVersion: 1, content: targetContent });
+  const published: BlueprintDetail = await editor.publish(target.id, { requestId: "recheck-target-publish", expectedVersion: 2 });
+  assert.equal(published.published?.sequence, 1);
+  const real = blueprintServices(store, { ...deps, evaluate: evaluateBlueprintCheck, judge: async () => ({ decision: "pass", confidence: 1 }) });
+  const legacy = await agent.submitCheck({ ...evidence, screen: { route: "/recheck-old", repository: "acme/ops" } });
+  await store.batch([{ sql: "UPDATE blueprint_checks SET evidence_json = NULL WHERE id = ?", values: [legacy.id] }]);
+  const legacyMoved = await real.editor.recheck(legacy.id, { requestId: "recheck-legacy", blueprintId: target.id });
+  assert.deepEqual(legacyMoved.results.map(result => [result.pointId, result.outcome]), [["layout", "pass"], ["label", "unverified"], ["keyboard", "unverified"]]);
+  assert.match(legacyMoved.results[1].reason!, /visible wording/); assert.match(legacyMoved.results[2].reason!, /keyboard-opens-record/);
+  const kept = await agent.submitCheck({ ...evidence, screen: { route: "/recheck-kept", repository: "acme/ops" } });
+  const keptMoved = await real.editor.recheck(kept.id, { requestId: "recheck-kept", blueprintId: target.id });
+  assert.equal(keptMoved.results[1].outcome, "pass", "stored wording is re-graded");
 }
 
 export async function checkSeedingStopsForExistingBlueprints(store: CatalogStore) {

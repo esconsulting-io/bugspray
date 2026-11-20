@@ -10,7 +10,7 @@ type Handler = (blueprints: Blueprints, params: string[], query: Record<string, 
 type Route = { pattern: RegExp; methods: Partial<Record<"GET" | "POST" | "PUT" | "DELETE", Handler>>; created?: "POST" };
 
 /** Every JSON blueprint route (the image routes are separate: they carry bytes, not JSON). */
-export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+)?|blueprint-selection|blueprint-suggestions)\/?$/;
+export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+(?:\/(?:return|recheck))?)?|blueprint-selection|blueprint-suggestions)\/?$/;
 export const blueprintAssetRoutePattern = /^\/api\/blueprint-assets(?:\/[^/]+)?\/?$/;
 /** Four 2 MiB screenshots in base64 plus text and observations. */
 export const BLUEPRINT_CHECK_BODY_LIMIT = "12mb";
@@ -37,6 +37,8 @@ const routes: Route[] = [
   { pattern: /^blueprints\/([^/]+)\/failed-checks$/, methods: { GET: read((b, [id], query) => b.failedChecks(id, query)) } },
   { pattern: /^blueprint-checks$/, created: "POST", methods: { POST: write((b, _p, body) => b.submitCheck(body)) } },
   { pattern: /^blueprint-checks\/([^/]+)$/, methods: { GET: fixed((b, [id]) => b.getCheck(id)) } },
+  { pattern: /^blueprint-checks\/([^/]+)\/return$/, methods: { POST: write((b, [id], body) => b.returnCheck(id, body)) } },
+  { pattern: /^blueprint-checks\/([^/]+)\/recheck$/, created: "POST", methods: { POST: write((b, [id], body) => b.recheck(id, body)) } },
   { pattern: /^blueprint-selection$/, methods: { POST: write((b, _p, body) => b.select(body)) } },
   { pattern: /^blueprint-suggestions$/, created: "POST", methods: { POST: write((b, _p, body) => b.suggest(body)) } }
 ];
