@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { canonicalProbes, type CanonicalProbeId } from "./canonical-probes.js";
 import { catalogRequestId, catalogVersion } from "./catalog.js";
+import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewportSchema } from "./ui-review.js";
 
 /**
  * Blueprints: approved page shapes (a list with a side panel, a settings page, a step-by-step flow…) that agents pick
@@ -168,10 +169,6 @@ export const restoreBlueprintSchema = z.strictObject({ requestId: catalogRequest
 
 // ── Agent inputs ────────────────────────────────────────────────────────────
 
-// Decoded images stay at or below 2 MiB so four fit Clef's 8 MiB request budget (same limit as review_ui).
-const MAX_IMAGE_BASE64 = Math.ceil((2 * 1024 * 1024) / 3) * 4;
-const evidenceKey = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
-
 export const selectBlueprintSchema = z.strictObject({
   screen: blueprintScreenSchema,
   /** What the screen is for, in a sentence: "Ops staff work through delivery exceptions one at a time." */
@@ -186,9 +183,9 @@ export const submitBlueprintCheckSchema = z.strictObject({
   screenshots: z.array(z.strictObject({
     id: evidenceKey,
     label: shortText,
-    viewport: z.strictObject({ width: z.number().int().positive(), height: z.number().int().positive() }),
-    contentType: z.enum(["image/png", "image/jpeg", "image/webp"]),
-    base64: z.string().min(4).max(MAX_IMAGE_BASE64).regex(/^[A-Za-z0-9+/]+={0,2}$/)
+    viewport: evidenceViewportSchema,
+    // Same image limits as review_ui, so four fit Clef's 8 MiB request budget.
+    ...evidenceImageFields
   })).min(1).max(4).refine(distinctIds, "Screenshot IDs must be unique."),
   /** Visible copy for wording points: button labels, headings, confirmation text. */
   text: z.array(z.strictObject({ id: evidenceKey, text: z.string().trim().min(1).max(1000) })).max(16).optional(),

@@ -1,13 +1,13 @@
 import { BLUEPRINT_RETURN_NOTE_MAX, PHONE_MAX_WIDTH, type BlueprintCheck, type BlueprintPointResult } from "@shared/blueprints";
-import { Check, ChevronRight, PanelsTopLeft } from "lucide-react";
+import { Check, PanelsTopLeft } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { editedSearchParams } from "../findings-query";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { useCopyStatus } from "../components/ui";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
-import { EmptyPanel, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath } from "./blueprint-common";
+import { EmptyPanel, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath, useTabParam } from "./blueprint-common";
 import { checkStatus, fixInstructions, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
-import { AcornButton, Callout, FormSelect, FormText, ManagementTable, ModalForm, Pager, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
+import { AcornButton, Callout, FormSelect, FormText, ManagementTable, ModalForm, Pager, RowChevron, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
 
 const viewportLabel = (viewport: { width: number }) => `${viewport.width <= PHONE_MAX_WIDTH ? "Phone" : "Desktop"} · ${viewport.width} wide`;
 
@@ -15,19 +15,10 @@ const viewportLabel = (viewport: { width: number }) => `${viewport.width <= PHON
 const sinceText = (at: string) => { const text = formatRelativeTime(at); return text === "Just now" ? "just now" : text; };
 
 function CopyButton({ text, label, variant = "secondary" }: { text: string; label: string; variant?: "primary" | "secondary" }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setState("copied");
-    } catch {
-      setState("failed");
-    }
-    window.setTimeout(() => setState("idle"), 2500);
-  }
+  const [state, copy] = useCopyStatus(2500, { resetFailure: true });
   return (
     <>
-      <AcornButton variant={variant} size="xs" onClick={() => void copy()}>{state === "copied" ? "Copied" : label}</AcornButton>
+      <AcornButton variant={variant} size="xs" onClick={() => void copy(text)}>{state === "copied" ? "Copied" : label}</AcornButton>
       <span role="status" className="sr-only">{state === "copied" ? "Copied to the clipboard." : state === "failed" ? "Couldn't copy. Select the text and copy it yourself." : ""}</span>
     </>
   );
@@ -109,20 +100,28 @@ function FixCard({ check, result, number, canAuthor }: { check: BlueprintCheck; 
   );
 }
 
+/** One outcome group on the results side; `tone` colours its heading and `compact` tightens it for one-line rows. */
+function ResultSection({ id, heading, tone, compact = false, children }: { id: string; heading: string; tone: string; compact?: boolean; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className={`flex flex-col ${compact ? "gap-1.5" : "gap-2.5"}`}>
+      <h2 id={id} className={`${compact ? "pb-1 " : ""}text-[13px] font-semibold leading-[18px] ${tone}`}>{heading}</h2>
+      {children}
+    </section>
+  );
+}
+
 function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; failures: BlueprintPointResult[]; canAuthor: boolean }) {
   const unclear = check.results.filter((result) => result.outcome === "unverified");
   const passing = check.results.filter((result) => result.outcome === "pass");
   return (
     <div className="flex min-w-0 grow basis-0 flex-col gap-7">
       {failures.length > 0 && (
-        <section aria-labelledby="needs-fix" className="flex flex-col gap-2.5">
-          <h2 id="needs-fix" className="text-[13px] font-semibold leading-[18px] text-[#b91c1c]">Needs a fix</h2>
+        <ResultSection id="needs-fix" heading="Needs a fix" tone="text-[#b91c1c]">
           <ol className="flex flex-col gap-2.5">{failures.map((result, index) => <FixCard key={result.pointId} check={check} result={result} number={index + 1} canAuthor={canAuthor} />)}</ol>
-        </section>
+        </ResultSection>
       )}
       {unclear.length > 0 && (
-        <section aria-labelledby="couldnt-tell" className="flex flex-col gap-2.5">
-          <h2 id="couldnt-tell" className={`text-[13px] font-semibold leading-[18px] ${secondaryText}`}>Couldn't tell</h2>
+        <ResultSection id="couldnt-tell" heading="Couldn't tell" tone={secondaryText}>
           <ul className="flex flex-col gap-2.5">
             {unclear.map((result) => (
               <li key={result.pointId} className="flex gap-3 rounded-lg border border-[#e5e5e5] px-4 py-3.5">
@@ -134,13 +133,12 @@ function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; f
               </li>
             ))}
           </ul>
-        </section>
+        </ResultSection>
       )}
       {passing.length > 0 && (
-        <section aria-labelledby="passing" className="flex flex-col gap-1.5">
-          <h2 id="passing" className="pb-1 text-[13px] font-semibold leading-[18px] text-[#166534]">Passing</h2>
+        <ResultSection id="passing" heading="Passing" tone="text-[#166534]" compact>
           <ul>{passing.map((result) => <li key={result.pointId} className="flex items-center gap-2.5 py-1.5 text-[13px] leading-[18px] text-[#404040]"><Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#166534]" />{result.pointText}</li>)}</ul>
-        </section>
+        </ResultSection>
       )}
       {!check.results.length && <EmptyPanel heading="No results">This check has no checklist results.</EmptyPanel>}
     </div>
@@ -197,7 +195,7 @@ function EarlierChecks({ check }: { check: BlueprintCheck }) {
               </td>
               <td className={`text-[13px] ${secondaryText}`}>{item.counts.pass} pass · {item.counts.fail} fail · {item.counts.unverified} unclear</td>
               <td className={`text-[13px] ${secondaryText}`}>v{item.revisionSequence}</td>
-              <td><ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" /></td>
+              <td><RowChevron /></td>
             </tr>
           );
         })}
@@ -231,7 +229,7 @@ function SendBackDialog({ check, onClose, onDone }: { check: BlueprintCheck; onC
       blocked={!length || tooLong}
       note={<CopyButton text={note} label="Copy" />}
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       <FormText
         id="send-back-note" label="What should the agent do?" rows={10} value={note} onChange={setNote}
@@ -266,7 +264,7 @@ function WrongBlueprintDialog({ check, onClose }: { check: BlueprintCheck; onClo
       submitLabel="Check against it"
       blocked={!target}
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       <FormSelect
         id="recheck-blueprint" label="Blueprint this screen should follow" value={target || "none"}
@@ -284,8 +282,7 @@ function WrongBlueprintDialog({ check, onClose }: { check: BlueprintCheck; onClo
 
 export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
   const { blueprintId = "", checkId = "" } = useParams();
-  const [params, setParams] = useSearchParams();
-  const tab = params.get("tab") === "earlier" ? "earlier" : "latest";
+  const [tab, setTab] = useTabParam(["latest", "earlier"]);
   const [dialog, setDialog] = useState<"wrong" | "send-back" | null>(null);
   const check = useLoad((signal) => blueprintApi.check(checkId, signal), [checkId]);
   // A sent-back note answers with the updated check; show it without reading the check again.
@@ -330,7 +327,7 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
         )}
       </div>
 
-      <UnderlineTabs label="Check views" value={tab} onChange={(value) => setParams((current) => editedSearchParams(current, (next) => { if (value === "earlier") next.set("tab", "earlier"); else next.delete("tab"); }))}
+      <UnderlineTabs label="Check views" value={tab} onChange={setTab}
         tabs={[{ value: "latest", label: "This check" }, { value: "earlier", label: "Earlier checks", count: earlierCount }]}>
         <div className="flex flex-col gap-7 pt-7">
           {tab === "earlier" ? <EarlierChecks check={data} /> : (
@@ -371,10 +368,11 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
 
 /** The header's primary action: every fix on this check as one message for the agent. */
 function CopyButtonLarge({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [status, copy] = useCopyStatus(2500);
+  const copied = status === "copied";
   return (
     <>
-      <AcornButton variant="primary" onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2500); }, () => setCopied(false))}>{copied ? "Copied" : "Copy all fixes for the agent"}</AcornButton>
+      <AcornButton variant="primary" onClick={() => void copy(text)}>{copied ? "Copied" : "Copy all fixes for the agent"}</AcornButton>
       <span role="status" className="sr-only">{copied ? "All fixes copied to the clipboard." : ""}</span>
     </>
   );

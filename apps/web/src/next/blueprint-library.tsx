@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { editedSearchParams } from "../findings-query";
-import { blueprintApi, blueprintAssetUrl, type BlueprintStatusFilter } from "./blueprint-api";
+import { blueprintApi, blueprintAssetUrl, type BlueprintStatusFilter, type CreateBlueprint } from "./blueprint-api";
 import {
   BLUEPRINTS_PATH, BlueprintCover, BlueprintSketch, EmptyPanel, HealthLine, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, type SketchTemplate
 } from "./blueprint-common";
@@ -216,9 +216,7 @@ function NewBlueprintDialog({ suggestionsWaiting, onClose, onReviewSuggestions, 
   async function submit() {
     if (start === "suggestion") return onReviewSuggestions();
     if (start === "specific") return specific.submit(submission, onCreated);
-    const body = { start: "scratch" as const, kind };
-    const created = await submission.submit(body, (requestId) => blueprintApi.create({ ...body, requestId }));
-    if (created) onCreated(created.id);
+    return createBlueprint(submission, { start: "scratch", kind }, onCreated);
   }
 
   return (
@@ -229,7 +227,7 @@ function NewBlueprintDialog({ suggestionsWaiting, onClose, onReviewSuggestions, 
       submitLabel={start === "suggestion" ? "Review suggestions" : "Continue"}
       blocked={start === "specific" && !specific.ready}
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       <div className="bugspray-blueprint-new-dialog flex flex-col gap-2.5" role="radiogroup" aria-label="How to start">
         <StartChoice name={name} value="scratch" checked={start === "scratch"} onSelect={setStart} title="Start from scratch" description="Pick the kind of page. We'll fill in a starter checklist you can edit.">
@@ -257,6 +255,14 @@ function NewBlueprintDialog({ suggestionsWaiting, onClose, onReviewSuggestions, 
   );
 }
 
+type CreateBlueprintBody = CreateBlueprint extends infer T ? T extends unknown ? Omit<T, "requestId"> : never : never;
+
+/** Creates a blueprint draft (from scratch or as a specific version) and hands its ID on once it exists. */
+async function createBlueprint(submission: ReturnType<typeof useSubmission>, body: CreateBlueprintBody, onCreated: (id: string) => void) {
+  const created = await submission.submit(body, (requestId) => blueprintApi.create({ ...body, requestId }));
+  if (created) onCreated(created.id);
+}
+
 /** Parent and name fields for a specific version, shared by the New blueprint dialog and a blueprint's own page. */
 function useSpecificVersionForm(active: boolean, fixedParent?: BlueprintRef) {
   const [parentId, setParentId] = useState(fixedParent?.id ?? "");
@@ -278,9 +284,7 @@ function useSpecificVersionForm(active: boolean, fixedParent?: BlueprintRef) {
 
   async function submit(submission: ReturnType<typeof useSubmission>, onCreated: (id: string) => void) {
     if (!name.trim()) { setNameError("Enter a name."); document.getElementById("specific-name")?.focus(); return; }
-    const body = { start: "specific" as const, parentId, name: name.trim() };
-    const created = await submission.submit(body, (requestId) => blueprintApi.create({ ...body, requestId }));
-    if (created) onCreated(created.id);
+    return createBlueprint(submission, { start: "specific", parentId, name: name.trim() }, onCreated);
   }
   return { fields, submit, ready };
 }

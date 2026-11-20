@@ -1,27 +1,15 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
-import { getPlatformProxy, unstable_splitSqlQuery } from "wrangler";
 import { pngBase64 } from "./blueprints-self-check.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
+import { withMigratedD1AndR2 } from "./d1-r2-self-check-fixture.js";
 import { createWorkerApp } from "./worker-app.js";
 
 /** Blueprint example images uploaded and served over the hosted worker's real HTTP app, with D1 and R2. */
 
-const root = path.resolve(import.meta.dirname, "../../..");
-const directory = await mkdtemp(path.join(tmpdir(), "bugspray-blueprints-http-"));
-const configPath = path.join(directory, "wrangler.json");
-await writeFile(configPath, JSON.stringify({ name: "blueprints-http-check", compatibility_date: "2026-07-13", r2_buckets: [{ binding: "ARTIFACTS", bucket_name: "blueprints-http-check" }],
-  d1_databases: [{ binding: "DB", database_name: "blueprints-http-check", database_id: "00000000-0000-0000-0000-000000000068" }] }));
-const proxy = await getPlatformProxy<{ DB: D1Database; ARTIFACTS: R2Bucket }>({ configPath, envFiles: [], remoteBindings: false, persist: { path: path.join(directory, "state") } });
-try {
-  const db = proxy.env.DB;
-  for (const file of (await readdir(path.join(root, "migrations"))).filter(name => name.endsWith(".sql")).sort()) {
-    await db.batch(unstable_splitSqlQuery(await readFile(path.join(root, "migrations", file), "utf8")).map(sql => db.prepare(sql)));
-  }
-  const env = { DB: db, ARTIFACTS: proxy.env.ARTIFACTS, BUGSPRAY_ADMIN_PASSWORD: "blueprints-http-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+await withMigratedD1AndR2("blueprints-http-check", "00000000-0000-0000-0000-000000000068", async platform => {
+  const db = platform.DB;
+  const env = { DB: db, ARTIFACTS: platform.ARTIFACTS, BUGSPRAY_ADMIN_PASSWORD: "blueprints-http-fixture", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     BUGSPRAY_TENANT_ID: "blueprints-http", BUGSPRAY_TENANT_NAME: "Blueprints HTTP check", QA_SUITE_PUBLIC_URL: "https://blueprints.example",
     QA_SUITE_TOKEN: "blueprints-http-fixture-token-at-least-32-characters" } as BugsprayBindings;
   const http = createWorkerApp(env, async () => {}).listen(0, "127.0.0.1"); await once(http, "listening");
@@ -43,7 +31,7 @@ try {
     assert.ok(created.ok, `upload succeeds (${created.status} ${await created.clone().text()})`);
     const { assetId } = await created.json() as { assetId: string };
     assert.match(assetId, /^bpa_/);
-    assert.ok(await proxy.env.ARTIFACTS.head(`blueprint-assets/${assetId}`), "the image is stored in R2");
+    assert.ok(await platform.ARTIFACTS.head(`blueprint-assets/${assetId}`), "the image is stored in R2");
 
     const served = await fetch(`${base}/blueprint-assets/${assetId}`, { headers: auth });
     assert.equal(served.status, 200);
@@ -60,7 +48,4 @@ try {
     await new Promise<void>(resolve => http.close(() => resolve()));
   }
   console.log("blueprints hosted HTTP self-check passed");
-} finally {
-  await proxy.dispose();
-  await rm(directory, { recursive: true, force: true });
-}
+});

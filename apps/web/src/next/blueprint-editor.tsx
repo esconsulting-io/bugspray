@@ -9,10 +9,10 @@ import {
   BLUEPRINTS_PATH, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SectionHeading, VerdictLabel, blueprintCrumbs, blueprintPath, exampleFrame
 } from "./blueprint-common";
 import { inheritedNote } from "./blueprint-detail";
-import { AgentPreviewDialog, ArchiveDialog, DiscardDialog, PublishDialog } from "./blueprint-dialogs";
+import { AgentPreviewDialog, ArchiveDialog, DiscardDialog, PublishDialog, useRestoreBlueprint } from "./blueprint-dialogs";
 import { ExampleDialog, type ResolvedExample } from "./blueprint-example-dialog";
 import { LIMITS, canAddExample, contentProblems, kindSingular, methodChoices, moveItem, newItemId, plural, pointNumber, savableContent } from "./blueprint-model";
-import { AcornButton, Callout, FilterSelect, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
+import { AcornButton, Callout, FilterSelect, ShellHeader, formatRelativeTime, secondaryText, useLoad } from "./shared";
 
 /* ----------------------------------------------------------------------------------------------
  * Draft state and autosave
@@ -651,7 +651,7 @@ function DraftEditor({ initial }: { initial: BlueprintDetail }) {
 export function BlueprintEditorPage({ canAuthor }: { canAuthor: boolean }) {
   const { blueprintId = "" } = useParams();
   const detail = useLoad((signal) => blueprintApi.get(blueprintId, signal), [blueprintId]);
-  const restore = useSubmission("Couldn't restore the blueprint.");
+  const restore = useRestoreBlueprint(detail);
   const data = detail.data;
   const crumbs = blueprintCrumbs([{ label: data?.published?.content.name ?? data?.draft?.content.name ?? "Blueprint" }, { label: "Draft" }]);
   if (detail.error) return <div className="flex flex-col gap-6 px-7 pt-9"><ShellHeader crumbs={crumbs} /><LoadFailure title="This blueprint could not be loaded." error={detail.error} retry={detail.retry} /></div>;
@@ -661,20 +661,15 @@ export function BlueprintEditorPage({ canAuthor }: { canAuthor: boolean }) {
     const restorable = canAuthor && data.capabilities.canEdit && data.status === "archived" && !data.published;
     const reason = restorable ? "Archived blueprints can't be edited. Restore it to edit it again."
       : data.status === "archived" ? "Archived blueprints can't be edited. Restore it from its page first." : !data.draft && !data.published ? "This blueprint has nothing to edit." : "You can read blueprints, but your role can't edit them.";
-    async function restoreDraft() {
-      const body = { expectedVersion: data!.version };
-      const restored = await restore.submit(body, (requestId) => blueprintApi.restore(data!.id, { ...body, requestId }));
-      if (restored) detail.retry();
-    }
     return (
       <div className="flex flex-col gap-6 px-7 pt-9">
         <ShellHeader crumbs={crumbs} />
         <Callout
           tone="neutral" title="This draft can't be edited."
-          actions={<>{restorable && <AcornButton loading={restore.busy} onClick={() => void restoreDraft()}>Restore</AcornButton>}<Link className="font-medium underline" to={data.published ? blueprintPath(data.id) : BLUEPRINTS_PATH}>Go back</Link></>}
+          actions={<>{restorable && restore.button}<Link className="font-medium underline" to={data.published ? blueprintPath(data.id) : BLUEPRINTS_PATH}>Go back</Link></>}
         >
           <p>{reason}</p>
-          {restore.error && <p className="text-red-700">{restore.conflict ? "Someone changed this blueprint. Reload the page and try again." : restore.error}</p>}
+          {restore.error}
         </Callout>
       </div>
     );

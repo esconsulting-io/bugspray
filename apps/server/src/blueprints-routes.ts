@@ -1,13 +1,13 @@
 import express from "express";
 import { CatalogError } from "./catalog-common.js";
-import { catalogErrorBody } from "./catalog-routes.js";
+import { catalogErrorBody, sendCatalogError } from "./catalog-routes.js";
+import { catalogJsonRoute, matchRoute, methodNotAllowed, routeHandlers, type CatalogRoute } from "./catalog-route-helpers.js";
 import type { CatalogStore } from "./catalog-store.js";
 import { MAX_BLUEPRINT_IMAGE_BYTES } from "./blueprints-assets.js";
 import { createBlueprints, type BlueprintContext, type BlueprintDependencies, type Blueprints } from "./blueprints.js";
 import { designRuleRequestContext } from "./design-rule-routes.js";
 
-type Handler = (blueprints: Blueprints, params: string[], query: Record<string, unknown>, body: unknown) => Promise<unknown>;
-type Route = { pattern: RegExp; methods: Partial<Record<"GET" | "POST" | "PUT" | "DELETE", Handler>>; created?: "POST" };
+type Route = CatalogRoute<Blueprints, "GET" | "POST" | "PUT" | "DELETE">;
 
 /** Every JSON blueprint route (the image routes are separate: they carry bytes, not JSON). */
 export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+(?:\/(?:return|recheck))?)?|blueprint-selection|blueprint-suggestions)\/?$/;
@@ -17,12 +17,7 @@ export const BLUEPRINT_CHECK_BODY_LIMIT = "12mb";
 /** Mount before a host's app-wide JSON parser (which is smaller locally) so check submissions keep their own limit. */
 export const blueprintCheckBodyParser = express.json({ limit: BLUEPRINT_CHECK_BODY_LIMIT });
 
-const noQuery = (query: Record<string, unknown>) => {
-  if (Object.keys(query).length) throw new CatalogError(400, "validation", "This blueprint operation accepts no query fields.");
-};
-const fixed = (operation: (b: Blueprints, params: string[]) => Promise<unknown>): Handler => (b, params, query) => { noQuery(query); return operation(b, params); };
-const read = (operation: (b: Blueprints, params: string[], query: Record<string, unknown>) => Promise<unknown>): Handler => (b, params, query) => operation(b, params, query);
-const write = (operation: (b: Blueprints, params: string[], body: unknown) => Promise<unknown>): Handler => (b, params, query, body) => { noQuery(query); return operation(b, params, body); };
+const { fixed, read, write } = routeHandlers<Blueprints>("blueprint");
 
 const routes: Route[] = [
   { pattern: /^blueprints$/, created: "POST", methods: { GET: read((b, _p, query) => b.list(query)), POST: write((b, _p, body) => b.create(body)) } },
@@ -45,23 +40,11 @@ const routes: Route[] = [
 
 /** Routes one JSON blueprint request. `created` tells an HTTP host to answer 201. 405s carry the Allow list. */
 export async function routeBlueprints(blueprints: Blueprints, method: string, path: string, query: unknown, body: unknown) {
-  const relative = path.replace(/^\/api\//, "").replace(/\/+$/, "");
-  const verb = (method.toUpperCase() === "HEAD" ? "GET" : method.toUpperCase()) as keyof Route["methods"];
-  for (const route of routes) {
-    const match = relative.match(route.pattern);
-    if (!match) continue;
-    let params: string[];
-    try { params = match.slice(1).map(decodeURIComponent); }
-    catch { throw new CatalogError(400, "validation", "Invalid blueprint record ID."); }
-    const handler = route.methods[verb];
-    if (!handler) {
-      const allowed = Object.keys(route.methods).flatMap(name => name === "GET" ? ["GET", "HEAD"] : [name]);
-      throw Object.assign(new CatalogError(405, "method_not_allowed", "This blueprint operation is not supported."), { allow: allowed.join(", ") });
-    }
-    const result = await handler(blueprints, params, (query ?? {}) as Record<string, unknown>, body);
-    return { result, created: route.created === verb };
-  }
-  throw new CatalogError(404, "not_found", "Blueprint route not found.");
+  const { route, params, verb } = matchRoute(routes, method, path, "blueprint");
+  const handler = route.methods[verb];
+  if (!handler) throw methodNotAllowed(route, "blueprint");
+  const result = await handler(blueprints, params, (query ?? {}) as Record<string, unknown>, body);
+  return { result, created: route.created === verb };
 }
 
 /** The in-process form used by hosted MCP: the response body only. */
@@ -78,12 +61,6 @@ export type BlueprintRouteOptions = { baseUrl: string; dependencies: () => Bluep
 export function registerBlueprintRoutes(app: express.Express, store: CatalogStore, options: BlueprintRouteOptions) {
   const service = (req: express.Request, res: express.Response) =>
     createBlueprints(store, designRuleRequestContext(res, options.baseUrl || `${req.protocol}://${req.get("host")}`) as BlueprintContext, options.dependencies());
-  const fail = (error: unknown, res: express.Response, next: express.NextFunction) => {
-    if (!(error instanceof CatalogError)) return next(error);
-    const allow = (error as CatalogError & { allow?: string }).allow;
-    if (allow) res.setHeader("Allow", allow);
-    return res.status(error.status).json(catalogErrorBody(error));
-  };
   const tooLarge = (error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
     if ((error as { type?: string }).type === "entity.too.large") return res.status(413).json(catalogErrorBody(new CatalogError(413, "too_large", "This request is too large.")));
     return next(error);
@@ -93,7 +70,7 @@ export function registerBlueprintRoutes(app: express.Express, store: CatalogStor
     try {
       const bytes = Buffer.isBuffer(req.body) ? new Uint8Array(req.body) : new Uint8Array();
       return res.status(201).json(await service(req, res).uploadAsset(bytes, req.get("content-type")));
-    } catch (error) { return fail(error, res, next); }
+    } catch (error) { return sendCatalogError(error, res, next); }
   }, tooLarge);
   app.get("/api/blueprint-assets/:assetId", async (req, res, next) => {
     try {
@@ -103,7 +80,7 @@ export function registerBlueprintRoutes(app: express.Express, store: CatalogStor
       res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
       res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
       return res.end(Buffer.from(bytes));
-    } catch (error) { return fail(error, res, next); }
+    } catch (error) { return sendCatalogError(error, res, next); }
   });
   app.all(blueprintAssetRoutePattern, (_req, res) => {
     res.setHeader("Allow", "GET, HEAD, POST");
@@ -111,10 +88,5 @@ export function registerBlueprintRoutes(app: express.Express, store: CatalogStor
   });
 
   app.post("/api/blueprint-checks", blueprintCheckBodyParser, tooLarge);
-  app.all(blueprintRoutePattern, async (req, res, next) => {
-    try {
-      const { result, created } = await routeBlueprints(service(req, res), req.method, req.path, req.query, req.body);
-      return res.status(created ? 201 : 200).json(result);
-    } catch (error) { return fail(error, res, next); }
-  });
+  app.all(blueprintRoutePattern, catalogJsonRoute((req, res) => routeBlueprints(service(req, res), req.method, req.path, req.query, req.body)));
 }

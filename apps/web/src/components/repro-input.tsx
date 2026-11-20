@@ -1,24 +1,8 @@
 import { Check, Copy } from "lucide-react";
-import { useEffect, useState } from "react";
-import { Button } from "./ui";
+import { Button, useCopyStatus } from "./ui";
 
 export function ReproInput({ text }: { text: string }) {
-  const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
-
-  useEffect(() => {
-    if (status !== "copied") return;
-    const timer = window.setTimeout(() => setStatus("idle"), 2000);
-    return () => window.clearTimeout(timer);
-  }, [status]);
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(text);
-      setStatus("copied");
-    } catch {
-      setStatus("error");
-    }
-  }
+  const [status, copy] = useCopyStatus(2000);
 
   return (
     <span data-testid="repro-input" className="group/repro-input pointer-events-auto rounded bg-slate-200 px-1 py-0.5 text-slate-950 ring-1 ring-inset ring-slate-300">
@@ -32,14 +16,14 @@ export function ReproInput({ text }: { text: string }) {
           className="!absolute -bottom-1 right-0 z-10 !h-5 !w-5 !min-h-0 !min-w-0 !bg-slate-200 !p-0 opacity-0 group-hover/repro-input:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
           aria-label="Copy input text"
           title={status === "copied" ? "Copied" : "Copy input text"}
-          onClick={(event) => { event.stopPropagation(); void copy(); }}
+          onClick={(event) => { event.stopPropagation(); void copy(text); }}
           onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") event.stopPropagation(); }}
         >
           {status === "copied" ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
         </Button>
       </span>
-      <span role="status" className={status === "error" ? "ml-1 text-xs text-red-700" : "sr-only"}>
-        {status === "copied" ? "Copied" : status === "error" ? "Could not copy. Check clipboard permissions and try again." : ""}
+      <span role="status" className={status === "failed" ? "ml-1 text-xs text-red-700" : "sr-only"}>
+        {status === "copied" ? "Copied" : status === "failed" ? "Could not copy. Check clipboard permissions and try again." : ""}
       </span>
     </span>
   );

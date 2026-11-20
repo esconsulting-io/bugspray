@@ -4,13 +4,21 @@ import { expectedTransition, manifestRequestSchema, observedStateSchema, ruleSel
 
 /** Trace IDs are `trc_` plus a random suffix. */
 export const uiRuleTraceIdSchema = z.string().regex(/^trc_[A-Za-z0-9_-]{8,64}$/);
-const key = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
+/** Evidence IDs, scopes and project keys: lowercase letters, digits, `.`, `_` and `-`, up to 80 characters. */
+export const evidenceKeySchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/);
+const key = evidenceKeySchema;
 const label = z.string().trim().min(1).max(200);
 const visibleText = z.string().trim().min(1).max(1000);
 const observedState = observedStateSchema;
 const commitSha = z.string().regex(/^[a-f0-9]{40}$/);
 // Decoded images stay at or below 2 MiB so four fit Clef's 8 MiB request budget.
 const MAX_IMAGE_BASE64 = Math.ceil((2 * 1024 * 1024) / 3) * 4;
+/** An inline evidence image: base64 PNG, JPEG or WebP, at most 2 MiB decoded. Shared by review_ui and blueprint checks. */
+export const evidenceImageFields = {
+  contentType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+  base64: z.string().min(4).max(MAX_IMAGE_BASE64).regex(/^[A-Za-z0-9+/]+={0,2}$/)
+};
+export const evidenceViewportSchema = z.strictObject({ width: z.number().int().positive(), height: z.number().int().positive() });
 const uniqueIds = (items: { id: string }[]) => new Set(items.map(item => item.id)).size === items.length;
 // Copy evidence repeats IDs across instances (one label/helper pair per field), so uniqueness is per instance.
 const uniquePerInstance = (items: { id: string; instance?: string; state?: string }[]) =>
@@ -21,7 +29,7 @@ const evidenceLocation = label;
 export const uiReviewEvidenceSchema = z.strictObject({
   screen: label,
   scope: key,
-  viewport: z.strictObject({ width: z.number().int().positive(), height: z.number().int().positive() }),
+  viewport: evidenceViewportSchema,
   observations: z.array(z.strictObject({
     id: key,
     action: label,
@@ -49,8 +57,7 @@ export const uiReviewEvidenceSchema = z.strictObject({
   // Element screenshots for judge rules that request them. Use synthetic or shareable data only.
   images: z.array(z.strictObject({
     id: key,
-    contentType: z.enum(["image/png", "image/jpeg", "image/webp"]),
-    base64: z.string().min(4).max(MAX_IMAGE_BASE64).regex(/^[A-Za-z0-9+/]+={0,2}$/)
+    ...evidenceImageFields
   })).max(4).refine(uniqueIds, "Image evidence IDs must be unique.").optional()
 });
 

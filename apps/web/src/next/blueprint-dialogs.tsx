@@ -7,6 +7,8 @@ import { AcornButton, FormSelect, FormText, ModalForm, ModalTask, secondaryText,
 
 const changeKindLabels: Record<BlueprintChange["kind"], string> = { example: "Example", checklist: "Checklist", details: "Details", alternative: "Alternatives" };
 const conflictMessage = "Someone else changed this blueprint since you opened it. Close this, reload the blueprint and try again.";
+/** A conflict in these dialogs reads as one instruction: close, reload and try again. */
+const withConflictMessage = (submission: ReturnType<typeof useSubmission>) => ({ ...submission, error: submission.conflict ? conflictMessage : submission.error });
 
 /** E4: confirm publishing the draft, with what changes and which screens need checking again. */
 export function PublishDialog({ detail, name, onClose, onDone }: { detail: BlueprintDetail; name: string; onClose: () => void; onDone: (detail: BlueprintDetail) => void }) {
@@ -27,10 +29,10 @@ export function PublishDialog({ detail, name, onClose, onDone }: { detail: Bluep
     <ModalForm
       title={`Publish “${name}”?`}
       description={firstPublish ? "Agents can pick it for new screens from their next check." : "Agents start using these changes on their next check."}
-      submission={{ ...submission, error: submission.conflict ? conflictMessage : submission.error }}
+      submission={withConflictMessage(submission)}
       submitLabel={firstPublish ? "Publish blueprint" : `Publish ${plural(count, "change", "changes")}`}
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       {changes.length > 0 && (
         <ul aria-label="Changes in this draft" className="flex flex-col rounded-lg bg-[#f4f4f5] px-3.5 py-1">
@@ -69,11 +71,11 @@ export function DiscardDialog({ detail, onClose, onDone }: { detail: BlueprintDe
   return (
     <ModalForm
       title={suggestion ? "Dismiss this suggestion?" : detail.published ? "Discard this draft?" : "Archive this draft?"}
-      submission={{ ...submission, error: submission.conflict ? conflictMessage : submission.error }}
+      submission={withConflictMessage(submission)}
       submitLabel={suggestion ? "Dismiss suggestion" : detail.published ? "Discard draft" : "Archive draft"}
       submitVariant="destructive"
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       <p className="text-sm leading-5 text-[#404040]">
         {suggestion ? "The suggestion moves to Archived, and agents never see it. You can restore it from there."
@@ -102,11 +104,11 @@ export function ArchiveDialog({ detail, name, onClose, onDone }: { detail: Bluep
     <ModalForm
       title={`Archive “${name}”?`}
       description="Agents will stop picking it for new screens."
-      submission={{ ...submission, error: submission.conflict ? conflictMessage : submission.error }}
+      submission={withConflictMessage(submission)}
       submitLabel="Archive blueprint"
       submitVariant="destructive"
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       <ul className="flex list-disc flex-col gap-2 pl-5 text-[13px] leading-[19px] text-[#404040]">
         <li>{screens ? `${plural(screens, "screen was", "screens were")} built with it. Their past checks stay readable, but they won't be checked against it again.` : "No screens have been checked against it yet."}</li>
@@ -159,4 +161,19 @@ export function AgentPreviewDialog({ content, onClose }: { content: ResolvedBlue
       </article>
     </ModalTask>
   );
+}
+
+/** Restoring an archived blueprint from its page or its draft: the Restore button and the error line shown under it. */
+export function useRestoreBlueprint(detail: { data?: BlueprintDetail; retry: () => void }) {
+  const submission = useSubmission("Couldn't restore the blueprint.");
+  async function restore() {
+    if (!detail.data) return;
+    const body = { expectedVersion: detail.data.version };
+    const restored = await submission.submit(body, (requestId) => blueprintApi.restore(detail.data!.id, { ...body, requestId }));
+    if (restored) detail.retry();
+  }
+  return {
+    button: <AcornButton loading={submission.busy} onClick={() => void restore()}>Restore</AcornButton>,
+    error: submission.error ? <p className="text-red-700">{submission.conflict ? "Someone changed this blueprint. Reload the page and try again." : submission.error}</p> : null
+  };
 }

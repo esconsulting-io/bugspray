@@ -1,6 +1,6 @@
 import { ruleSetNameSchema, type ProjectDesignRule, type ProjectDesignRuleList, type RuleRevision, type StoredDesignRule, type UiReviewProjectList } from "@shared/design-rule-sets";
 import { designRuleSchema, type DesignRule } from "@shared/design-rules";
-import { ArrowLeft, ChevronRight, Clock3, History, Pencil, Plus, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, Clock3, History, Pencil, Plus, RotateCcw, X } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, errorMessage } from "../api";
@@ -18,6 +18,7 @@ import {
   ModalForm,
   OverflowMenu,
   PageHeading,
+  RowChevron,
   SavedSnapshot,
   SearchField,
   SelectControl,
@@ -282,7 +283,7 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
                   {item.hiddenBy && <Tag tone="warning">Hidden by {item.hiddenBy.name}</Tag>}
                 </div>
               </td>
-              <td data-end><ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" /></td>
+              <td data-end><RowChevron /></td>
             </tr>))}</ManagementTable>
       )}
       {creating && (

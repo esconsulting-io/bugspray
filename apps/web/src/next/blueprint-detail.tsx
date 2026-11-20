@@ -1,16 +1,16 @@
 import type { BlueprintDetail, BlueprintScreen, ResolvedBlueprintContent } from "@shared/blueprints";
 import { ChevronRight } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { editedSearchParams } from "../findings-query";
+import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
 import {
-  EmptyPanel, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SectionHeading, UnderlineTabs, VerdictLabel, blueprintCrumbs, blueprintPath, checkPath, exampleFrame
+  EmptyPanel, ExampleImage, KindTag, LoadFailure, LoadingBlock, MethodChip, SectionHeading, UnderlineTabs, VerdictLabel, blueprintCrumbs, blueprintPath, checkPath, exampleFrame, useTabParam
 } from "./blueprint-common";
+import { useRestoreBlueprint } from "./blueprint-dialogs";
 import { SpecificVersionDialog } from "./blueprint-library";
 import { checkStatus, kindSingular, plural, pointNumber, toneDot, toneText } from "./blueprint-model";
-import { AcornButton, Callout, ManagementTable, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
+import { AcornButton, Callout, ManagementTable, RowChevron, ShellHeader, formatRelativeTime, secondaryText, useLoad } from "./shared";
 
 /* ----------------------------------------------------------------------------------------------
  * Pieces shared with the draft editor
@@ -151,7 +151,7 @@ function ScreensTable({ blueprintId, screens }: { blueprintId: string; screens: 
             <td><span className={`flex items-center gap-2 text-[13px] ${toneText[status.tone]}`}><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${toneDot[status.tone]}`} />{status.label}</span></td>
             <td className={`text-[13px] ${secondaryText}`}>{formatRelativeTime(screen.latest.createdAt)}</td>
             <td data-end className="text-[13px]">{screen.earlierChecks}</td>
-            <td><ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" /></td>
+            <td><RowChevron /></td>
           </tr>
         );
       })}
@@ -204,18 +204,16 @@ function History({ blueprintId }: { blueprintId: string }) {
  * -------------------------------------------------------------------------------------------- */
 
 type Tab = "overview" | "screens" | "versions" | "history";
-const TABS: Tab[] = ["overview", "screens", "versions", "history"];
+const TABS: [Tab, ...Tab[]] = ["overview", "screens", "versions", "history"];
 
 export function BlueprintDetailPage({ canAuthor }: { canAuthor: boolean }) {
   const { blueprintId = "" } = useParams();
   const navigate = useNavigate();
-  const [params, setParams] = useSearchParams();
-  const tab = (TABS as string[]).includes(params.get("tab") ?? "") ? params.get("tab") as Tab : "overview";
-  const setTab = (value: string) => setParams((current) => editedSearchParams(current, (next) => { if (value === "overview") next.delete("tab"); else next.set("tab", value); }));
+  const [tab, setTab] = useTabParam(TABS);
   const detail = useLoad((signal) => blueprintApi.get(blueprintId, signal), [blueprintId]);
   const screens = useLoad((signal) => blueprintApi.screens(blueprintId, signal), [blueprintId]);
   const [making, setMaking] = useState(false);
-  const restore = useSubmission("Couldn't restore the blueprint.");
+  const restore = useRestoreBlueprint(detail);
   const data = detail.data;
 
   if (detail.error) {
@@ -239,12 +237,6 @@ export function BlueprintDetailPage({ canAuthor }: { canAuthor: boolean }) {
       {!data.parent && <AcornButton variant="primary" onClick={() => setMaking(true)}>Make a specific version</AcornButton>}
     </>
   ) : null;
-
-  async function restoreBlueprint() {
-    const body = { expectedVersion: data!.version };
-    const restored = await restore.submit(body, (requestId) => blueprintApi.restore(blueprintId, { ...body, requestId }));
-    if (restored) detail.retry();
-  }
 
   const tabs = [
     { value: "overview", label: "Overview" },
@@ -304,10 +296,10 @@ export function BlueprintDetailPage({ canAuthor }: { canAuthor: boolean }) {
         <Callout
           tone="warning"
           title="This blueprint is archived."
-          actions={canAuthor && data.capabilities.canEdit ? <AcornButton loading={restore.busy} onClick={() => void restoreBlueprint()}>Restore</AcornButton> : undefined}
+          actions={canAuthor && data.capabilities.canEdit ? restore.button : undefined}
         >
           <p>Agents no longer pick it for new screens. Past checks stay readable.{data.archivedRedirect && <> Agents are pointed to <Link className="underline" to={blueprintPath(data.archivedRedirect.id)}>{data.archivedRedirect.name}</Link> instead.</>}</p>
-          {restore.error && <p className="text-red-700">{restore.conflict ? "Someone changed this blueprint. Reload the page and try again." : restore.error}</p>}
+          {restore.error}
         </Callout>
       )}
       {data.draft && data.status !== "archived" && (

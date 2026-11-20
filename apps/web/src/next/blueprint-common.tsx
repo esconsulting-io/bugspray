@@ -1,6 +1,8 @@
 import { checkMethodLabels, type BlueprintExample, type BlueprintHealth, type CheckMethod, type sketchTemplates } from "@shared/blueprints";
 import { ArrowRight } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
+import { editedSearchParams } from "../findings-query";
 import { healthSummary, plural, toneDot, toneText } from "./blueprint-model";
 import { AcornButton, Callout, secondaryText, type Crumb } from "./shared";
 
@@ -8,6 +10,16 @@ export const BLUEPRINTS_PATH = "/next/blueprints";
 export const blueprintPath = (id: string, rest = "") => `${BLUEPRINTS_PATH}/${encodeURIComponent(id)}${rest}`;
 export const checkPath = (blueprintId: string, checkId: string) => blueprintPath(blueprintId, `/checks/${encodeURIComponent(checkId)}`);
 export const blueprintCrumbs = (extra: Crumb[] = []): Crumb[] => [{ label: "Catalog" }, { label: "Blueprints", to: BLUEPRINTS_PATH }, ...extra];
+
+/** A page's tab, kept in the URL's `tab` parameter; the default (first) tab leaves the parameter out. */
+export function useTabParam<T extends string>(tabs: readonly [T, ...T[]]) {
+  const [params, setParams] = useSearchParams();
+  const [fallback] = tabs;
+  const current = params.get("tab");
+  const tab = (tabs as readonly string[]).includes(current ?? "") ? current as T : fallback;
+  const setTab = (value: string) => setParams((search) => editedSearchParams(search, (next) => { if (value === fallback) next.delete("tab"); else next.set("tab", value); }));
+  return [tab, setTab] as const;
+}
 
 export type SketchTemplate = (typeof sketchTemplates)[number];
 
@@ -17,8 +29,18 @@ export type SketchTemplate = (typeof sketchTemplates)[number];
 
 const bar = (width: string, height: number, color: string, extra: CSSProperties = {}): CSSProperties => ({ width, height, borderRadius: 2, flexShrink: 0, background: color, ...extra });
 const Bar = ({ w = "100%", h, c, style }: { w?: string; h: number; c: string; style?: CSSProperties }) => <div style={bar(w, h, c, style)} />;
+/** A run of same-height bars, such as a paragraph of muted text lines. */
+const Bars = ({ widths, h, c }: { widths: string[]; h: number; c: string }) => <>{widths.map((w, index) => <Bar key={index} w={w} h={h} c={c} />)}</>;
 const ROW = "#f0f0f0", MUTED = "#e5e5e5", LINE = "#d4d4d4", TITLE = "#a3a3a3", INK = "#171717", OPEN = "#dbeafe";
 const openRow: CSSProperties = { borderLeft: "2px solid #2563eb" };
+/** A heading bar over muted text lines; `children` sit between them, such as a row of tabs. */
+const TextBlock = ({ title, lines, children }: { title: string; lines: string[]; children?: ReactNode }) => (
+  <><Bar w={title} h={8} c={TITLE} />{children}<Bars widths={lines} h={5} c={MUTED} /></>
+);
+/** A list's heading bar and four rows of height `h`, the second one open (selected) unless `open` is false. */
+const ListRows = ({ heading, h, open = true }: { heading: string; h: number; open?: boolean }) => (
+  <><Bar w={heading} h={6} c={LINE} />{[0, 1, 2, 3].map((row) => open && row === 1 ? <Bar key={row} h={h} c={OPEN} style={openRow} /> : <Bar key={row} h={h} c={ROW} />)}</>
+);
 const frame = "flex min-w-0 grow basis-0 overflow-hidden rounded-[4px] border border-[#e5e5e5] bg-white";
 
 function SketchBody({ template }: { template: SketchTemplate }) {
@@ -27,10 +49,10 @@ function SketchBody({ template }: { template: SketchTemplate }) {
       return (
         <div className={frame}>
           <div className="flex w-[52%] flex-col gap-[6px] border-r border-[#e5e5e5] p-[10px]">
-            <Bar w="60%" h={6} c={LINE} /><Bar h={14} c={ROW} /><Bar h={14} c={OPEN} style={openRow} /><Bar h={14} c={ROW} /><Bar h={14} c={ROW} />
+            <ListRows heading="60%" h={14} />
           </div>
           <div className="flex grow basis-0 flex-col gap-[6px] p-[10px]">
-            <Bar w="70%" h={8} c={TITLE} /><Bar w="90%" h={5} c={MUTED} /><Bar w="80%" h={5} c={MUTED} /><Bar w="60%" h={5} c={MUTED} />
+            <TextBlock title="70%" lines={["90%", "80%", "60%"]} />
           </div>
         </div>
       );
@@ -48,20 +70,20 @@ function SketchBody({ template }: { template: SketchTemplate }) {
       return (
         <div className="flex min-w-0 grow items-center gap-[10px]">
           <div className={`${frame} h-full flex-col gap-[6px] p-[10px]`}>
-            <Bar w="40%" h={6} c={LINE} /><Bar h={12} c={ROW} /><Bar h={12} c={OPEN} style={openRow} /><Bar h={12} c={ROW} /><Bar h={12} c={ROW} />
+            <ListRows heading="40%" h={12} />
           </div>
           <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0 text-[#a3a3a3]" />
           <div className={`${frame} h-full flex-col gap-[6px] p-[10px]`}>
-            <Bar w="70%" h={8} c={TITLE} />
-            <div className="flex gap-[4px]"><Bar w="16px" h={4} c="#525252" /><Bar w="16px" h={4} c={MUTED} /><Bar w="16px" h={4} c={MUTED} /></div>
-            <Bar w="90%" h={5} c={MUTED} /><Bar w="75%" h={5} c={MUTED} /><Bar w="85%" h={5} c={MUTED} />
+            <TextBlock title="70%" lines={["90%", "75%", "85%"]}>
+              <div className="flex gap-[4px]"><Bar w="16px" h={4} c="#525252" /><Bar w="16px" h={4} c={MUTED} /><Bar w="16px" h={4} c={MUTED} /></div>
+            </TextBlock>
           </div>
         </div>
       );
     case "list-popup":
       return (
         <div className={`${frame} relative flex-col gap-[6px] p-[10px]`}>
-          <Bar w="30%" h={6} c={LINE} /><Bar h={14} c={ROW} /><Bar h={14} c={ROW} /><Bar h={14} c={ROW} /><Bar h={14} c={ROW} />
+          <ListRows heading="30%" h={14} open={false} />
           <div className="absolute inset-0 bg-[#1717172e]" />
           <div className="absolute left-1/4 top-[20%] flex w-1/2 flex-col gap-[6px] rounded-[4px] bg-white p-[10px]">
             <Bar w="60%" h={6} c={TITLE} /><Bar h={10} c={ROW} style={{ border: "1px solid #e5e5e5" }} />
@@ -100,7 +122,7 @@ function SketchBody({ template }: { template: SketchTemplate }) {
       return (
         <div className={`${frame} gap-[10px] p-[10px]`}>
           <div className="flex w-[28%] flex-col gap-[6px]"><Bar w="80%" h={5} c={INK} /><Bar w="70%" h={5} c={LINE} /><Bar w="85%" h={5} c={LINE} /><Bar w="60%" h={5} c={LINE} /></div>
-          <div className="flex grow basis-0 flex-col gap-[6px]"><Bar w="50%" h={8} c={TITLE} /><Bar w="95%" h={5} c={MUTED} /><Bar w="85%" h={5} c={MUTED} /><Bar h={30} c={ROW} /><Bar w="70%" h={5} c={MUTED} /></div>
+          <div className="flex grow basis-0 flex-col gap-[6px]"><TextBlock title="50%" lines={["95%", "85%"]} /><Bar h={30} c={ROW} /><Bar w="70%" h={5} c={MUTED} /></div>
         </div>
       );
     case "workspace-split":

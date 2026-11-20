@@ -1,11 +1,10 @@
 import type { UiRuleTraceList } from "@shared/ui-rule-traces";
-import { ChevronRight } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { editedSearchParams } from "../findings-query";
 import { LoadingRules } from "./design-rules";
 import { TraceTime, screenName, traceApi, traceDetailPath } from "./rule-trace-common";
-import { AcornButton, Callout, FilterSelect, ManagementTable, PageHeading, Pager, SearchField, ShellHeader, secondaryText, useLoad, type Crumb } from "./shared";
+import { AcornButton, Callout, FilterSelect, ManagementTable, PageHeading, Pager, RowChevron, SearchField, ShellHeader, secondaryText, useLoad, type Crumb } from "./shared";
 
 const TRACES_PATH = "/next/rules/traces";
 const PAGE_SIZE = 25;
@@ -101,7 +100,7 @@ export function RuleTracesPage() {
                 </div>
               </td>
               <td><RuleCounts counts={trace.counts} /></td>
-              <td data-end><ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" /></td>
+              <td data-end><RowChevron /></td>
             </tr>
           );
         })}</ManagementTable>

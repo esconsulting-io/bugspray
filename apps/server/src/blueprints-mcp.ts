@@ -4,19 +4,15 @@ import {
   blueprintIdSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
   type AgentBlueprint, type BlueprintDetail
 } from "../../shared/blueprints.js";
-import { catalogMcpCall } from "./catalog-mcp-call.js";
+import { catalogMcpCall, searchQuery, sendJson, type CatalogMcpApi } from "./catalog-mcp-call.js";
 
 const blueprintId = blueprintIdSchema.describe("The blueprint ID select_blueprint returned, such as bp_starter-list-with-side-panel.");
 const handoff = "Before you hand off, call list_blueprint_checks for your screen (blueprintId, route, repository): if the latest check has returned set, a reviewer sent it back, so address returned.note and call check_blueprint again.";
 const flow = "Blueprints are approved page shapes: call select_blueprint before building a screen, get_blueprint to read the one you picked, then check_blueprint with screenshots of the finished screen.";
 
 /** Blueprints for agents, over the same HTTP API the Blueprints pages use. */
-export function registerBlueprintTools(server: McpServer, api: (path: string, init?: RequestInit) => Promise<unknown>) {
-  const send = (method: string, path: string, body?: unknown) => api(path, body === undefined ? { method } : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const search = (input: Record<string, unknown>) => {
-    const query = new URLSearchParams(Object.entries(input).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)])).toString();
-    return query ? `?${query}` : "";
-  };
+export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
+  const send = (method: string, path: string, body?: unknown) => sendJson(api, method, path, body);
 
   server.registerTool("select_blueprint", {
     title: "Pick the blueprint for a screen",
@@ -43,7 +39,7 @@ export function registerBlueprintTools(server: McpServer, api: (path: string, in
       blueprintId, route: z.string().trim().min(1).max(200).optional(), repository: z.string().min(1).max(200).optional(),
       limit: z.number().int().min(1).max(100).optional(), cursor: z.string().min(1).max(4096).optional()
     }), annotations: { readOnlyHint: true }
-  }, ({ blueprintId: id, ...query }) => catalogMcpCall(() => send("GET", `/blueprints/${encodeURIComponent(id)}/checks${search(query)}`)));
+  }, ({ blueprintId: id, ...query }) => catalogMcpCall(() => send("GET", `/blueprints/${encodeURIComponent(id)}/checks${searchQuery(query)}`)));
 
   server.registerTool("suggest_blueprint", {
     title: "Suggest a blueprint when none fit",

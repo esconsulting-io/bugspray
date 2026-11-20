@@ -1,12 +1,12 @@
 import type { Product, ProductList, ProductWorkflow, WorkflowList } from "@shared/catalog";
 import type { WorkflowSuiteLinks } from "@shared/workflow-suite-links";
-import { ChevronRight, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { catalogApi } from "../catalog-api";
 import { catalogDate, ProductForm } from "../catalog-page";
-import { formatRelativeTime, PageHeading, SearchField, ShellHeader } from "./shared";
+import { formatRelativeTime, PageHeading, RowChevron, SearchField, ShellHeader } from "./shared";
 
 /** Product pages are fetched until exhausted (bounded) so client-side search covers the whole catalog. */
 const MAX_PRODUCT_PAGES = 10;
@@ -64,7 +64,7 @@ function ProductRow({ product }: { product: Product }) {
       <td className="text-right">{product.areaCount}</td>
       <td className="text-right">{product.workflowCount}</td>
       <td className="whitespace-nowrap text-right text-[13px] text-[#6b6b6b]">{catalogDate(product.updatedAt)}</td>
-      <td className="text-right"><ChevronRight aria-hidden="true" className="ml-auto h-4 w-4 text-[#6b6b6b]" /></td>
+      <td className="text-right"><RowChevron /></td>
     </tr>
   );
 }

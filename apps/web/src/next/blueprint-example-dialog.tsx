@@ -5,7 +5,7 @@ import { errorMessage } from "../api";
 import { blueprintApi, blueprintAssetUrl } from "./blueprint-api";
 import { BlueprintSketch, sketchLabels } from "./blueprint-common";
 import { ASSET_TYPES, LIMITS, MAX_ASSET_BYTES, boxBetween, nudgeBox, pointNumber, toNaturalRegion } from "./blueprint-model";
-import { FormCheckbox, FormSelect, FormText, ModalForm, formatRelativeTime, secondaryText } from "./shared";
+import { FormCheckbox, FormSelect, FormText, ModalForm, formatRelativeTime, secondaryText, useLoad } from "./shared";
 
 export type ResolvedExample = ResolvedBlueprintContent["examples"][number];
 type Source = "check" | "upload" | "current";
@@ -134,30 +134,19 @@ function Redactor({ imageUrl, boxes, onChange, alt }: { imageUrl: string; boxes:
 
 /** Recent failed checks, newest per screen; a check the person came from is fetched directly and listed first. */
 function useFailedChecks(blueprintId: string, active: boolean, pinnedId?: string) {
-  const [state, setState] = useState<{ items: FailedCheck[] | null; error: string }>({ items: null, error: "" });
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    const controller = new AbortController();
-    setState({ items: null, error: "" });
-    void (async () => {
-      try {
-        // One tile per screen: its most recent failure.
-        const seen = new Set<string>();
-        const summaries = (await blueprintApi.failedChecks(blueprintId, 30, controller.signal))
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-          .filter((summary) => { const key = `${summary.screen.repository ?? ""} ${summary.screen.route}`; if (seen.has(key)) return false; seen.add(key); return true; })
-          .filter((summary) => summary.id !== pinnedId)
-          .slice(0, pinnedId ? MAX_FAILED_CHECKS - 1 : MAX_FAILED_CHECKS);
-        const full = await Promise.all([...(pinnedId ? [pinnedId] : []), ...summaries.map((summary) => summary.id)].map((id) => blueprintApi.check(id, controller.signal)));
-        if (!controller.signal.aborted) setState({ items: full.map((check) => ({ check, failure: check.results.find((result) => result.outcome === "fail") })), error: "" });
-      } catch (failure) {
-        if (!controller.signal.aborted) setState({ items: null, error: errorMessage(failure) });
-      }
-    })();
-    return () => controller.abort();
-  }, [blueprintId, active, pinnedId, attempt]);
-  return { ...state, retry: () => setAttempt((n) => n + 1) };
+  const load = useLoad(async (signal): Promise<FailedCheck[] | null> => {
+    if (!active) return null;
+    // One tile per screen: its most recent failure.
+    const seen = new Set<string>();
+    const summaries = (await blueprintApi.failedChecks(blueprintId, 30, signal))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .filter((summary) => { const key = `${summary.screen.repository ?? ""} ${summary.screen.route}`; if (seen.has(key)) return false; seen.add(key); return true; })
+      .filter((summary) => summary.id !== pinnedId)
+      .slice(0, pinnedId ? MAX_FAILED_CHECKS - 1 : MAX_FAILED_CHECKS);
+    const full = await Promise.all([...(pinnedId ? [pinnedId] : []), ...summaries.map((summary) => summary.id)].map((id) => blueprintApi.check(id, signal)));
+    return full.map((check) => ({ check, failure: check.results.find((result) => result.outcome === "fail") }));
+  }, [blueprintId, active, pinnedId]);
+  return { items: load.data ?? null, error: load.error, retry: load.retry };
 }
 
 function CheckTile({ entry, selected, onSelect, name, checklist }: { entry: FailedCheck; selected: boolean; onSelect: () => void; name: string; checklist: ResolvedBlueprintContent["checklist"] }) {
@@ -273,7 +262,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
       submitLabel={editing ? "Save example" : "Add example"}
       note="Added to your draft. Nothing changes for agents until you publish."
       onClose={onClose}
-      onSubmit={() => void submit()}
+      onSubmit={submit}
     >
       <div className="bugspray-blueprint-example-dialog flex flex-col gap-4">
         <div role="radiogroup" aria-label="Where the picture comes from" className="flex flex-wrap gap-1.5">
