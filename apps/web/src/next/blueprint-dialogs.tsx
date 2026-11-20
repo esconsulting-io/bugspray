@@ -68,9 +68,9 @@ export function DiscardDialog({ detail, onClose, onDone }: { detail: BlueprintDe
   }
   return (
     <ModalForm
-      title={suggestion ? "Dismiss this suggestion?" : "Discard this draft?"}
+      title={suggestion ? "Dismiss this suggestion?" : detail.published ? "Discard this draft?" : "Archive this draft?"}
       submission={{ ...submission, error: submission.conflict ? conflictMessage : submission.error }}
-      submitLabel={suggestion ? "Dismiss suggestion" : "Discard draft"}
+      submitLabel={suggestion ? "Dismiss suggestion" : detail.published ? "Discard draft" : "Archive draft"}
       submitVariant="destructive"
       onClose={onClose}
       onSubmit={() => void submit()}

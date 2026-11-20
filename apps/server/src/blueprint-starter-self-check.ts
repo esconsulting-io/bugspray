@@ -30,8 +30,12 @@ const checkContent = (content: BlueprintContent, label: string, { starter }: { s
   const exampleIds = new Set(content.examples.map(example => example.id));
   assert.match(content.useWhen, /^Use this when /, `${label}: useWhen reads "Use this when…"`);
   assert.equal(content.useWhen.split(/[.!?](\s|$)/).filter(part => part.trim()).length <= 2, true, `${label}: useWhen is one sentence`);
-  assert.ok(content.examples.some(example => example.verdict === "do"), `${label}: has a do example`);
-  assert.ok(content.examples.some(example => example.verdict === "avoid"), `${label}: has an avoid example`);
+  if (starter) {
+    assert.ok(content.examples.some(example => example.verdict === "do"), `${label}: has a do example`);
+    assert.ok(content.examples.some(example => example.verdict === "avoid"), `${label}: has an avoid example`);
+  } else {
+    assert.deepEqual(content.examples, [], `${label}: a new blueprint starts without placeholder examples`);
+  }
   for (const example of content.examples) {
     assert.equal(example.image.type, "sketch", `${label}: starters use sketches`);
     if (example.pointId) assert.ok(pointIds.has(example.pointId), `${label}: example ${example.id} points at a real checklist point`);

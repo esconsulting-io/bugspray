@@ -1,14 +1,14 @@
-import { sketchTemplates, type BlueprintCheck, type BlueprintExample, type ImageRegion, type ResolvedBlueprintContent } from "@shared/blueprints";
+import { type BlueprintCheck, type BlueprintExample, type ImageRegion, type ResolvedBlueprintContent } from "@shared/blueprints";
 import { Plus, Trash2 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { errorMessage } from "../api";
 import { blueprintApi, blueprintAssetUrl } from "./blueprint-api";
-import { BlueprintSketch, sketchLabels, type SketchTemplate } from "./blueprint-common";
+import { BlueprintSketch, sketchLabels } from "./blueprint-common";
 import { ASSET_TYPES, LIMITS, MAX_ASSET_BYTES, boxBetween, nudgeBox, pointNumber, toNaturalRegion } from "./blueprint-model";
 import { FormCheckbox, FormSelect, FormText, ModalForm, formatRelativeTime, secondaryText } from "./shared";
 
 export type ResolvedExample = ResolvedBlueprintContent["examples"][number];
-type Source = "check" | "upload" | "sketch" | "current";
+type Source = "check" | "upload" | "current";
 type FailedCheck = { check: BlueprintCheck; failure: BlueprintCheck["results"][number] | undefined };
 
 /** How many failed checks the "From a recent check" tab reads in full; the list endpoint has no images (see contract gaps). */
@@ -187,7 +187,6 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
   const [checkId, setCheckId] = useState(initialCheckId ?? "");
   const [file, setFile] = useState<{ file: File; url: string } | null>(null);
   const [fileError, setFileError] = useState("");
-  const [template, setTemplate] = useState<SketchTemplate>(editing?.image.type === "sketch" ? editing.image.template : "custom");
   const [caption, setCaption] = useState(editing?.caption ?? "");
   const [captionError, setCaptionError] = useState("");
   const [pointId, setPointId] = useState(editing?.pointId ?? "");
@@ -213,7 +212,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
   const currentAsset = editing?.image.type === "asset" ? editing.imageUrl ?? blueprintAssetUrl(editing.image.assetId) : null;
   const chosenImage = chosen ? chosen.check.images.find((image) => image.id === chosen.failure?.imageId) ?? chosen.check.images[0] : undefined;
   const previewUrl = source === "check" ? chosenImage?.url : source === "upload" ? file?.url : source === "current" ? currentAsset ?? undefined : undefined;
-  const ready = source === "sketch" || source === "current" ? true : Boolean(previewUrl);
+  const ready = source === "current" ? true : Boolean(previewUrl);
 
   function pickFile(next: File | null) {
     setFileError("");
@@ -233,8 +232,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
     try {
       let image: BlueprintExample["image"];
       let imageUrl: string | null = null;
-      if (source === "sketch") image = { type: "sketch", template };
-      else if (source === "current" && editing && !(hidePrivate && boxes.length)) { image = editing.image; imageUrl = editing.imageUrl; }
+      if (source === "current" && editing && !(hidePrivate && boxes.length)) { image = editing.image; imageUrl = editing.imageUrl; }
       else {
         // A check's screenshot always becomes a new asset; an upload is sent as-is unless boxes were drawn on it.
         const blob = source === "upload" && file && !(hidePrivate && boxes.length) ? file.file : await bakeRedactedImage(previewUrl!, hidePrivate ? boxes : []);
@@ -253,13 +251,13 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
   const verdictWord = verdict === "do" ? "“Do this”" : "“Not this”";
   const tabs: Array<{ value: Source; label: string }> = [
     ...(editing ? [{ value: "current" as const, label: "Keep this image" }] : []),
-    { value: "check", label: "From a recent check" }, { value: "upload", label: "Upload a screenshot" }, { value: "sketch", label: "Draw a quick sketch" }
+    { value: "check", label: "From a recent check" }, { value: "upload", label: "Upload a screenshot" }
   ];
 
   return (
     <ModalForm
       title={editing ? `Edit the ${verdictWord} example` : `Add a ${verdictWord} example`}
-      description={verdict === "avoid" ? "Show agents a mistake to avoid. Real screenshots teach better than sketches." : "Show agents what good looks like. Real screenshots teach better than sketches."}
+      description={verdict === "avoid" ? "Show agents a mistake to avoid, with a real screenshot." : "Show agents what good looks like, with a real screenshot."}
       size="wide"
       submission={{ busy, error, conflict: false }}
       submitLabel={editing ? "Save example" : "Add example"}
@@ -282,7 +280,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
             <p className={`text-xs leading-4 ${secondaryText}`}>Screens that failed a point on this blueprint in the last 30 days</p>
             {failed.error ? <p className="text-[13px] text-red-700">Recent checks could not be loaded. {failed.error} <button type="button" className="underline" onClick={failed.retry}>Retry</button></p>
               : !failed.items ? <div role="status" className={`flex items-center gap-2 text-[13px] ${secondaryText}`}><acorn-loading-indicator></acorn-loading-indicator>Loading recent checks…</div>
-                : !failed.items.length ? <p className={`rounded-lg border border-dashed border-[#e0e0e0] p-4 text-[13px] ${secondaryText}`}>No screen has failed a point on this blueprint in the last 30 days. Upload a screenshot or draw a sketch instead.</p>
+                : !failed.items.length ? <p className={`rounded-lg border border-dashed border-[#e0e0e0] p-4 text-[13px] ${secondaryText}`}>No screen has failed a point on this blueprint in the last 30 days. Upload a screenshot instead.</p>
                   : (
                     <div role="radiogroup" aria-label="Failed checks" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
                       {failed.items.map((entry) => <CheckTile key={entry.check.id} name={`${name}-check`} entry={entry} checklist={checklist} selected={entry.check.id === checkId} onSelect={() => { setCheckId(entry.check.id); setBoxes([]); }} />)}
@@ -297,19 +295,6 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
             <input id={`${name}-file`} type="file" accept={ASSET_TYPES.join(",")} aria-describedby={`${name}-file-help`} className="text-[13px] file:mr-3 file:h-8 file:rounded-md file:border file:border-[#e0e0e0] file:bg-white file:px-3 file:text-[13px]" onChange={(event) => pickFile(event.target.files?.[0] ?? null)} />
             <p id={`${name}-file-help`} role={fileError ? "alert" : undefined} className={`text-xs leading-4 ${fileError ? "text-red-700" : secondaryText}`}>{fileError || "PNG, JPEG or WebP, up to 2 MB."}</p>
           </div>
-        )}
-
-        {source === "sketch" && (
-          <fieldset className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            <legend className={`mb-2 text-xs leading-4 ${secondaryText}`}>Pick the sketch closest to the example</legend>
-            {sketchTemplates.map((option) => (
-              <label key={option} className={`flex cursor-pointer flex-col gap-1.5 rounded-lg p-2 ${template === option ? "border-2 border-[#2563eb] bg-[#eff6ff] p-[7px]" : "border border-[#e0e0e0]"} has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-[#2563eb]`}>
-                <input type="radio" name={`${name}-sketch`} className="sr-only" checked={template === option} onChange={() => setTemplate(option)} />
-                <BlueprintSketch template={option} height={64} padding={6} />
-                <span className="text-xs leading-4">{sketchLabels[option]}</span>
-              </label>
-            ))}
-          </fieldset>
         )}
 
         {source === "current" && editing?.image.type === "sketch" && <BlueprintSketch template={editing.image.template} height={160} label={sketchLabels[editing.image.template]} />}
@@ -327,7 +312,7 @@ export function ExampleDialog({ blueprintId, verdict, checklist, editing, exampl
             options={[{ value: "none", label: "None in particular" }, ...checklist.map((point, index) => ({ value: point.id, label: `${pointNumber(index)} · ${point.text}` }))]}
             onChange={(value) => setPointId(value === "none" ? "" : value)}
           />
-          {source !== "sketch" && (previewUrl || source === "current") && editing?.image.type !== "sketch" ? (
+          {(previewUrl || source === "current") && editing?.image.type !== "sketch" ? (
             <div className="bugspray-next-field">
               <span className="text-sm font-medium leading-5">Hide anything private?</span>
               <div className="flex min-h-9 items-center"><FormCheckbox label="Cover names, emails and other private details" checked={hidePrivate} onChange={(checked) => { setHidePrivate(checked); if (!checked) setBoxes([]); }} /></div>

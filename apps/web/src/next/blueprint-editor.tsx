@@ -589,7 +589,7 @@ function DraftEditor({ initial }: { initial: BlueprintDetail }) {
   const canPublish = Boolean(detail.draft) || pending;
   const actions = (
     <div className="flex shrink-0 flex-wrap items-center gap-2 pt-7">
-      {(detail.draft || suggestion) && <AcornButton variant="ghost" disabled={preparing} onClick={() => void openAfterSave({ kind: "discard" })}><span className={secondaryText}>{suggestion ? "Dismiss suggestion" : "Discard draft"}</span></AcornButton>}
+      {(detail.draft || suggestion) && <AcornButton variant="ghost" disabled={preparing} onClick={() => void openAfterSave({ kind: "discard" })}><span className={secondaryText}>{suggestion ? "Dismiss suggestion" : detail.published ? "Discard draft" : "Archive draft"}</span></AcornButton>}
       <AcornButton onClick={() => setDialog({ kind: "preview" })}>Preview as an agent sees it</AcornButton>
       <acorn-button variant="primary" size="sm" loading={preparing}>
         <button type="button" disabled={!canPublish || preparing || state.kind === "conflict"} onClick={() => void openAfterSave({ kind: "publish" })}>

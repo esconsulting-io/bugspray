@@ -322,15 +322,13 @@ export function starterBlueprints(): { id: string; content: BlueprintContent }[]
 
 // ── Start from scratch ──────────────────────────────────────────────────────
 
-const replaceDo = "Replace this sketch with a screenshot of the screen done right, and say what makes it right.";
-const replaceAvoid = "Replace this sketch with a screenshot of what to avoid, and say what goes wrong.";
-
+// No examples: a new blueprint starts with none rather than placeholders that could be published to agents as-is.
 const scratch: Record<BlueprintKind, BlueprintContent> = {
   list: {
     name: "New list blueprint",
     kind: "list",
-    useWhen: "Use this when people find, compare and open items in a list. (Say what makes this list different.)",
-    examples: [example("done-right", "do", "list-side-panel", replaceDo), example("to-avoid", "avoid", "list-full-page", replaceAvoid)],
+    useWhen: "Use this when people find, compare and open items in a list.",
+    examples: [],
     checklist: [
       screenshot("open-item-shown", "You can tell which item is open."),
       screenshot("way-back-to-list", "The open item's details have a clear way back to the list."),
@@ -343,8 +341,8 @@ const scratch: Record<BlueprintKind, BlueprintContent> = {
   page: {
     name: "New page blueprint",
     kind: "page",
-    useWhen: "Use this when a page holds several named sections. (Say what the page is for.)",
-    examples: [example("done-right", "do", "settings", replaceDo), example("to-avoid", "avoid", "custom", replaceAvoid)],
+    useWhen: "Use this when a page holds several named sections.",
+    examples: [],
     checklist: [
       screenshot("one-page-heading", "The page has one heading above everything; sections don't add a second page header."),
       screenshot("sections-named", "Each section has a heading that says what it's for."),
@@ -357,8 +355,8 @@ const scratch: Record<BlueprintKind, BlueprintContent> = {
   workspace: {
     name: "New workspace blueprint",
     kind: "workspace",
-    useWhen: "Use this when people do ongoing work, like editing or comparing, in one place. (Say what the work is.)",
-    examples: [example("done-right", "do", "workspace-split", replaceDo), example("to-avoid", "avoid", "custom", replaceAvoid)],
+    useWhen: "Use this when people do ongoing work, like editing or comparing, in one place.",
+    examples: [],
     checklist: [
       screenshot("panes-labeled", "Each part of the workspace has a clear label."),
       screenshot("input-versus-result", "It's clear where you work and where the result shows."),
@@ -371,8 +369,8 @@ const scratch: Record<BlueprintKind, BlueprintContent> = {
   step: {
     name: "New step-by-step blueprint",
     kind: "step",
-    useWhen: "Use this when people must finish a task in order. (Say what the task is.)",
-    examples: [example("done-right", "do", "steps", replaceDo), example("to-avoid", "avoid", "steps", replaceAvoid)],
+    useWhen: "Use this when people must finish a task in order.",
+    examples: [],
     checklist: [
       screenshot("steps-show-progress", "The flow shows every step, which one you're on, and which are done."),
       screenshot("step-has-heading", "Each step has a heading that says what to do in it."),
