@@ -49,6 +49,25 @@ export function toEditableContent(content: ResolvedBlueprintContent): BlueprintC
   };
 }
 
+/**
+ * The draft body a save sends: editable content without unfinished items. A point with no text yet, or a
+ * "Pick a different blueprint when" line with no reason, stays on screen but isn't sent until it's written, so
+ * adding one never blocks saving everything else.
+ */
+export function savableContent(content: ResolvedBlueprintContent): BlueprintContent {
+  const editable = toEditableContent(content);
+  const checklist = editable.checklist.filter((point) => point.text.trim());
+  const kept = new Set(checklist.map((point) => point.id));
+  const inherited = content.checklist.filter((point) => point.inheritedFrom).map((point) => point.id);
+  inherited.forEach((id) => kept.add(id));
+  return {
+    ...editable,
+    checklist,
+    examples: editable.examples.map((example) => example.pointId && !kept.has(example.pointId) ? (({ pointId: _p, ...rest }) => rest)(example) : example),
+    alternatives: editable.alternatives.filter((alternative) => alternative.when.trim())
+  };
+}
+
 /** A new checklist point or example ID that follows the contract's pattern and is unused, inherited items included. */
 export function newItemId(prefix: "point" | "example", taken: Iterable<string>) {
   const used = new Set(taken);
@@ -67,7 +86,7 @@ export function moveItem<T>(items: T[], index: number, offset: -1 | 1) {
   return next;
 }
 
-/** Blank text and over-long text, per field, in the words the editor shows. */
+/** What stops a draft from saving, per field: a blank name or "Use this when…", and over-long text. Blank points and alternatives are unfinished, not errors (see savableContent). */
 export function contentProblems(content: ResolvedBlueprintContent) {
   const problems: Record<string, string> = {};
   if (!content.name.trim()) problems.name = "Give the blueprint a name.";
@@ -76,12 +95,11 @@ export function contentProblems(content: ResolvedBlueprintContent) {
   else if (content.useWhen.trim().length > LIMITS.sentence) problems.useWhen = `Keep this under ${LIMITS.sentence} characters.`;
   content.checklist.forEach((point) => {
     if (point.inheritedFrom) return;
-    if (!point.text.trim()) problems[`point:${point.id}`] = "Write what must be true, or delete the point.";
-    else if (point.text.trim().length > LIMITS.sentence) problems[`point:${point.id}`] = `Keep this under ${LIMITS.sentence} characters.`;
+    if (point.text.trim().length > LIMITS.sentence) problems[`point:${point.id}`] = `Keep this under ${LIMITS.sentence} characters.`;
   });
   content.alternatives.forEach((alternative, index) => {
     if (alternative.inheritedFrom) return;
-    if (!alternative.when.trim()) problems[`alternative:${index}`] = "Say when to pick the other blueprint.";
+    if (alternative.when.trim().length > LIMITS.alternativeWhen) problems[`alternative:${index}`] = `Keep this under ${LIMITS.alternativeWhen} characters.`;
   });
   return problems;
 }

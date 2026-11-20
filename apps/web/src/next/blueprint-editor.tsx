@@ -11,7 +11,7 @@ import {
 import { inheritedNote } from "./blueprint-detail";
 import { AgentPreviewDialog, ArchiveDialog, DiscardDialog, PublishDialog } from "./blueprint-dialogs";
 import { ExampleDialog, type ResolvedExample } from "./blueprint-example-dialog";
-import { LIMITS, canAddExample, contentProblems, kindSingular, methodChoices, moveItem, newItemId, plural, pointNumber, toEditableContent } from "./blueprint-model";
+import { LIMITS, canAddExample, contentProblems, kindSingular, methodChoices, moveItem, newItemId, plural, pointNumber, savableContent } from "./blueprint-model";
 import { AcornButton, Callout, FilterSelect, ShellHeader, formatRelativeTime, secondaryText, useLoad } from "./shared";
 
 /* ----------------------------------------------------------------------------------------------
@@ -46,7 +46,7 @@ function useDraft(initial: BlueprintDetail) {
     if (blocked.current) return false;
     if (!dirty.current) return true;
     if (Object.keys(contentProblems(contentRef.current)).length) { setState({ kind: "invalid" }); return false; }
-    const body = toEditableContent(contentRef.current);
+    const body = savableContent(contentRef.current);
     const expectedVersion = versionRef.current;
     const requestId = requestIdFor(request, JSON.stringify({ body, expectedVersion }));
     dirty.current = false;
@@ -102,9 +102,10 @@ function useDraft(initial: BlueprintDetail) {
     return () => {
       window.removeEventListener("beforeunload", warn);
       window.clearTimeout(timer.current);
-      if (dirty.current && !blocked.current) void saveOnce();
+      // Through the save chain, so a save already in flight finishes first and this one uses its new version.
+      if (dirty.current && !blocked.current) void save();
     };
-  }, [saveOnce]);
+  }, [save]);
 
   return { detail, content, state, edit, flush, reset, adopt, retry: save };
 }
@@ -256,6 +257,17 @@ function PointEditor({ point, number, examples, error, canMoveUp, canMoveDown, o
   onChange: (point: ChecklistPoint) => void; onMove: (offset: -1 | 1) => void; onDelete: () => void; onDone: () => void;
 }) {
   const id = useId();
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  // Open with the caret after the existing words; a frame later, so the page's own first render can't take focus back.
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const element = textRef.current;
+      if (!element) return;
+      element.focus();
+      element.setSelectionRange(element.value.length, element.value.length);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, []);
   const options = [{ value: "none", label: "No example" }, ...examples.map((example) => ({ value: example.id, label: `${example.verdict === "do" ? "Do this" : "Not this"}: ${example.caption}` }))];
   return (
     <li className="my-1.5 flex gap-3 rounded-lg border border-[#93b4f5] bg-[#fafafa] pb-[18px] pl-1.5 pr-4 pt-4" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onDone(); } }}>
@@ -270,8 +282,7 @@ function PointEditor({ point, number, examples, error, canMoveUp, canMoveDown, o
           <acorn-textarea class="block" size="sm">
             <textarea
               id={`${id}-text`} rows={2} value={point.text} maxLength={LIMITS.sentence}
-              // Open with the caret after the existing words, ready to continue them.
-              ref={(element) => { if (element && !element.dataset.focused) { element.dataset.focused = "1"; element.focus(); element.setSelectionRange(element.value.length, element.value.length); } }}
+              ref={textRef}
               aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : `${id}-help`}
               placeholder="Something you could see is true or false, like “The open item is highlighted in the list.”"
               onChange={(event) => onChange({ ...point, text: event.target.value })}
@@ -387,7 +398,7 @@ function ChecklistEditor({ draft, problems, publishedPoints, openId, setOpenId }
                 <span className={`bugspray-next-mono w-5 shrink-0 pl-0 text-xs ${changed ? "text-[#2563eb]" : "text-[#9e9e9e]"}`}>{number}</span>
                 <span className="flex min-w-0 grow basis-0 flex-col gap-0.5">
                   <span className={`text-sm leading-5 ${point.text ? "" : secondaryText}`}>{point.text || "Empty point"}</span>
-                  {(invalid || !point.required || (changed && !old)) && <span className={`text-xs ${invalid ? "text-red-700" : secondaryText}`}>{invalid ?? (!old ? "New in this draft" : "Optional: reported, never blocks hand-off")}</span>}
+                  {(invalid || !point.text.trim() || !point.required || (changed && !old)) && <span className={`text-xs ${invalid ? "text-red-700" : secondaryText}`}>{invalid ?? (!point.text.trim() ? "Not saved until you write what must be true" : !old ? "New in this draft" : "Optional: reported, never blocks hand-off")}</span>}
                 </span>
                 <span className="flex w-[170px] shrink-0 justify-end pr-1"><MethodChip method={point.method} /></span>
               </button>
@@ -519,9 +530,12 @@ function DraftEditor({ initial }: { initial: BlueprintDetail }) {
   const suggestion = detail.status === "suggested";
 
   // Entry points from other pages: "Add a point" on the published page and "Use as a “Not this” example" on a check.
+  const arrived = useRef(false);
   useEffect(() => {
     const add = params.get("add"), verdict = params.get("example"), fromCheck = params.get("fromCheck");
-    if (!add && !verdict) return;
+    // Once per visit, even when development mode runs effects twice.
+    if ((!add && !verdict) || arrived.current) return;
+    arrived.current = true;
     if (add === "point" && content.checklist.filter((point) => !point.inheritedFrom).length < LIMITS.points) {
       const id = newItemId("point", content.checklist.map((point) => point.id));
       draft.edit((current) => ({ ...current, checklist: [...current.checklist, { id, text: "", method: "screenshot", required: true }] }));

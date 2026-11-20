@@ -3,7 +3,7 @@ import { blueprintContentSchema, type BlueprintDetail, type ResolvedBlueprintCon
 import { ApiError } from "../api.js";
 import { fixtureBlueprintClient, fixtureControls } from "./blueprint-fixtures.js";
 import {
-  boxBetween, checkStatus, contentProblems, healthSummary, moveItem, newItemId, nudgeBox, plural, regionPercent, toEditableContent, toNaturalRegion
+  boxBetween, checkStatus, contentProblems, healthSummary, moveItem, newItemId, nudgeBox, plural, regionPercent, savableContent, toEditableContent, toNaturalRegion
 } from "./blueprint-model.js";
 
 // Pure checks for the Blueprints web model and the development fixtures behind the same client the pages use.
@@ -42,10 +42,20 @@ assert.match(newItemId("point", ["point-1"]), /^[a-z0-9][a-z0-9-]{0,39}$/);
 assert.deepEqual(moveItem(["a", "b", "c"], 0, 1), ["b", "a", "c"]);
 assert.deepEqual(moveItem(["a", "b"], 0, -1), ["a", "b"], "moving past the top does nothing");
 
-const blank = contentProblems({ ...resolved, name: " ", checklist: [...resolved.checklist, { id: "point-9", text: "", method: "wording", required: false }] });
+const unfinished: ResolvedBlueprintContent = {
+  ...resolved,
+  checklist: [...resolved.checklist, { id: "point-9", text: " ", method: "wording", required: false }],
+  examples: resolved.examples.map((example) => ({ ...example, pointId: "point-9" })),
+  alternatives: [...resolved.alternatives, { when: "", blueprintId: "bp_list-full-page", blueprint: null }]
+};
+const blank = contentProblems({ ...unfinished, name: " " });
 assert.equal(blank.name, "Give the blueprint a name.");
-assert.ok(blank["point:point-9"], "an empty point is flagged");
-assert.equal(blank["point:list-and-item"], undefined, "inherited points are never flagged");
+assert.deepEqual(Object.keys(contentProblems(unfinished)), [], "a point or alternative still being written never blocks saving");
+const savable = savableContent(unfinished);
+assert.deepEqual(savable.checklist.map((point) => point.id), ["reply-box"], "an empty point isn't sent");
+assert.equal(savable.examples[0].pointId, undefined, "an example linked to an unsent point loses the link");
+assert.equal(savable.alternatives.length, 1, "an alternative without a reason isn't sent");
+assert.ok(blueprintContentSchema.safeParse(savable).success);
 
 /* ----------------------------------------------------------------------------------------------
  * Wording
