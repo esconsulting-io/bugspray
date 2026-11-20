@@ -30,7 +30,8 @@
             "pages": [
               "concepts/catalog",
               "concepts/workflows",
-              "concepts/test-suites"
+              "concepts/test-suites",
+              "concepts/blueprints"
             ]
           },
           {

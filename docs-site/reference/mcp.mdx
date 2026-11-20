@@ -18,6 +18,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
 | Local UI review | `list_ui_review_projects`, `get_ui_change_detection`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
 | UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
+| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -293,6 +294,51 @@ Rule selection is not tied to Acorn. Set the project's `changeDetection` in Sett
 ```
 
 `{ "preset": "acorn" }` follows the built-in Acorn preset and its future updates. Surface keys are open (lowercase, up to 24 per project), so name the ones your design system has and use them, with component names, in rules' `appliesTo`. Set `lint.introducedIn` (`{ "package": "@acme/ui-lint", "version": "1.3.0" }`) on lint rules so an older lint package is flagged for upgrade instead of passing silently. A project without settings still works with the Acorn preset, but every description and selection carries a warning.
+
+## Build screens from blueprints
+
+A [blueprint](/concepts/blueprints) is an approved page shape that product people publish in Bugspray. Agents select one before building a screen, read it, and submit evidence to be checked against it. The [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) skill walks through the sequence. The tools call the same domain functions as `/api/blueprints`; `apps/shared/blueprints.ts` holds the input schemas and response types. Agents only ever read a blueprint's published revision, never a draft.
+
+A screen is `{ route, repository?, file? }`: `route` is the route path such as `/exceptions` (a URL is rejected), `repository` is `owner/name`, and `file` is the screen's main file, repository-relative. Checks are keyed by route and repository.
+
+### `select_blueprint`
+
+Input: `{ screen, purpose }`, where `purpose` is one sentence on what the screen is for. Returns `{ candidates: [{ blueprint: { id, name, kind }, useWhen, why }], noneFit }`. When `noneFit` is true, nothing fit well enough, and the agent may call `suggest_blueprint`.
+
+### `get_blueprint`
+
+Input: the blueprint ID. Returns `{ id, revisionSequence, content }`: the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
+
+### `check_blueprint`
+
+Input (`submitBlueprintCheckSchema`):
+
+| Field | Contents |
+| --- | --- |
+| `blueprintId`, `screen` | What was built and which blueprint it follows |
+| `source` | Optional `{ agent, sessionId? }`, shown on the check page |
+| `screenshots` | 1–4 of `{ id, label, viewport: { width, height }, contentType, base64 }` (PNG, JPEG or WebP, each at most 2 MiB decoded). `viewport` is the browser viewport the screenshot was taken at |
+| `text` | Optional, up to 16 `{ id, text }` entries of visible copy for `wording` points |
+| `observations` | Optional, up to 24 `{ pointId, probe: { id, version, facts }, before, after }` from the canonical probe helpers, for `interaction` points |
+
+Each checklist point is graded by its `method`:
+
+- `screenshot`: Clef judges the desktop screenshots (those wider than 480; all of them if none are).
+- `phone`: Clef judges only the screenshots whose `viewport.width` is at most 480. With none, the point is `unverified`.
+- `wording`: Clef judges the submitted `text` with the screenshots. With no `text`, the point is `unverified`.
+- `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. Only checklist points Bugspray maps to a probe can pass or fail: `open-with-keyboard` (`keyboard-opens-record`), `focus-returns-to-list` (`dismiss-returns-focus`), `popup-focus-returns` (`dialog-restores-focus`), `whole-row-opens` (`row-opens-record`), `delete-confirms` (`destructive-opens-confirmation`), `load-error` (`failed-load-shows-error`), `no-overflow` (`no-horizontal-overflow`) and `next-disabled` (`disabled-when-unavailable`). Other interaction points are `unverified`.
+
+Clef decisions below Bugspray's confidence threshold (0.7), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
+
+Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain.
+
+### `list_blueprint_checks`
+
+Lists stored checks for a blueprint, newest first, optionally for one route, with `limit` and a continuation `cursor`. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
+
+### `suggest_blueprint`
+
+Input (`suggestBlueprintSchema`): `{ requestId, screen, reason, content }`, where `reason` says why nothing in the library fit and `content` is a full blueprint without examples. Creates a blueprint with status `suggested` and an agent-origin draft. It has no published revision, so it cannot be selected or checked against until a person publishes it. Agents must not edit, publish or archive blueprints to make their own checks pass.
 
 ## Reporting resources
 
