@@ -109,11 +109,16 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
 /** Built-in starter sketches, for blueprints that have no real screenshot yet. */
 export const sketchTemplates = ["list-side-panel", "list-inline", "list-full-page", "list-popup", "settings", "tabs", "side-menu", "workspace-split", "steps", "custom"] as const;
 
-export const blueprintExampleSchema = z.strictObject({
-  id: blueprintItemIdSchema,
+/** What every example says about itself, whether stored or being added. */
+const exampleFields = {
   verdict: z.enum(["do", "avoid"]),
   /** What it shows, in words agents read: "The list stays put; the open item is highlighted." */
-  caption: sentence,
+  caption: sentence
+};
+
+export const blueprintExampleSchema = z.strictObject({
+  id: blueprintItemIdSchema,
+  ...exampleFields,
   image: z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("asset"), assetId: blueprintAssetIdSchema }),
     z.strictObject({ type: z.literal("sketch"), template: z.enum(sketchTemplates) })
@@ -176,8 +181,7 @@ export const restoreBlueprintSchema = z.strictObject({ requestId: catalogRequest
 export const addBlueprintExampleSchema = z.strictObject({
   requestId: catalogRequestId,
   expectedVersion: catalogVersion,
-  verdict: z.enum(["do", "avoid"]),
-  caption: sentence,
+  ...exampleFields,
   image: z.strictObject(evidenceImageFields),
   pointId: blueprintItemIdSchema.optional(),
   replaces: blueprintItemIdSchema.optional(),

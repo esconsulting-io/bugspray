@@ -362,15 +362,22 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     return receipt ? detailOf(String(receipt.result_id)) : null;
   }
 
+  /** The stored result of an earlier attempt with this requestId, or the blueprint as it is now, at expectedVersion. */
+  async function atVersion(id: string, input: MutationInput, hash: string): Promise<{ previous: BlueprintDetail } | { snap: Snapshot; current: BlueprintRecord }> {
+    const previous = await replayed(input.requestId, hash);
+    if (previous) return { previous };
+    const snap = await snapshot(), current = await record(snap, id);
+    if (current.version !== input.expectedVersion) throw conflict(current.version);
+    return { snap, current };
+  }
   /** An edit of an existing blueprint at expectedVersion; `plan` checks preconditions and returns the dependent commands. */
   async function edit(operation: string, id: string, input: MutationInput, hashInput: unknown,
     plan: (snap: Snapshot, record: BlueprintRecord) => Promise<(attempt: ReturnType<typeof workflowMutationAttempt>) => CatalogCommand[]>) {
     requireWrite();
     const hash = await designRuleHash({ operation, id, input: hashInput });
-    const previous = await replayed(input.requestId, hash);
-    if (previous) return previous;
-    const snap = await snapshot(), current = await record(snap, id);
-    if (current.version !== input.expectedVersion) throw conflict(current.version);
+    const found = await atVersion(id, input, hash);
+    if ("previous" in found) return found.previous;
+    const { snap, current } = found;
     const build = await plan(snap, current);
     const receipt = await commit(operation, input.requestId, hash, { id, version: input.expectedVersion + 1 },
       "SELECT 1 FROM blueprints WHERE id = ? AND version = ?", [id, input.expectedVersion], attempt => [{
@@ -401,7 +408,10 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     }, {
       sql: `UPDATE blueprints SET published_revision_id = ?, kind = ?, status = CASE WHEN status = 'suggested' THEN 'active' ELSE status END WHERE id = ? AND ${attempt.admitted}`,
       values: [revisionId, own.kind, id, ...attempt.admission]
-    }, { sql: `DELETE FROM blueprint_drafts WHERE blueprint_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] }];
+    }, deleteDraft(id, attempt)];
+  }
+  function deleteDraft(id: string, attempt: ReturnType<typeof workflowMutationAttempt>): CatalogCommand {
+    return { sql: `DELETE FROM blueprint_drafts WHERE blueprint_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] };
   }
 
   /**
@@ -502,7 +512,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return edit("discard_draft", id, input, input, async (_snap, current) => {
         if (!current.draft) throw new CatalogError(409, "no_draft", "There is no draft to discard.");
         if (!current.published) throw new CatalogError(409, "never_published", "This blueprint has never been published, so its draft is all there is. Archive it instead.");
-        return attempt => [{ sql: `DELETE FROM blueprint_drafts WHERE blueprint_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] }];
+        return attempt => [deleteDraft(id, attempt)];
       });
     },
     async publish(id: string, raw: unknown) {
@@ -530,11 +540,9 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       // The receipt hashes the image's digest, not its bytes, and not the asset ID a first attempt generated.
       const { image: _image, ...rest } = input;
       const hashInput = { ...rest, image: { contentType: type, sha256: await sha256(bytes) } };
-      const previous = await replayed(input.requestId, await designRuleHash({ operation: "add_example", id, input: hashInput }));
-      if (previous) return previous;
-
-      const snap = await snapshot(), current = await record(snap, id);
-      if (current.version !== input.expectedVersion) throw conflict(current.version);
+      const found = await atVersion(id, input, await designRuleHash({ operation: "add_example", id, input: hashInput }));
+      if ("previous" in found) return found.previous;
+      const { snap, current } = found;
       if (current.status === "archived") throw new CatalogError(409, "archived", "Restore this blueprint before adding examples.");
       if (input.publish && current.draft && current.published) {
         throw new CatalogError(409, "draft_pending", "This blueprint has unpublished draft changes. Add the example without publish, then review and publish the draft in Bugspray.");
