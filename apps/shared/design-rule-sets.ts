@@ -4,6 +4,23 @@ import type { DesignRule } from "./design-rules.js";
 import { uiChangeDetectionSettingsSchema, type UiChangeDetectionSettings } from "./ui-change-detection.js";
 
 /**
+ * Clef judge verdicts (review_ui and blueprint checks) below this confidence stay unverified. Lowered from 0.70 to
+ * 0.17 on 2026-11-21 as a product decision, the average of the copy scores from the first Blueprints feedback: Clef
+ * chose correctly on every labelled copy case we probed, but its confidence is far harsher than its option
+ * probability (about 0.10 at a 50% lean, 0.39 at 75%), so 0.70 left most correct copy verdicts unverified.
+ * A project can set its own value in CLEF_MIN_CONFIDENCE_RANGE.
+ */
+export const DEFAULT_CLEF_MIN_CONFIDENCE = 0.17;
+export const CLEF_MIN_CONFIDENCE_RANGE = { min: 0.1, max: 0.99 } as const;
+export const clefMinConfidenceSchema = z.number().min(CLEF_MIN_CONFIDENCE_RANGE.min).max(CLEF_MIN_CONFIDENCE_RANGE.max);
+/**
+ * How sure Clef must be that a rule's appliesWhen condition holds (or doesn't) before the rule is judged (or skipped
+ * as not applicable). Kept apart from the verdict threshold: at a low threshold the "doesn't hold" side (at or below
+ * 1 − threshold) would swallow almost every rule.
+ */
+export const CLEF_APPLIES_THRESHOLD = 0.7;
+
+/**
  * Workspace-owned design rule sets and the UI review projects that combine them (HTTP and MCP contract).
  *
  * A rule set holds rules validated against `designRuleSchema`. Every change appends an immutable revision; a
@@ -92,7 +109,7 @@ export const createUiReviewProjectSchema = z.strictObject({
   // Precedence order: the first set wins a duplicated rule ID. Put the core set first.
   ruleSets: z.array(z.string().min(1).max(64)).min(1, "Choose at least one rule set.").max(8)
     .refine(items => new Set(items).size === items.length, "Choose each rule set once."),
-  clefMinConfidence: z.number().min(0.5).max(0.99).nullable().optional(),
+  clefMinConfidence: clefMinConfidenceSchema.nullable().optional(),
   // How describe-ui-change detects components and surfaces; null (or absent) means none configured.
   changeDetection: uiChangeDetectionSettingsSchema.nullable().optional()
 });

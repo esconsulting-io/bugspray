@@ -45,7 +45,7 @@ const invoke: ClefInvoker = async (_model, input) => {
     && Object.keys(state).length === Object.keys(item.text).length + Object.keys(item.states ?? {}).length);
   assert(example, `The stub has no agreed outcome for ${input.state}`);
   if (example.id === "button-save-config") {
-    return { model: "stub-clef", answers: { criterion: { type: "choice", choice: "pass", confidence: 0.66, probabilities: { pass: 0.87, fail: 0.08, unverified: 0.05 } } } };
+    return { model: "stub-clef", answers: { criterion: { type: "choice", choice: "pass", confidence: 0.08, probabilities: { pass: 0.5, fail: 0.37, unverified: 0.13 } } } };
   }
   const choice = example.expected === "unverified" ? "unverified" : example.expected;
   return { model: "stub-clef", answers: { criterion: { type: "choice", choice, confidence: 0.93 } } };
@@ -106,9 +106,10 @@ try {
   const saveConfig = button.examples.find(example => example.instance === "integration-save-config")!;
   assert.equal(saveConfig.verdict, "unverified");
   assert.equal(saveConfig.unverifiedBecause, "low_confidence");
-  assert.equal(saveConfig.judge?.confidence, 0.66);
-  assert.equal(saveConfig.judge?.probabilities?.pass, 0.87);
-  assert.match(String(saveConfig.reason), /Clef confidence 0\.66 is below the 0\.70 threshold, so this is not a pass or a change request\. Its pass probability was 0\.87\./);
+  // A coin flip (pass 0.50, confidence 0.08, like the first Blueprints feedback) stays unfinished under the 0.17 default.
+  assert.equal(saveConfig.judge?.confidence, 0.08);
+  assert.equal(saveConfig.judge?.probabilities?.pass, 0.5);
+  assert.match(String(saveConfig.reason), /Clef confidence 0\.08 is below the 0\.17 threshold, so this is not a pass or a change request\. Its pass probability was 0\.50\./);
 
   const { feedback } = result;
   assert.deepEqual(feedback.bigThingsToFix.map(group => [group.fixType, group.items.map(item => item.source)]), [["Actions", ["automated"]], ["Layout", ["reviewer"]]]);

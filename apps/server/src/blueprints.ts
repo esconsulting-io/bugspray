@@ -1,14 +1,15 @@
 import { z } from "zod";
 import {
-  archiveBlueprintSchema, blueprintContentSchema, blueprintIdSchema, blueprintCheckIdSchema, blueprintAssetIdSchema, blueprintKindSchema,
+  addBlueprintExampleSchema, archiveBlueprintSchema, blueprintContentSchema, blueprintIdSchema, blueprintCheckIdSchema, blueprintAssetIdSchema, blueprintKindSchema,
   createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema, returnBlueprintCheckSchema,
   saveDraftSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
   type BlueprintCheck, type BlueprintCheckSummary, type BlueprintChecksPage, type BlueprintContent, type BlueprintDetail,
   type BlueprintFailedCheck, type BlueprintHealth, type BlueprintJudge, type BlueprintKind, type BlueprintList, type BlueprintPointResult,
   type BlueprintRef, type BlueprintRevision, type BlueprintScreen, type BlueprintScreenRef, type BlueprintSelection, type BlueprintSummary,
-  type CheckOutcome, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
+  type BlueprintExample, type CheckOutcome, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
 import { base64Url } from "../../shared/crypto.js";
+import { DEFAULT_CLEF_MIN_CONFIDENCE } from "../../shared/design-rule-sets.js";
 import { CatalogError, catalogReceipt, type CatalogContext } from "./catalog-common.js";
 import { catalogCursor } from "./catalog-pagination.js";
 import type { CatalogCommand, CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
@@ -26,7 +27,7 @@ export type BlueprintDependencies = {
   evaluate: EvaluateBlueprintCheck;
   judge: BlueprintJudge;
   starter: { contentFor(kind: BlueprintKind): BlueprintContent; library(): BlueprintContent[] };
-  /** Clef decisions below this confidence are unverified (review_ui's default, 0.7). */
+  /** Clef decisions below this confidence are unverified (defaults to review_ui's DEFAULT_CLEF_MIN_CONFIDENCE). */
   minConfidence?: number;
 };
 
@@ -50,7 +51,6 @@ type CheckImage = { imageId: string; assetId: string; label: string; width: numb
 type Graded = { results: BlueprintPointResult[]; counts: Record<CheckOutcome, number>; handoffReady: boolean };
 
 const AUTHOR_STARTER = "Bugspray";
-const DEFAULT_MIN_CONFIDENCE = 0.7;
 const listQuery = z.strictObject({ status: z.enum(["active", "archived", "suggested"]).optional(), kind: blueprintKindSchema.optional() });
 const checksQuery = z.strictObject({
   route: z.string().trim().min(1).max(200).optional(), repository: z.string().min(1).max(200).optional(),
@@ -220,7 +220,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
    */
   async function grade(snap: Snapshot, found: BlueprintRecord, evidence: SubmitBlueprintCheck): Promise<Graded> {
     const content = snap.resolve(found, found.published!.content);
-    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_MIN_CONFIDENCE }, deps.judge));
+    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE }, deps.judge));
     const counts = { pass: 0, fail: 0, unverified: 0 };
     for (const result of results) counts[result.outcome]++;
     return { results, counts, handoffReady: results.every(result => !result.required || result.outcome === "pass") };
@@ -362,15 +362,22 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     return receipt ? detailOf(String(receipt.result_id)) : null;
   }
 
+  /** The stored result of an earlier attempt with this requestId, or the blueprint as it is now, at expectedVersion. */
+  async function atVersion(id: string, input: MutationInput, hash: string): Promise<{ previous: BlueprintDetail } | { snap: Snapshot; current: BlueprintRecord }> {
+    const previous = await replayed(input.requestId, hash);
+    if (previous) return { previous };
+    const snap = await snapshot(), current = await record(snap, id);
+    if (current.version !== input.expectedVersion) throw conflict(current.version);
+    return { snap, current };
+  }
   /** An edit of an existing blueprint at expectedVersion; `plan` checks preconditions and returns the dependent commands. */
   async function edit(operation: string, id: string, input: MutationInput, hashInput: unknown,
     plan: (snap: Snapshot, record: BlueprintRecord) => Promise<(attempt: ReturnType<typeof workflowMutationAttempt>) => CatalogCommand[]>) {
     requireWrite();
     const hash = await designRuleHash({ operation, id, input: hashInput });
-    const previous = await replayed(input.requestId, hash);
-    if (previous) return previous;
-    const snap = await snapshot(), current = await record(snap, id);
-    if (current.version !== input.expectedVersion) throw conflict(current.version);
+    const found = await atVersion(id, input, hash);
+    if ("previous" in found) return found.previous;
+    const { snap, current } = found;
     const build = await plan(snap, current);
     const receipt = await commit(operation, input.requestId, hash, { id, version: input.expectedVersion + 1 },
       "SELECT 1 FROM blueprints WHERE id = ? AND version = ?", [id, input.expectedVersion], attempt => [{
@@ -378,6 +385,33 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       }, ...build(attempt)]);
     if (!receipt) throw conflict((await snapshot()).get(id)?.version ?? input.expectedVersion);
     return detailOf(id);
+  }
+
+  /** Saves content as the draft. A new draft starts from the published revision; an existing one keeps its origin and the agent's proposal. */
+  function draftCommands(id: string, current: BlueprintRecord, content: BlueprintContent, attempt: ReturnType<typeof workflowMutationAttempt>): CatalogCommand[] {
+    return [{
+      sql: `INSERT INTO blueprint_drafts (blueprint_id, base_revision_id, origin, content_json, proposal_json, author, updated_at)
+        SELECT id, published_revision_id, 'person', ?, NULL, ?, ? FROM blueprints WHERE id = ? AND ${attempt.admitted}
+        ON CONFLICT (blueprint_id) DO UPDATE SET content_json = excluded.content_json, author = excluded.author, updated_at = excluded.updated_at`,
+      values: [canonicalJson(content), author, attempt.now, id, ...attempt.admission]
+    }, ...(current.published ? [] : [{
+      sql: `UPDATE blueprints SET kind = ? WHERE id = ? AND ${attempt.admitted}`, values: [content.kind, id, ...attempt.admission]
+    }])];
+  }
+  /** Publishes content as the next revision and clears the draft. */
+  function publishCommands(id: string, current: BlueprintRecord, own: BlueprintContent, note: string | undefined, attempt: ReturnType<typeof workflowMutationAttempt>): CatalogCommand[] {
+    const revisionId = randomId("bpr"), changes = blueprintChanges(current.published?.content ?? null, own);
+    return [{
+      sql: `INSERT INTO blueprint_revisions (id, blueprint_id, sequence, name, content_json, changes_json, note, author, created_at)
+        SELECT ?, ?, COALESCE((SELECT MAX(sequence) FROM blueprint_revisions WHERE blueprint_id = ?), 0) + 1, ?, ?, ?, ?, ?, ? WHERE ${attempt.admitted}`,
+      values: [revisionId, id, id, own.name, canonicalJson(own), JSON.stringify(changes), note || null, author, attempt.now, ...attempt.admission]
+    }, {
+      sql: `UPDATE blueprints SET published_revision_id = ?, kind = ?, status = CASE WHEN status = 'suggested' THEN 'active' ELSE status END WHERE id = ? AND ${attempt.admitted}`,
+      values: [revisionId, own.kind, id, ...attempt.admission]
+    }, deleteDraft(id, attempt)];
+  }
+  function deleteDraft(id: string, attempt: ReturnType<typeof workflowMutationAttempt>): CatalogCommand {
+    return { sql: `DELETE FROM blueprint_drafts WHERE blueprint_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] };
   }
 
   /**
@@ -470,16 +504,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return edit("save_draft", id, input, input, async (snap, current) => {
         if (current.status === "archived") throw new CatalogError(409, "archived", "Restore this blueprint before editing it.");
         await validateContent(snap, id, snap.parentOf(current), input.content);
-        const json = canonicalJson(input.content);
-        return attempt => [{
-          // A new draft starts from the published revision; an existing one keeps its origin and the agent's proposal.
-          sql: `INSERT INTO blueprint_drafts (blueprint_id, base_revision_id, origin, content_json, proposal_json, author, updated_at)
-            SELECT id, published_revision_id, 'person', ?, NULL, ?, ? FROM blueprints WHERE id = ? AND ${attempt.admitted}
-            ON CONFLICT (blueprint_id) DO UPDATE SET content_json = excluded.content_json, author = excluded.author, updated_at = excluded.updated_at`,
-          values: [json, author, attempt.now, id, ...attempt.admission]
-        }, ...(current.published ? [] : [{
-          sql: `UPDATE blueprints SET kind = ? WHERE id = ? AND ${attempt.admitted}`, values: [input.content.kind, id, ...attempt.admission]
-        }])];
+        return attempt => draftCommands(id, current, input.content, attempt);
       });
     },
     async discardDraft(id: string, raw: unknown) {
@@ -487,7 +512,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return edit("discard_draft", id, input, input, async (_snap, current) => {
         if (!current.draft) throw new CatalogError(409, "no_draft", "There is no draft to discard.");
         if (!current.published) throw new CatalogError(409, "never_published", "This blueprint has never been published, so its draft is all there is. Archive it instead.");
-        return attempt => [{ sql: `DELETE FROM blueprint_drafts WHERE blueprint_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] }];
+        return attempt => [deleteDraft(id, attempt)];
       });
     },
     async publish(id: string, raw: unknown) {
@@ -499,15 +524,49 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
         if (parent && (parent.status !== "active" || !parent.published)) throw new CatalogError(409, "parent_unavailable", "The parent blueprint is not active and published, so this specific version cannot be published.");
         const own = current.draft.content;
         await validateContent(snap, id, snap.parentOf(current), own);
-        const revisionId = randomId("bpr"), changes = blueprintChanges(current.published?.content ?? null, own);
-        return attempt => [{
-          sql: `INSERT INTO blueprint_revisions (id, blueprint_id, sequence, name, content_json, changes_json, note, author, created_at)
-            SELECT ?, ?, COALESCE((SELECT MAX(sequence) FROM blueprint_revisions WHERE blueprint_id = ?), 0) + 1, ?, ?, ?, ?, ?, ? WHERE ${attempt.admitted}`,
-          values: [revisionId, id, id, own.name, canonicalJson(own), JSON.stringify(changes), input.note || null, author, attempt.now, ...attempt.admission]
-        }, {
-          sql: `UPDATE blueprints SET published_revision_id = ?, kind = ?, status = CASE WHEN status = 'suggested' THEN 'active' ELSE status END WHERE id = ? AND ${attempt.admitted}`,
-          values: [revisionId, own.kind, id, ...attempt.admission]
-        }, { sql: `DELETE FROM blueprint_drafts WHERE blueprint_id = ? AND ${attempt.admitted}`, values: [id, ...attempt.admission] }];
+        return attempt => publishCommands(id, current, own, input.note, attempt);
+      });
+    },
+    /**
+     * Uploads one screenshot and adds it as a "do" or "avoid" example (the MCP path for authors). It lands in the
+     * draft, opened from the published revision when there is none; publish: true publishes it in the same step,
+     * which is refused while the draft holds other unpublished edits so they are never published by accident.
+     */
+    async addExample(id: string, raw: unknown) {
+      const input = parseDesignRules(addBlueprintExampleSchema, raw);
+      requireWrite();
+      const bytes = Uint8Array.from(atob(input.image.base64), char => char.charCodeAt(0));
+      const type = checkedImage(bytes, input.image.contentType, "image");
+      // The receipt hashes the image's digest, not its bytes, and not the asset ID a first attempt generated.
+      const { image: _image, ...rest } = input;
+      const hashInput = { ...rest, image: { contentType: type, sha256: await sha256(bytes) } };
+      const found = await atVersion(id, input, await designRuleHash({ operation: "add_example", id, input: hashInput }));
+      if ("previous" in found) return found.previous;
+      const { snap, current } = found;
+      if (current.status === "archived") throw new CatalogError(409, "archived", "Restore this blueprint before adding examples.");
+      if (input.publish && current.draft && current.published) {
+        throw new CatalogError(409, "draft_pending", "This blueprint has unpublished draft changes. Add the example without publish, then review and publish the draft in Bugspray.");
+      }
+      const own = current.draft?.content ?? current.published?.content;
+      if (!own) throw notFound();
+      if (input.replaces && !own.examples.some(example => example.id === input.replaces)) {
+        throw new CatalogError(400, "validation", "This blueprint has no example of its own with that ID.", { replaces: ["Use the ID of one of this blueprint's own examples (inherited ones can't be replaced here)."] });
+      }
+      const kept = own.examples.filter(example => example.id !== input.replaces);
+      if (kept.filter(example => example.verdict === input.verdict).length >= 3) {
+        throw new CatalogError(400, "validation", `This blueprint already has 3 “${input.verdict}” examples. Pass replaces with the ID of one to swap it out.`, { replaces: ["Name the example this one replaces."] });
+      }
+      const taken = new Set([...own.examples.map(example => example.id), ...(snap.parentOf(current)?.content.examples.map(example => example.id) ?? [])]);
+      let exampleId: string;
+      do exampleId = `${input.verdict}-${randomId("x").slice(2, 10).toLowerCase()}`; while (taken.has(exampleId));
+      const { assetId } = await api.uploadAsset(bytes, type);
+      const example: BlueprintExample = { id: exampleId, verdict: input.verdict, caption: input.caption, image: { type: "asset", assetId }, ...(input.pointId ? { pointId: input.pointId } : {}) };
+      // A replaced example keeps its place; a new one goes after the others.
+      const examples = input.replaces ? own.examples.map(item => item.id === input.replaces ? example : item) : [...own.examples, example];
+      const content = parseDesignRules(blueprintContentSchema, { ...own, examples });
+      return edit("add_example", id, input, hashInput, async (latest, latestRecord) => {
+        await validateContent(latest, id, latest.parentOf(latestRecord), content);
+        return attempt => input.publish ? publishCommands(id, latestRecord, content, input.note, attempt) : draftCommands(id, latestRecord, content, attempt);
       });
     },
     /** Archives the blueprint and its specific versions; agents asking for any of them are sent to redirectTo. Dismisses a suggestion. */

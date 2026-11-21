@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { repositoryNameSchema, ruleSetNameSchema } from "./design-rule-sets.js";
+import { clefMinConfidenceSchema, repositoryNameSchema, ruleSetNameSchema } from "./design-rule-sets.js";
 import { expectedTransition, manifestRequestSchema, observedStateSchema, ruleSelectionChangeSchema } from "./design-rules.js";
 
 /** Trace IDs are `trc_` plus a random suffix. */
@@ -189,7 +189,7 @@ export const uiReviewProjectsSchema = z.array(z.strictObject({
   manifests: z.array(manifestSourceSchema).min(1).max(4)
     .refine(items => new Set(items.map(item => item.repository.toLowerCase())).size === items.length, "List each repository once.").optional(),
   // Clef decisions below this confidence are unverified.
-  clefMinConfidence: z.number().min(0.5).max(0.99).optional()
+  clefMinConfidence: clefMinConfidenceSchema.optional()
 }).refine(project => project.rules || project.manifests, "Configure rules, manifests, or both."))
   .min(1).max(12).refine(uniqueIds, "Project IDs must be unique.")
   .refine(config => new TextEncoder().encode(JSON.stringify(config)).length <= 5000,

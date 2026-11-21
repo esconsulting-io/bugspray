@@ -3,7 +3,8 @@ import { designRuleManifestSchema } from "../../shared/design-rules.js";
 /**
  * Copy rules and labelled examples for validating review_ui's copy checks and calibrating Clef's confidence
  * threshold. `reviewedBy: "synthetic"` marks an example Bugspray wrote; only examples designers have agreed on
- * (`reviewedBy: "designer"`) count toward changing the threshold. Until enough exist, keep 0.70.
+ * (`reviewedBy: "designer"`) count toward changing the threshold. The default (DEFAULT_CLEF_MIN_CONFIDENCE) was lowered
+ * to 0.17 by product decision before enough existed; re-calibrate once they do.
  *
  * - `pass`: designers agree the copy is fine; it must never become a change request.
  * - `fail`: an obvious copy problem; the feedback must name its location, exact wording and the agreed fix.

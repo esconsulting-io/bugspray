@@ -3,7 +3,7 @@ import {
   canonicalProbes, isCanonicalProbe, probeObservationId,
   type DesignRule, type ProbeExpectation
 } from "../../shared/design-rules.js";
-import { UI_REVIEW_PROJECT_LINK_PATH } from "../../shared/design-rule-sets.js";
+import { CLEF_APPLIES_THRESHOLD, DEFAULT_CLEF_MIN_CONFIDENCE, UI_REVIEW_PROJECT_LINK_PATH } from "../../shared/design-rule-sets.js";
 import type {
   SelectUiRulesInput, UiReviewEvidence, UiReviewInput, UiReviewManifestRequest, UiReviewObservation, UiReviewProjects, UiReviewRule
 } from "../../shared/ui-review.js";
@@ -19,7 +19,7 @@ import { loadDatabaseManifests, loadProjectManifests, type ManifestReader } from
 import { buildUiReviewFeedback } from "./ui-review-feedback.js";
 
 export const CLEF_MODEL = "@cf/cloudflare/clef";
-export const DEFAULT_CLEF_MIN_CONFIDENCE = 0.7;
+export { DEFAULT_CLEF_MIN_CONFIDENCE };
 const verdictSchema = z.enum(["pass", "fail", "unverified"]);
 type Verdict = z.infer<typeof verdictSchema> | "not_applicable";
 /**
@@ -686,11 +686,11 @@ export async function evaluateWithClef(spec: JudgeSpec, text: JudgeText, images:
     const applies = response.answers.applies?.noul;
     const judge = { choice, confidence, ...(probabilities ? { probabilities } : {}), ...(applies !== undefined ? { applies } : {}),
       threshold: minConfidence, model: response.model };
-    if (applies !== undefined && applies <= 1 - minConfidence) {
+    if (applies !== undefined && applies <= 1 - CLEF_APPLIES_THRESHOLD) {
       return { verdict: "not_applicable", reason: `Clef judged that the rule's condition does not hold (p=${score(applies)}).`, judge };
     }
-    if (applies !== undefined && applies < minConfidence) {
-      return unverified("low_confidence", `Clef could not decide whether the rule applies (p=${score(applies)}, threshold ${score(minConfidence)}).`, { judge });
+    if (applies !== undefined && applies < CLEF_APPLIES_THRESHOLD) {
+      return unverified("low_confidence", `Clef could not decide whether the rule applies (p=${score(applies)}, threshold ${score(CLEF_APPLIES_THRESHOLD)}).`, { judge });
     }
     // Gate on Clef's overall confidence, not on one option's probability: "pass 0.87" with confidence 0.66 stays unfinished.
     if (confidence < minConfidence) {

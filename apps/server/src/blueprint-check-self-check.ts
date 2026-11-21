@@ -58,6 +58,7 @@ const assertUnverified = (result: BlueprintPointResult, reason: RegExp) => {
     point("unknown-image", "screenshot"),
     point("unclear", "screenshot"),
     point("low-confidence", "screenshot"),
+    point("leaning-pass", "screenshot"),
     point("nan-confidence", "screenshot"),
     point("judge-down", "screenshot"),
     point("judge-crashed", "screenshot")
@@ -68,11 +69,12 @@ const assertUnverified = (result: BlueprintPointResult, reason: RegExp) => {
     "Point unknown-image.": { decision: "fail", confidence: 0.8, imageId: "nope", region },
     "Point unclear.": { decision: "unclear", confidence: 0.99 },
     "Point low-confidence.": { decision: "fail", confidence: 0.69 },
+    "Point leaning-pass.": { decision: "pass", confidence: 0.1, probability: 0.5 },
     "Point nan-confidence.": { decision: "pass", confidence: Number.NaN },
     "Point judge-down.": new BlueprintJudgeUnavailable("Bugspray's checking model isn't available here."),
     "Point judge-crashed.": new Error("boom")
   });
-  assert.deepEqual(results.map(result => result.pointId), ["passes", "fails-with-words", "fails-bare", "unknown-image", "unclear", "low-confidence", "nan-confidence", "judge-down", "judge-crashed"],
+  assert.deepEqual(results.map(result => result.pointId), ["passes", "fails-with-words", "fails-bare", "unknown-image", "unclear", "low-confidence", "leaning-pass", "nan-confidence", "judge-down", "judge-crashed"],
     "results keep checklist order");
   assert.deepEqual(by("passes"), { pointId: "passes", pointText: "Point passes.", method: "screenshot", required: true, outcome: "pass",
     now: null, shouldBe: null, reason: null, imageId: null, region: null });
@@ -85,7 +87,8 @@ const assertUnverified = (result: BlueprintPointResult, reason: RegExp) => {
   assert.equal(by("unknown-image").imageId, null, "an image the agent didn't send is dropped");
   assert.equal(by("unknown-image").region, null, "a region without its image is dropped");
   assertUnverified(by("unclear"), /couldn't tell/);
-  assertUnverified(by("low-confidence"), /wasn't sure enough.*69%.*70%/);
+  assertUnverified(by("low-confidence"), /wasn't sure enough.*69%.*70%\)\.$/);
+  assertUnverified(by("leaning-pass"), /wasn't sure enough.*10% sure; it needs 70%\)\. It leaned toward pass \(50% likely\), which isn't enough to count\.$/);
   assertUnverified(by("nan-confidence"), /wasn't sure enough/);
   assertUnverified(by("judge-down"), /isn't available here/);
   assertUnverified(by("judge-crashed"), /couldn't run this check/);
@@ -292,6 +295,8 @@ const observation = (pointId: string, probeId: string, before: boolean | null, a
   assert.deepEqual(await createClefBlueprintJudge(reply("pass", 0.42))(request), { decision: "pass", confidence: 0.42 }, "the adapter does not apply the threshold");
   assert.deepEqual(await createClefBlueprintJudge(reply("fail", 0.9))(request), { decision: "fail", confidence: 0.9 });
   assert.deepEqual(await createClefBlueprintJudge(reply("unverified", 0.8))(request), { decision: "unclear", confidence: 0.8 });
+  const withProbabilities: ClefInvoker = async () => ({ model: "clef-test", answers: { criterion: { type: "choice", choice: "pass", confidence: 0.1, probabilities: { pass: 0.5, fail: 0.37, unverified: 0.13 } } } });
+  assert.deepEqual(await createClefBlueprintJudge(withProbabilities)(request), { decision: "pass", confidence: 0.1, probability: 0.5 }, "the adapter keeps the chosen option's probability");
   const sent = requests[0];
   assert.match(sent.questions.criterion.instructions, /phone size.*480 pixels.*The open item is highlighted\./);
   assert.deepEqual(sent.images, [{ content_type: "image/png", base64: png }]);

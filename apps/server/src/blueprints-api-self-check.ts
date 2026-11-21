@@ -9,7 +9,7 @@ import { jsonRequest } from "./self-check-utils.js";
 
 /** The local server end to end (index.ts wiring, body limits, image routes) and the MCP tools over its HTTP API. */
 
-export const blueprintToolNames = ["select_blueprint", "get_blueprint", "check_blueprint", "list_blueprint_checks", "suggest_blueprint"];
+export const blueprintToolNames = ["select_blueprint", "get_blueprint", "check_blueprint", "list_blueprint_checks", "suggest_blueprint", "add_blueprint_example", "archive_blueprint", "restore_blueprint"];
 type Result = { isError?: boolean; structuredContent?: unknown };
 const content = (result: Result) => result.structuredContent as Record<string, any>;
 
@@ -22,7 +22,7 @@ export async function withMcpClient(options: BugsprayMcpServerOptions, check: (c
   finally { await client.close(); await server.close(); }
 }
 
-/** The agent flow through the five tools; `blueprintId` is an active, published blueprint. */
+/** The agent flow and the authoring tools; `blueprintId` is an active, published blueprint with no draft. */
 export async function checkBlueprintTools(call: (name: string, args?: Record<string, unknown>) => Promise<Result>, tools: string[], blueprintId: string) {
   for (const name of blueprintToolNames) assert.ok(tools.includes(name), name);
   const screen = { route: "/exceptions", repository: "acme/ops" };
@@ -45,7 +45,54 @@ export async function checkBlueprintTools(call: (name: string, args?: Record<str
   assert.equal(suggested.status, "suggested"); assert.equal(suggested.draft?.origin, "agent");
   const unpublished = await call("get_blueprint", { blueprintId: suggested.id });
   assert.equal(unpublished.isError, true); assert.equal(content(unpublished).status, 409);
+  await checkAuthoringTools(call, blueprintId, agentView, suggested);
   return { checked, suggested };
+}
+
+/** add_blueprint_example (published straight away, then to the draft), and removing and restoring a blueprint. */
+async function checkAuthoringTools(call: (name: string, args?: Record<string, unknown>) => Promise<Result>, blueprintId: string, before: AgentBlueprint, suggested: BlueprintDetail) {
+  const image = { contentType: "image/png", base64: pngBase64() };
+  const ownAvoids = before.content.examples.filter(example => example.verdict === "avoid" && !example.inheritedFrom).length;
+  const published = content(await call("add_blueprint_example", { blueprintId, requestId: `example-publish-${blueprintId}`, expectedVersion: before.version,
+    verdict: "do", caption: "The open row is highlighted and the list stays in view.", image, publish: true, note: "Screenshot from the ops console." }));
+  assert.equal(published.hasDraft, false); assert.equal(published.publishedRevision, before.revisionSequence + 1); assert.equal(published.version, before.version + 1);
+  const added = published.examples.find((example: { caption: string }) => example.caption.startsWith("The open row is highlighted"));
+  assert.match(added.id, /^do-[a-z0-9]{8}$/); assert.match(added.imageUrl, /\/api\/blueprint-assets\/bpa_/);
+  const after = content(await call("get_blueprint", { blueprintId })) as AgentBlueprint;
+  assert.ok(after.content.examples.some(example => example.id === added.id && example.imageUrl), "agents see a published example at once");
+  // A retry with the same requestId and version replays the change instead of adding a second example.
+  const retried = content(await call("add_blueprint_example", { blueprintId, requestId: `example-publish-${blueprintId}`, expectedVersion: before.version,
+    verdict: "do", caption: "The open row is highlighted and the list stays in view.", image, publish: true, note: "Screenshot from the ops console." }));
+  assert.equal(retried.version, published.version); assert.equal(retried.examples.length, published.examples.length);
+
+  // Without publish (and without expectedVersion: the tool reads it) the example waits in the draft.
+  const drafted = content(await call("add_blueprint_example", { blueprintId, requestId: `example-draft-${blueprintId}`,
+    verdict: "avoid", caption: "A popup hides the list.", image }));
+  assert.equal(drafted.hasDraft, true); assert.equal(drafted.publishedRevision, published.publishedRevision);
+  assert.ok(drafted.examples.some((example: { caption: string }) => example.caption === "A popup hides the list."));
+  assert.equal((content(await call("get_blueprint", { blueprintId })) as AgentBlueprint).content.examples.length, after.content.examples.length, "agents never see the draft");
+  const pending = await call("add_blueprint_example", { blueprintId, requestId: `example-pending-${blueprintId}`, verdict: "do", caption: "Another.", image, publish: true });
+  assert.equal(pending.isError, true); assert.equal(content(pending).code, "draft_pending");
+  // Each kind holds 3: the fourth is refused with a pointer to replaces, which swaps one out in place.
+  for (let index = ownAvoids + 1; index < 3; index++) {
+    assert.ok(!(await call("add_blueprint_example", { blueprintId, requestId: `example-avoid-${index}-${blueprintId}`, verdict: "avoid", caption: `Avoid ${index}.`, image })).isError);
+  }
+  const full = await call("add_blueprint_example", { blueprintId, requestId: `example-full-${blueprintId}`, verdict: "avoid", caption: "One too many.", image });
+  assert.equal(full.isError, true); assert.match(content(full).error, /already has 3 “avoid” examples.*replaces/);
+  const drafts = content(await call("add_blueprint_example", { blueprintId, requestId: `example-full-${blueprintId}-2`, verdict: "avoid", caption: "A replacement.", image,
+    replaces: drafted.examples.find((example: { caption: string }) => example.caption === "A popup hides the list.").id }));
+  assert.ok(drafts.examples.some((example: { caption: string }) => example.caption === "A replacement."));
+  assert.ok(!drafts.examples.some((example: { caption: string }) => example.caption === "A popup hides the list."));
+  const notImage = await call("add_blueprint_example", { blueprintId, requestId: `example-bad-${blueprintId}`, verdict: "do", caption: "Not a PNG.", image: { contentType: "image/png", base64: "aGVsbG8gd29ybGQ=" } });
+  assert.equal(notImage.isError, true); assert.match(content(notImage).error, /not a PNG image/);
+
+  // Removing is archiving: the suggestion leaves the library and restoring brings it back where it was.
+  const removed = content(await call("archive_blueprint", { blueprintId: suggested.id, requestId: `remove-${suggested.id}` }));
+  assert.equal(removed.status, "archived");
+  const restored = content(await call("restore_blueprint", { blueprintId: suggested.id, requestId: `restore-${suggested.id}`, expectedVersion: removed.version }));
+  assert.equal(restored.status, "suggested");
+  const stale = await call("archive_blueprint", { blueprintId: suggested.id, requestId: `remove-stale-${suggested.id}`, expectedVersion: removed.version });
+  assert.equal(stale.isError, true); assert.equal(content(stale).code, "version_conflict");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -24,6 +24,7 @@ import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewport
  *   POST   /api/blueprints/:id/publish             publishBlueprintSchema      → BlueprintDetail
  *   POST   /api/blueprints/:id/archive             archiveBlueprintSchema      → BlueprintDetail (also archives specific versions)
  *   POST   /api/blueprints/:id/restore             restoreBlueprintSchema      → BlueprintDetail
+ *   POST   /api/blueprints/:id/examples            addBlueprintExampleSchema   → BlueprintDetail (uploads a screenshot and adds it as an example to the draft; publish: true publishes it)
  *   GET    /api/blueprints/:id/revisions                                       → BlueprintRevision[]
  *   GET    /api/blueprints/:id/screens                                         → BlueprintScreen[] (latest check per screen)
  *   GET    /api/blueprints/:id/checks?route=…&repository=…&limit&cursor        → BlueprintChecksPage
@@ -38,8 +39,9 @@ import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewport
  *   POST   /api/blueprint-suggestions              suggestBlueprintSchema      → BlueprintDetail (status suggested; the suggest_blueprint path)
  *
  * MCP tools (same domain functions): select_blueprint, get_blueprint (AgentBlueprint), check_blueprint
- * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema). Returning and
- * re-checking are reviewer work in the web app; agents read a returned note from list_blueprint_checks.
+ * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema). Authoring tools
+ * for reviewers: add_blueprint_example (addBlueprintExampleSchema), archive_blueprint and restore_blueprint. Returning
+ * and re-checking are reviewer work in the web app; agents read a returned note from list_blueprint_checks.
  */
 
 export const blueprintIdSchema = z.string().regex(/^bp_[A-Za-z0-9_-]{8,64}$/, "Blueprint IDs are bp_ followed by 8 to 64 letters, digits, _ or -.");
@@ -107,11 +109,16 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
 /** Built-in starter sketches, for blueprints that have no real screenshot yet. */
 export const sketchTemplates = ["list-side-panel", "list-inline", "list-full-page", "list-popup", "settings", "tabs", "side-menu", "workspace-split", "steps", "custom"] as const;
 
-export const blueprintExampleSchema = z.strictObject({
-  id: blueprintItemIdSchema,
+/** What every example says about itself, whether stored or being added. */
+const exampleFields = {
   verdict: z.enum(["do", "avoid"]),
   /** What it shows, in words agents read: "The list stays put; the open item is highlighted." */
-  caption: sentence,
+  caption: sentence
+};
+
+export const blueprintExampleSchema = z.strictObject({
+  id: blueprintItemIdSchema,
+  ...exampleFields,
   image: z.discriminatedUnion("type", [
     z.strictObject({ type: z.literal("asset"), assetId: blueprintAssetIdSchema }),
     z.strictObject({ type: z.literal("sketch"), template: z.enum(sketchTemplates) })
@@ -166,6 +173,22 @@ export const discardDraftSchema = z.strictObject({ requestId: catalogRequestId, 
 export const publishBlueprintSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion, note: z.string().trim().max(400).optional() });
 export const archiveBlueprintSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion, redirectTo: blueprintIdSchema.optional() });
 export const restoreBlueprintSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion });
+/**
+ * Adds one screenshot as a "do" or "avoid" example. It lands in the draft (opened from the published revision when
+ * there is none); publish: true publishes the draft in the same step. replaces swaps out one of the blueprint's own
+ * examples, which is how to add a fourth of a kind (each kind holds at most 3).
+ */
+export const addBlueprintExampleSchema = z.strictObject({
+  requestId: catalogRequestId,
+  expectedVersion: catalogVersion,
+  ...exampleFields,
+  image: z.strictObject(evidenceImageFields),
+  pointId: blueprintItemIdSchema.optional(),
+  replaces: blueprintItemIdSchema.optional(),
+  publish: z.boolean().optional(),
+  note: z.string().trim().max(400).optional()
+});
+export type AddBlueprintExample = z.infer<typeof addBlueprintExampleSchema>;
 
 // ── Agent inputs ────────────────────────────────────────────────────────────
 
@@ -321,13 +344,23 @@ export type BlueprintSelection = {
 };
 
 /** What an agent reads before building: the published revision, resolved, with example image URLs. */
-export type AgentBlueprint = { id: string; revisionSequence: number; content: ResolvedBlueprintContent };
+export type AgentBlueprint = {
+  id: string; revisionSequence: number;
+  /** The blueprint's version, for authoring tools' expectedVersion (it changes with every edit, not only publishes). */
+  version: number;
+  content: ResolvedBlueprintContent;
+};
 
 // ── Check evaluation (pure; the server injects the judge) ────────────────────
 
 /** One Clef call for one point. images are the screenshots relevant to the point. */
 export type BlueprintJudgeRequest = { criterion: string; method: "screenshot" | "phone" | "wording"; images: { id: string; contentType: string; base64: string }[]; text: { id: string; text: string }[] };
-export type BlueprintJudgeDecision = { decision: "pass" | "fail" | "unclear"; confidence: number; now?: string; shouldBe?: string; imageId?: string; region?: ImageRegion };
+export type BlueprintJudgeDecision = {
+  decision: "pass" | "fail" | "unclear"; confidence: number;
+  /** How likely the judge thought its own decision was, when it reports that (Clef's option probability). */
+  probability?: number;
+  now?: string; shouldBe?: string; imageId?: string; region?: ImageRegion;
+};
 export type BlueprintJudge = (request: BlueprintJudgeRequest) => Promise<BlueprintJudgeDecision>;
 /** Implemented in apps/server/src/blueprint-check.ts. Decisions below minConfidence are unverified. */
 export type EvaluateBlueprintCheck = (input: { content: ResolvedBlueprintContent; evidence: SubmitBlueprintCheck; minConfidence: number }, judge: BlueprintJudge) => Promise<BlueprintPointResult[]>;

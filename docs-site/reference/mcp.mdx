@@ -18,7 +18,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
 | Local UI review | `list_ui_review_projects`, `get_ui_change_detection`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
 | UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
-| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)) |
+| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)); `add_blueprint_example`, `archive_blueprint`, `restore_blueprint` for authors ([author blueprints](#author-blueprints)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -156,7 +156,7 @@ Every result and delegated rule carries `ruleSet` and `revisionId`. Each result 
 - `pass` or `fail`: a completed, stamped measurement or a confident Clef decision.
 - `unverified`: the check did not finish. `unverifiedBecause` gives the known reason:
   - `missing_evidence`: required text, states, images or stamped observations were missing or unusable (hand-rolled observations, a failed baseline or capture).
-  - `low_confidence`: Clef answered, but its `confidence`, or its answer to `appliesWhen`, was below the project's `clefMinConfidence` (default 0.70).
+  - `low_confidence`: Clef answered, but its `confidence`, or its answer to `appliesWhen`, was below its threshold: the project's `clefMinConfidence` (default 0.17) for the verdict, a fixed 0.70 for `appliesWhen`.
   - `model_undecided`: Clef chose its "the visible evidence is insufficient" option.
   - `check_unavailable`: Bugspray could not run the check: no helper for the probe, a lint rule whose package needs an upgrade, Clef unavailable, timed out or malformed, or more examples than one review judges.
 
@@ -223,13 +223,13 @@ Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/worker
 
 - **Questions:** 1 to 64 per request, of type `noul` (probability of yes), `choice` (option with per-option `probabilities` and a `confidence`) or `score`.
 - **Images:** up to 4 embedded PNG, JPEG or WebP images, sent as data URLs or `{ content_type, base64 }`. Each is limited to 4 MiB and 16 megapixels, with 8 MiB decoded in total. Remote URLs are not accepted. Bugspray caps each image at 2 MiB.
-- **Confidence and probabilities.** A `choice` answer has `probabilities`, one per option, summing to 1, and a single `confidence`, which Clef documents as "how certain the model is, derived from the probabilities". The derivation is not published, and Clef does not claim either number is calibrated. They can disagree: in one run, "Save config" had a pass probability of 0.87 and a confidence of 0.66. Bugspray gates on `confidence`, so that example stayed `unverified` (`low_confidence`) under the 0.70 threshold. Both numbers are returned under each result's `judge`.
-- **The threshold is not calibrated yet.** 0.70 is a default, not a measured operating point. Before changing a project's `clefMinConfidence`, run `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT=<account> pnpm clef:calibrate --examples <file>`. It shows, for each candidate threshold, how many labelled examples Clef decides as designers expect, decides against them, or leaves undecided. Use examples designers have reviewed (`reviewedBy: "designer"`). The built-in examples in `apps/server/src/ui-review-copy-examples.ts` are synthetic, and the script says so until at least 30 designer-reviewed examples, both passes and failures, are supplied.
-- **No conditional questions.** Every question is answered independently in one call. Bugspray stages a rule by sending its `appliesWhen` as a `noul` question beside the criterion in the same request. It applies the criterion only when the probability of yes is at or above the confidence threshold. At or below one minus the threshold, the result is `not_applicable`; between the two, it is unverified.
+- **Confidence and probabilities.** A `choice` answer has `probabilities`, one per option, summing to 1, and a single `confidence`, which Clef documents as "how certain the model is, derived from the probabilities". The derivation is not published, and Clef does not claim either number is calibrated. They can disagree: in one run, "Save config" had a pass probability of 0.87 and a confidence of 0.66. Bugspray gates on `confidence`. Confidence runs far below the chosen option's probability (roughly 0.10 at a 50% lean, 0.39 at 75% and 0.70 at 89%), so the default threshold is 0.17: at the earlier 0.70, most correct copy verdicts stayed `unverified` (`low_confidence`). Both numbers are returned under each result's `judge`.
+- **The threshold is not calibrated yet.** 0.17 is a default set by product decision (the average of the copy scores in the first Blueprints feedback), not a measured operating point. At 0.17, a narrow lean can become a verdict. Before changing a project's `clefMinConfidence`, run `BUGSPRAY_UI_REVIEW_LIVE_ACCOUNT=<account> pnpm clef:calibrate --examples <file>`. It shows, for each candidate threshold, how many labelled examples Clef decides as designers expect, decides against them, or leaves undecided. Use examples designers have reviewed (`reviewedBy: "designer"`). The built-in examples in `apps/server/src/ui-review-copy-examples.ts` are synthetic, and the script says so until at least 30 designer-reviewed examples, both passes and failures, are supplied.
+- **No conditional questions.** Every question is answered independently in one call. Bugspray stages a rule by sending its `appliesWhen` as a `noul` question beside the criterion in the same request. It applies the criterion only when the probability of yes is at least 0.70. At or below 0.30, the result is `not_applicable`; between the two, it is unverified. This gate is fixed and separate from the verdict threshold.
 
 ### Configure projects
 
-Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument; lowercase letters, digits, dots, underscores and hyphens, up to 80 characters), its rule sets in precedence order, an optional `clefMinConfidence` (0.5 to 0.99), and optional `changeDetection` settings. The project form shows the project link snippet to commit as `.bugspray/ui-review.json`.
+Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument; lowercase letters, digits, dots, underscores and hyphens, up to 80 characters), its rule sets in precedence order, an optional `clefMinConfidence` (0.1 to 0.99; default 0.17), and optional `changeDetection` settings. The project form shows the project link snippet to commit as `.bugspray/ui-review.json`.
 
 The `uiReviewProjects` tenant manifest is the fallback used only while the database has no project. Each fallback project has an `id`, an optional `clefMinConfidence`, and `manifests`, `rules`, or both:
 
@@ -307,7 +307,7 @@ Input: `{ screen, purpose }`, where `purpose` is one sentence on what the screen
 
 ### `get_blueprint`
 
-Input: `{ blueprintId }`. Returns `{ id, revisionSequence, content }`: the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
+Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (`version` is what the authoring tools take as `expectedVersion`): the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
 
 ### `check_blueprint`
 
@@ -328,7 +328,7 @@ Each checklist point is graded by its `method`:
 - `wording`: Clef judges the submitted `text` with the screenshots. With no `text`, the point is `unverified`.
 - `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. Only checklist points Bugspray maps to a probe can pass or fail: `open-with-keyboard` (`keyboard-opens-record`), `focus-returns-to-list` (`dismiss-returns-focus`), `popup-focus-returns` (`dialog-restores-focus`), `whole-row-opens` (`row-opens-record`), `delete-confirms` (`destructive-opens-confirmation`), `load-error` (`failed-load-shows-error`), `no-overflow` (`no-horizontal-overflow`) and `next-disabled` (`disabled-when-unavailable`). Other interaction points are `unverified`.
 
-Clef decisions below Bugspray's confidence threshold (0.7), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
+Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
 
 Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
 
@@ -346,6 +346,18 @@ Before handing off, an agent lists the checks for its screen (`{ blueprintId, ro
 ### `suggest_blueprint`
 
 Input (`suggestBlueprintSchema`): `{ requestId, screen, reason, content }`, where `reason` says why nothing in the library fit and `content` is a full blueprint without examples. Creates a blueprint with status `suggested` and an agent-origin draft. It has no published revision, so it cannot be selected or checked against until a person publishes it. Agents must not edit, publish or archive blueprints to make their own checks pass.
+
+## Author blueprints
+
+People who own blueprints can curate them from an agent with these tools. They need the reviewer role, the same as the Blueprints editor; read-only members get a role error. Each takes a `requestId` (reuse it, with the same `expectedVersion`, only to retry the same change) and an optional `expectedVersion`. When `expectedVersion` is omitted, the tool reads the current version first. A `version_conflict` means someone else changed the blueprint, so re-read it before deciding again. Each returns `{ id, name, status, version, publishedRevision, hasDraft, archivedRedirect, examples }`, where `examples` is what the draft (or, without one, the published revision) shows.
+
+### `add_blueprint_example`
+
+Input (`addBlueprintExampleSchema` plus `blueprintId`): `{ blueprintId, requestId, expectedVersion?, verdict, caption, image: { contentType, base64 }, pointId?, replaces?, publish?, note? }`. Uploads one screenshot (PNG, JPEG or WebP, at most 2 MiB) as a `do` or `avoid` example with a caption saying what it shows. `pointId` ties it to one checklist point. A blueprint holds at most 3 examples of each kind; pass `replaces` with one of its own example IDs to swap it out in place. The example is saved to the draft (opened from the published revision when there is none) for review in Bugspray. With `publish: true` the draft is published in the same step, so agents see the example at once. That is refused (`draft_pending`) while the draft holds other unpublished edits. Over HTTP this is `POST /api/blueprints/:id/examples`.
+
+### `archive_blueprint` and `restore_blueprint`
+
+`archive_blueprint` input: `{ blueprintId, requestId, expectedVersion?, redirectTo? }`. Removes a blueprint from the library by archiving it and its specific versions: `select_blueprint` stops offering it, and `get_blueprint` sends agents to `redirectTo` when one is given. Checks and history are kept. `restore_blueprint` (`{ blueprintId, requestId, expectedVersion? }`) brings it back; restore a specific version's parent first.
 
 ## Reporting resources
 

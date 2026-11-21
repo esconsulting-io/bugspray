@@ -32,6 +32,11 @@ await withMigratedD1AndR2("blueprints-check", "00000000-0000-0000-0000-000000000
     const denied = await call("suggest_blueprint", { requestId: "read-only-suggest", screen: { route: "/x" }, reason: "Nothing fits.",
       content: { name: "X", kind: "page", useWhen: "Never.", checklist: [], alternatives: [] } });
     assert.equal(denied.isError, true); assert.match(JSON.stringify(denied.structuredContent), /read_only bugspray role cannot perform POST/);
+    for (const [name, args] of [["add_blueprint_example", { blueprintId: listId, requestId: "read-only-example", expectedVersion: 1, verdict: "do", caption: "X.", image: { contentType: "image/png", base64: pngBase64() } }],
+      ["archive_blueprint", { blueprintId: listId, requestId: "read-only-archive", expectedVersion: 1 }]] as const) {
+      const refused = await call(name, args);
+      assert.equal(refused.isError, true, name); assert.match(JSON.stringify(refused.structuredContent), /read_only bugspray role cannot perform POST/, name);
+    }
   });
   const readOnly = member("read_only");
   await assert.rejects(readOnly("/blueprints", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId: "ro", start: "scratch", kind: "list" }) }), /read_only bugspray role cannot perform POST/);
