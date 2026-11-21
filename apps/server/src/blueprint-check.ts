@@ -36,9 +36,10 @@ export function createClefBlueprintJudge(invoke: ClefInvoker | undefined): Bluep
     // Threshold 0: reuse review_ui's request, timeout and parsing, and keep Clef's own choice and confidence.
     const outcome = await evaluateWithClef({ criterion: clefCriterion(request), requiredText: request.text.map(item => item.id) },
       request.text, request.images.map(image => ({ ...image, contentType: image.contentType as "image/png" })), 0, invoke);
-    const verdict = outcome.judge as { choice: "pass" | "fail" | "unverified"; confidence: number } | undefined;
+    const verdict = outcome.judge as { choice: "pass" | "fail" | "unverified"; confidence: number; probabilities?: Record<string, number> } | undefined;
     if (!verdict) throw new BlueprintJudgeUnavailable("Bugspray couldn't reach its checking model, so this point wasn't checked. Try the check again.");
-    return { decision: verdict.choice === "unverified" ? "unclear" : verdict.choice, confidence: verdict.confidence };
+    const probability = verdict.probabilities?.[verdict.choice];
+    return { decision: verdict.choice === "unverified" ? "unclear" : verdict.choice, confidence: verdict.confidence, ...(probability !== undefined ? { probability } : {}) };
   };
 }
 
@@ -81,7 +82,10 @@ async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintChe
       : "Bugspray couldn't tell from what was sent. Send a screenshot (or wording) that shows this part of the screen.") };
   }
   if (!(decision.confidence >= minConfidence)) {
-    return { ...base, ...unverified(`Bugspray wasn't sure enough to call this either way (${percent(decision.confidence)} sure; it needs ${percent(minConfidence)}).`) };
+    // Say which way it leaned, as review_ui does, so a near-miss reads differently from a coin flip. A lean is never a result.
+    const leaning = decision.probability === undefined ? ""
+      : ` It leaned toward ${decision.decision === "pass" ? "pass" : "needs a fix"} (${percent(decision.probability)} likely), which isn't enough to count.`;
+    return { ...base, ...unverified(`Bugspray wasn't sure enough to call this either way (${percent(decision.confidence)} sure; it needs ${percent(minConfidence)}).${leaning}`) };
   }
   if (decision.decision === "pass") return { ...base, outcome: "pass", now: null, shouldBe: null, reason: null, imageId: null, region: null };
   // A region with no image named belongs to the only image sent; an image the agent didn't send is dropped with its region.

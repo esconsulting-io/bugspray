@@ -351,7 +351,12 @@ export type AgentBlueprint = {
 
 /** One Clef call for one point. images are the screenshots relevant to the point. */
 export type BlueprintJudgeRequest = { criterion: string; method: "screenshot" | "phone" | "wording"; images: { id: string; contentType: string; base64: string }[]; text: { id: string; text: string }[] };
-export type BlueprintJudgeDecision = { decision: "pass" | "fail" | "unclear"; confidence: number; now?: string; shouldBe?: string; imageId?: string; region?: ImageRegion };
+export type BlueprintJudgeDecision = {
+  decision: "pass" | "fail" | "unclear"; confidence: number;
+  /** How likely the judge thought its own decision was, when it reports that (Clef's option probability). */
+  probability?: number;
+  now?: string; shouldBe?: string; imageId?: string; region?: ImageRegion;
+};
 export type BlueprintJudge = (request: BlueprintJudgeRequest) => Promise<BlueprintJudgeDecision>;
 /** Implemented in apps/server/src/blueprint-check.ts. Decisions below minConfidence are unverified. */
 export type EvaluateBlueprintCheck = (input: { content: ResolvedBlueprintContent; evidence: SubmitBlueprintCheck; minConfidence: number }, judge: BlueprintJudge) => Promise<BlueprintPointResult[]>;
