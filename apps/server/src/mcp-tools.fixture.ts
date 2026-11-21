@@ -1,4 +1,6 @@
 export const expectedRemoteMcpToolNames = [
+  "add_blueprint_example",
+  "archive_blueprint",
   "archive_product",
   "archive_product_area",
   "archive_product_workflow",
@@ -44,6 +46,7 @@ export const expectedRemoteMcpToolNames = [
   "replace_workflow_video",
   "resolve_current_workflows",
   "resolve_workflow_definitions",
+  "restore_blueprint",
   "restore_product",
   "restore_product_area",
   "restore_product_workflow",
@@ -66,5 +69,5 @@ export const expectedRemoteMcpToolNames = [
   "update_workflow_video",
   "validate_repro_script",
   "wait_for_findings",
-  "withdraw_validation_draft",
+  "withdraw_validation_draft"
 ];

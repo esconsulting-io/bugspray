@@ -71,7 +71,7 @@ If no blueprint fit, say that you suggested one and that it is waiting for revie
 
 ## Rules
 
-- Never edit, publish or archive a blueprint to make your own check pass, and never drop a point from the evidence to avoid it. If a point seems wrong for this screen, say so in your report and let the blueprint's owner decide.
+- Never edit, publish or archive a blueprint to make your own check pass (the authoring tools `add_blueprint_example`, `archive_blueprint` and `restore_blueprint` are for blueprint owners), and never drop a point from the evidence to avoid it. If a point seems wrong for this screen, say so in your report and let the blueprint's owner decide.
 - Never pass a point on your own say-so. Only Bugspray's check decides pass or fail.
 - Use synthetic or approved shareable data in screenshots. Screenshots sent to `check_blueprint` are stored with the check and shown to people.
 

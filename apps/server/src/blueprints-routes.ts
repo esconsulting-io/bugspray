@@ -10,12 +10,14 @@ import { designRuleRequestContext } from "./design-rule-routes.js";
 type Route = CatalogRoute<Blueprints, "GET" | "POST" | "PUT" | "DELETE">;
 
 /** Every JSON blueprint route (the image routes are separate: they carry bytes, not JSON). */
-export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+(?:\/(?:return|recheck))?)?|blueprint-selection|blueprint-suggestions)\/?$/;
+export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|examples|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+(?:\/(?:return|recheck))?)?|blueprint-selection|blueprint-suggestions)\/?$/;
 export const blueprintAssetRoutePattern = /^\/api\/blueprint-assets(?:\/[^/]+)?\/?$/;
-/** Four 2 MiB screenshots in base64 plus text and observations. */
+/** Four 2 MiB screenshots in base64 plus text and observations (also the limit for one example screenshot). */
 export const BLUEPRINT_CHECK_BODY_LIMIT = "12mb";
 /** Mount before a host's app-wide JSON parser (which is smaller locally) so check submissions keep their own limit. */
 export const blueprintCheckBodyParser = express.json({ limit: BLUEPRINT_CHECK_BODY_LIMIT });
+/** JSON routes that carry base64 screenshots: check submissions and example uploads. */
+export const blueprintLargeBodyPaths = ["/api/blueprint-checks", "/api/blueprints/:blueprintId/examples"];
 
 const { fixed, read, write } = routeHandlers<Blueprints>("blueprint");
 
@@ -26,6 +28,7 @@ const routes: Route[] = [
   { pattern: /^blueprints\/([^/]+)\/publish$/, methods: { POST: write((b, [id], body) => b.publish(id, body)) } },
   { pattern: /^blueprints\/([^/]+)\/archive$/, methods: { POST: write((b, [id], body) => b.archive(id, body)) } },
   { pattern: /^blueprints\/([^/]+)\/restore$/, methods: { POST: write((b, [id], body) => b.restore(id, body)) } },
+  { pattern: /^blueprints\/([^/]+)\/examples$/, methods: { POST: write((b, [id], body) => b.addExample(id, body)) } },
   { pattern: /^blueprints\/([^/]+)\/revisions$/, methods: { GET: fixed((b, [id]) => b.revisions(id)) } },
   { pattern: /^blueprints\/([^/]+)\/screens$/, methods: { GET: fixed((b, [id]) => b.screens(id)) } },
   { pattern: /^blueprints\/([^/]+)\/checks$/, methods: { GET: read((b, [id], query) => b.checks(id, query)) } },
@@ -87,6 +90,6 @@ export function registerBlueprintRoutes(app: express.Express, store: CatalogStor
     return res.status(405).json(catalogErrorBody(new CatalogError(405, "method_not_allowed", "This blueprint image operation is not supported.")));
   });
 
-  app.post("/api/blueprint-checks", blueprintCheckBodyParser, tooLarge);
+  app.post(blueprintLargeBodyPaths, blueprintCheckBodyParser, tooLarge);
   app.all(blueprintRoutePattern, catalogJsonRoute((req, res) => routeBlueprints(service(req, res), req.method, req.path, req.query, req.body)));
 }

@@ -78,7 +78,7 @@ import { initializeDesignRules } from "./design-rules-sqlite.js";
 import { createClefBlueprintJudge, evaluateBlueprintCheck } from "./blueprint-check.js";
 import { starterContentFor, starterLibrary } from "./blueprint-starter.js";
 import { localBlueprintAssetStorage } from "./blueprints-local-assets.js";
-import { blueprintCheckBodyParser, registerBlueprintRoutes } from "./blueprints-routes.js";
+import { blueprintCheckBodyParser, blueprintLargeBodyPaths, registerBlueprintRoutes } from "./blueprints-routes.js";
 import { initializeBlueprints } from "./blueprints-sqlite.js";
 import { runAutomaticIssueWorkflow } from "./automatic-issues.js";
 import {
@@ -1865,7 +1865,7 @@ const slackReconciliation = setInterval(() => void slackActions.reconcile().catc
 slackReconciliation.unref();
 app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
 app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
-app.post("/api/blueprint-checks", accessControl.requireApiAccess, blueprintCheckBodyParser);
+app.post(blueprintLargeBodyPaths, accessControl.requireApiAccess, blueprintCheckBodyParser);
 app.use(express.json({ limit: "3mb" }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");

@@ -18,7 +18,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
 | Local UI review | `list_ui_review_projects`, `get_ui_change_detection`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
 | UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
-| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)) |
+| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)); `add_blueprint_example`, `archive_blueprint`, `restore_blueprint` for authors ([author blueprints](#author-blueprints)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -307,7 +307,7 @@ Input: `{ screen, purpose }`, where `purpose` is one sentence on what the screen
 
 ### `get_blueprint`
 
-Input: `{ blueprintId }`. Returns `{ id, revisionSequence, content }`: the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
+Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (`version` is what the authoring tools take as `expectedVersion`): the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
 
 ### `check_blueprint`
 
@@ -346,6 +346,18 @@ Before handing off, an agent lists the checks for its screen (`{ blueprintId, ro
 ### `suggest_blueprint`
 
 Input (`suggestBlueprintSchema`): `{ requestId, screen, reason, content }`, where `reason` says why nothing in the library fit and `content` is a full blueprint without examples. Creates a blueprint with status `suggested` and an agent-origin draft. It has no published revision, so it cannot be selected or checked against until a person publishes it. Agents must not edit, publish or archive blueprints to make their own checks pass.
+
+## Author blueprints
+
+People who own blueprints can curate them from an agent with these tools. They need the reviewer role, the same as the Blueprints editor; read-only members get a role error. Each takes a `requestId` (reuse it, with the same `expectedVersion`, only to retry the same change) and an optional `expectedVersion`. When `expectedVersion` is omitted, the tool reads the current version first. A `version_conflict` means someone else changed the blueprint, so re-read it before deciding again. Each returns `{ id, name, status, version, publishedRevision, hasDraft, archivedRedirect, examples }`, where `examples` is what the draft (or, without one, the published revision) shows.
+
+### `add_blueprint_example`
+
+Input (`addBlueprintExampleSchema` plus `blueprintId`): `{ blueprintId, requestId, expectedVersion?, verdict, caption, image: { contentType, base64 }, pointId?, replaces?, publish?, note? }`. Uploads one screenshot (PNG, JPEG or WebP, at most 2 MiB) as a `do` or `avoid` example with a caption saying what it shows. `pointId` ties it to one checklist point. A blueprint holds at most 3 examples of each kind; pass `replaces` with one of its own example IDs to swap it out in place. The example is saved to the draft (opened from the published revision when there is none) for review in Bugspray. With `publish: true` the draft is published in the same step, so agents see the example at once. That is refused (`draft_pending`) while the draft holds other unpublished edits. Over HTTP this is `POST /api/blueprints/:id/examples`.
+
+### `archive_blueprint` and `restore_blueprint`
+
+`archive_blueprint` input: `{ blueprintId, requestId, expectedVersion?, redirectTo? }`. Removes a blueprint from the library by archiving it and its specific versions: `select_blueprint` stops offering it, and `get_blueprint` sends agents to `redirectTo` when one is given. Checks and history are kept. `restore_blueprint` (`{ blueprintId, requestId, expectedVersion? }`) brings it back; restore a specific version's parent first.
 
 ## Reporting resources
 
