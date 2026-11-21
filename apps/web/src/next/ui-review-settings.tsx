@@ -1,5 +1,7 @@
 import {
+  CLEF_MIN_CONFIDENCE_RANGE,
   createRuleSetSchema,
+  DEFAULT_CLEF_MIN_CONFIDENCE,
   createUiReviewProjectSchema,
   importRuleSetSchema,
   UI_REVIEW_PROJECT_LINK_PATH,
@@ -112,7 +114,7 @@ export function schemaErrors(schema: ZodType, value: unknown, depth = 1): FieldE
   return parsed.success ? {} : issuesByField(parsed.error.issues, depth);
 }
 
-export const DEFAULT_CLEF_CONFIDENCE = 0.7;
+export const DEFAULT_CLEF_CONFIDENCE = DEFAULT_CLEF_MIN_CONFIDENCE;
 const shortCommit = (commit: string) => commit.slice(0, 7);
 
 /* ----------------------------------------------------------------------------------------------
@@ -691,7 +693,7 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
     const changeDetection = detectionFrom(detection);
     // changeDetection is validated by row below; through the project schema its errors would collapse into one key.
     const errors = { ...schemaErrors(createUiReviewProjectSchema, { requestId: "validate", key, name, ruleSets: chosen, clefMinConfidence }), ...changeDetection.errors };
-    if (Number.isNaN(clefMinConfidence)) errors.clefMinConfidence = ["Enter a number from 0.5 to 0.99, or leave it empty."];
+    if (Number.isNaN(clefMinConfidence)) errors.clefMinConfidence = [`Enter a number from ${CLEF_MIN_CONFIDENCE_RANGE.min} to ${CLEF_MIN_CONFIDENCE_RANGE.max}, or leave it empty.`];
     if (!check.accept(errors)) return;
     const content = { name: name.trim(), ruleSets: chosen, clefMinConfidence, changeDetection: changeDetection.value };
     const saved = project
@@ -741,7 +743,7 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
         value={confidence}
         onChange={setConfidence}
         error={check.message("clefMinConfidence")}
-        help={`Judge verdicts below this confidence stay unverified. From 0.5 to 0.99; leave empty for the default ${DEFAULT_CLEF_CONFIDENCE}.`}
+        help={`Judge verdicts below this confidence stay unverified. From ${CLEF_MIN_CONFIDENCE_RANGE.min} to ${CLEF_MIN_CONFIDENCE_RANGE.max}; leave empty for the default ${DEFAULT_CLEF_CONFIDENCE}.`}
       />
       <ChangeDetectionFields uid={uid} draft={detection} error={check.message} onChange={(next, resolved) => {
         setDetection(next);

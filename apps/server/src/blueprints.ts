@@ -9,6 +9,7 @@ import {
   type BlueprintExample, type CheckOutcome, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
 import { base64Url } from "../../shared/crypto.js";
+import { DEFAULT_CLEF_MIN_CONFIDENCE } from "../../shared/design-rule-sets.js";
 import { CatalogError, catalogReceipt, type CatalogContext } from "./catalog-common.js";
 import { catalogCursor } from "./catalog-pagination.js";
 import type { CatalogCommand, CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
@@ -26,7 +27,7 @@ export type BlueprintDependencies = {
   evaluate: EvaluateBlueprintCheck;
   judge: BlueprintJudge;
   starter: { contentFor(kind: BlueprintKind): BlueprintContent; library(): BlueprintContent[] };
-  /** Clef decisions below this confidence are unverified (review_ui's default, 0.7). */
+  /** Clef decisions below this confidence are unverified (defaults to review_ui's DEFAULT_CLEF_MIN_CONFIDENCE). */
   minConfidence?: number;
 };
 
@@ -50,7 +51,6 @@ type CheckImage = { imageId: string; assetId: string; label: string; width: numb
 type Graded = { results: BlueprintPointResult[]; counts: Record<CheckOutcome, number>; handoffReady: boolean };
 
 const AUTHOR_STARTER = "Bugspray";
-const DEFAULT_MIN_CONFIDENCE = 0.7;
 const listQuery = z.strictObject({ status: z.enum(["active", "archived", "suggested"]).optional(), kind: blueprintKindSchema.optional() });
 const checksQuery = z.strictObject({
   route: z.string().trim().min(1).max(200).optional(), repository: z.string().min(1).max(200).optional(),
@@ -220,7 +220,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
    */
   async function grade(snap: Snapshot, found: BlueprintRecord, evidence: SubmitBlueprintCheck): Promise<Graded> {
     const content = snap.resolve(found, found.published!.content);
-    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_MIN_CONFIDENCE }, deps.judge));
+    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE }, deps.judge));
     const counts = { pass: 0, fail: 0, unverified: 0 };
     for (const result of results) counts[result.outcome]++;
     return { results, counts, handoffReady: results.every(result => !result.required || result.outcome === "pass") };
