@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { AgentBlueprint, BlueprintCheck, BlueprintChecksPage, BlueprintDetail, BlueprintList } from "../../shared/blueprints.js";
+import type { AgentBlueprint, BlueprintCheck, BlueprintChecksPage, BlueprintDetail, BlueprintList, BlueprintSelection } from "../../shared/blueprints.js";
 import { withCatalogServer } from "./catalog-api-self-check.js";
 import { createBugsprayMcpServer, type BugsprayMcpServerOptions } from "./mcp.js";
 import { pngBase64, pngBytes } from "./blueprints-self-check.js";
@@ -28,6 +28,9 @@ export async function checkBlueprintTools(call: (name: string, args?: Record<str
   const screen = { route: "/exceptions", repository: "acme/ops" };
   const selected = content(await call("select_blueprint", { screen, purpose: "Ops staff work through a list of delivery exceptions one at a time." }));
   assert.equal(selected.candidates[0].blueprint.id, blueprintId, JSON.stringify(selected));
+  const librarySelection = content(await call("select_blueprint", { screen, purpose: "Ops staff work through a list of delivery exceptions one at a time.", includeLibrary: true })) as BlueprintSelection;
+  assert.deepEqual(librarySelection.candidates, selected.candidates);
+  assert.ok(librarySelection.library?.some(item => item.blueprint.id === blueprintId && item.useWhen));
   const agentView = content(await call("get_blueprint", { blueprintId })) as AgentBlueprint;
   assert.equal(agentView.id, blueprintId); assert.ok(agentView.revisionSequence >= 1); assert.ok(agentView.content.checklist.length);
   assert.equal(Object.hasOwn(agentView, "draft"), false, "agents never see drafts");

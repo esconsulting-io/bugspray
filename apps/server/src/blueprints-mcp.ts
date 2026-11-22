@@ -7,13 +7,13 @@ import {
 import { catalogRequestId, catalogVersion } from "../../shared/catalog.js";
 import { catalogMcpCall, searchQuery, sendJson, type CatalogMcpApi } from "./catalog-mcp-call.js";
 
-const blueprintId = blueprintIdSchema.describe("The blueprint ID select_blueprint returned, such as bp_starter-list-with-side-panel.");
+const blueprintId = blueprintIdSchema.describe("The published blueprint ID, such as bp_starter-list-with-side-panel.");
 const handoff = "Before you hand off, call list_blueprint_checks for your screen (blueprintId, route, repository): if the latest check has returned set, a reviewer sent it back, so address returned.note and call check_blueprint again.";
 const authoring = "Authoring tool for people who own blueprints (reviewer role); agents building a screen must never call it to make their own check pass.";
 const retry = "Reuse requestId (and the same expectedVersion) when retrying. expectedVersion is the blueprint's version from get_blueprint or a previous authoring call; when omitted, the current version is read first. A version_conflict means someone else changed it: re-read and decide again.";
 const requestId = catalogRequestId.describe("A new UUID for this change; reuse it only to retry the same change.");
 const expectedVersion = catalogVersion.optional().describe("The blueprint version you last read (get_blueprint returns it). Omit to use the current version.");
-const flow = "Blueprints are approved page shapes: call select_blueprint before building a screen, get_blueprint to read the one you picked, then check_blueprint with screenshots of the finished screen.";
+const flow = "Start with select_blueprint before designing a new screen or grading an existing one. Read the published blueprint that fits the user's task and the layout and interactions it needs, then use check_blueprint to grade the rendered screen.";
 
 /** Blueprints for agents, over the same HTTP API the Blueprints pages use. */
 export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
@@ -21,12 +21,12 @@ export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
 
   server.registerTool("select_blueprint", {
     title: "Pick the blueprint for a screen",
-    description: `${flow} Pass the screen (route such as /exceptions, never a URL; repository owner/name; optionally its main file) and purpose, one sentence on what the screen is for. Returns up to three published blueprints ranked by fit, each with its "use this when" sentence and why it was offered. noneFit true means nothing fit well: build what the product needs and call suggest_blueprint so a person can review the shape.`,
+    description: `${flow} Pass the screen (route such as /exceptions, repository owner/name, optionally its main file) and purpose, a sentence describing the user's task and its layout or interaction needs. The top three candidates are ranked by wording and prior checks. Judge semantic fit using the published usage guidance, examples, checklist and alternatives. A low score or a page that diverges from a suitable blueprint does not justify a new layout. Before declaring no match, pass includeLibrary: true to inspect every active published blueprint's name and usage guidance.`,
     inputSchema: selectBlueprintSchema, annotations: { readOnlyHint: true }
   }, input => catalogMcpCall(() => send("POST", "/blueprint-selection", input)));
 
   server.registerTool("get_blueprint", {
-    title: "Read a blueprint before building",
+    title: "Read a blueprint before building or reviewing",
     description: `${flow} Returns the published revision only (drafts are never shown to agents): name, kind, useWhen, examples to follow and to avoid (imageUrl for uploaded pictures, or a sketch template), the checklist your screen is checked against (method says how: screenshot, phone for a screenshot at most 480px wide, wording for the visible copy you send, interaction for Bugspray probe observations; required points must pass before you hand off) and alternatives with when to use them instead. A specific version includes its parent's items, marked inheritedFrom. An archived blueprint answers with the blueprint to use instead.`,
     inputSchema: z.strictObject({ blueprintId }), annotations: { readOnlyHint: true }
   }, ({ blueprintId: id }) => catalogMcpCall(async () => agentView(await send("GET", `/blueprints/${encodeURIComponent(id)}`) as BlueprintDetail)));
@@ -74,7 +74,7 @@ export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
 
   server.registerTool("suggest_blueprint", {
     title: "Suggest a blueprint when none fit",
-    description: "Propose a new blueprint after select_blueprint returned noneFit. Pass the screen you were building, reason (why nothing in the library fit) and content: name, kind (list, page, workspace or step), useWhen (one plain-language sentence), checklist points (id, text that can be seen true or false, method, required) and alternatives; examples stay empty because people add pictures. It is saved as a suggestion that a person reviews and publishes; agents cannot use it until then. Reuse requestId when retrying.",
+    description: "Propose a reusable layout only after reviewing the published library and finding no semantic match, including the layout and interactions the task needs. In a review-only task, report the gap unless the user asked for a proposal. Pass the screen, why the closest published blueprints do not fit, and content with name, kind, useWhen, checklist and alternatives. Leave examples empty. A reviewer must publish the suggestion before it can be selected or checked. Reuse requestId when retrying.",
     inputSchema: suggestBlueprintSchema, annotations: { readOnlyHint: false }
   }, input => catalogMcpCall(() => send("POST", "/blueprint-suggestions", input)));
 }

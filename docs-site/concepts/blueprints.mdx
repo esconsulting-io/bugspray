@@ -61,10 +61,10 @@ Archive a blueprint when it shouldn't be used anymore. You can point people to a
 
 ## How agents use blueprints
 
-1. Before building, the agent describes the screen (its route and what it's for), and Bugspray suggests the blueprints that fit.
-2. The agent reads the chosen blueprint and builds the screen to match its examples and checklist.
-3. The agent sends screenshots at desktop and phone size, the screen's visible wording, and Bugspray's click-through results.
-4. Bugspray checks every point and shows the result under **Screens checked against it**.
+1. Before designing a new page, changing its layout, or grading an existing page, the agent gives Bugspray the route and describes the user's task, including the layout and interactions the task needs.
+2. The agent reads the most plausible published blueprints and compares their intended use, examples, checklist and alternatives. Bugspray ranks a shortlist using words and previous checks. The agent judges the fit by the task and the page shape it calls for.
+3. For a build, the agent follows the selected blueprint. For an existing-page review, the agent grades the current page against it. For example, Files fits a management collection because people manage saved files. The review checks whether the title, search and results meet that blueprint's expectations.
+4. The agent sends desktop and phone screenshots, visible wording and click-through results. Bugspray checks every point and shows the result under **Screens checked against it**. The review leads with the selected blueprint and why it fits.
 
 Each point comes back as one of three results:
 
@@ -78,7 +78,7 @@ A screen is **ready to hand off** once every required point passes. "Couldn't te
 
 ### When nothing fits
 
-If none of the blueprints fit, the agent can **suggest** one. Suggestions wait in the library until a person reviews them. Edit and publish a suggestion to make it a real blueprint, or archive it.
+If the shortlist has no convincing match, the agent checks the full published library and explains why the closest patterns miss the task. Only then does the agent design a new layout, when the task includes design work. The agent can **suggest** the layout as a blueprint if it solves a recurring problem. A one-off layout goes to review as an exception, with the reason recorded. A review-only task reports the gap and continues applicable design-rule checks. Suggestions become available to agents after a person publishes them.
 
 ### Turn a failed check into an example
 

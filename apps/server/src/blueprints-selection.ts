@@ -10,7 +10,7 @@ import type { BlueprintKind, BlueprintRef, BlueprintScreenRef, BlueprintSelectio
 export type SelectionCandidate = { ref: BlueprintRef; content: ResolvedBlueprintContent; checkedHere: boolean };
 
 export const MAX_CANDIDATES = 3;
-/** Below this share of the purpose's words, nothing fits well enough and the agent may suggest a blueprint. */
+/** Below this ranking threshold, inspect the wider library before deciding whether anything fits. */
 export const FIT_THRESHOLD = 0.25;
 
 const kindWords: Record<BlueprintKind, string[]> = {
@@ -36,7 +36,7 @@ export function words(text: string) {
     .filter(word => word.length > 1 && !stopWords.has(word) && !/^\d+$/.test(word)).map(stem);
 }
 
-export function rankBlueprints(candidates: SelectionCandidate[], input: { screen: BlueprintScreenRef; purpose: string }): BlueprintSelection {
+export function rankBlueprints(candidates: SelectionCandidate[], input: { screen: BlueprintScreenRef; purpose: string; includeLibrary?: boolean }): BlueprintSelection {
   const asked = [...new Set([...words(input.purpose), ...words(input.screen.route)])];
   const phrase = input.purpose.toLowerCase();
   const scored = candidates.map(candidate => {
@@ -65,7 +65,11 @@ export function rankBlueprints(candidates: SelectionCandidate[], input: { screen
   const top = scored.slice(0, MAX_CANDIDATES);
   return {
     candidates: top.map(({ candidate, why }) => ({ blueprint: candidate.ref, useWhen: candidate.content.useWhen, why })),
-    noneFit: !top.length || top[0].score < FIT_THRESHOLD
+    noneFit: !top.length || top[0].score < FIT_THRESHOLD,
+    ...(input.includeLibrary ? {
+      library: candidates.map(({ ref, content }) => ({ blueprint: ref, useWhen: content.useWhen }))
+        .sort((a, b) => a.blueprint.name.localeCompare(b.blueprint.name) || a.blueprint.id.localeCompare(b.blueprint.id))
+    } : {})
   };
 }
 

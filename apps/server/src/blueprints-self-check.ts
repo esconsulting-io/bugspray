@@ -160,7 +160,8 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.equal(revisions[0].changes.length, 6); assert.equal(revisions[0].publishedBy, "Andy");
 
   // Specific versions inherit the parent's published content and add their own.
-  await expectError(editor.create({ requestId: "child-of-draft", start: "specific", parentId: (await editor.create({ requestId: "unpublished", start: "scratch", kind: "list" })).id, name: "Nope" }), 409, "parent_unavailable");
+  const unpublished = await editor.create({ requestId: "unpublished", start: "scratch", kind: "list" });
+  await expectError(editor.create({ requestId: "child-of-draft", start: "specific", parentId: unpublished.id, name: "Nope" }), 409, "parent_unavailable");
   const child = await editor.create({ requestId: "child-1", start: "specific", parentId: listId, name: "Exceptions queue" });
   assert.equal(child.parent?.id, listId); assert.equal(child.draft?.content.checklist.length, 2);
   assert.ok(child.draft?.content.checklist.every(point => point.inheritedFrom?.id === listId));
@@ -231,6 +232,7 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.equal(picked.noneFit, false);
   assert.deepEqual(picked.candidates.map(item => item.blueprint.id).slice(0, 2), [child.id, listId]);
   assert.match(picked.candidates[0].why, /checked against it before/);
+  assert.equal(picked.library, undefined);
   const settings = await agent.select({ screen: { route: "/account/preferences" }, purpose: "People update their notification preferences." });
   assert.equal(settings.candidates[0].blueprint.id, settingsId);
   const nothing = await agent.select({ screen: { route: "/map" }, purpose: "Drivers see live vehicle positions on a map." });
@@ -243,6 +245,12 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.deepEqual(suggestion.draft?.proposal, { screen: { route: "/map", repository: "acme/ops" }, reason: "Nothing fits a full-screen map.", agent: "Coding agent" });
   assert.equal((await reader.list()).suggestionsWaiting, 1);
   assert.deepEqual((await reader.list({ status: "suggested" })).items.map(item => item.id), [suggestion.id]);
+  const library = await agent.select({ screen: { route: "/map" }, purpose: "Drivers see live vehicle positions on a map.", includeLibrary: true });
+  assert.deepEqual(library.candidates, nothing.candidates);
+  assert.equal(library.noneFit, true);
+  assert.ok(library.library?.some(item => item.blueprint.id === child.id && item.blueprint.name === "Exceptions queue"));
+  assert.ok(library.library?.some(item => item.blueprint.id === listId && !library.candidates.some(candidate => candidate.blueprint.id === listId)));
+  assert.ok(library.library?.every(item => ![unpublished.id, suggestion.id].includes(item.blueprint.id)));
   await expectError(agent.submitCheck({ ...evidence, blueprintId: suggestion.id }), 409, "not_published");
   const accepted = await editor.publish(suggestion.id, { requestId: "accept", expectedVersion: 1 });
   assert.equal(accepted.status, "active"); assert.equal((await reader.list()).suggestionsWaiting, 0);
@@ -254,6 +262,8 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   const listVersion = (await reader.get(listId)).version;
   const archived = await editor.archive(listId, { requestId: "archive-list", expectedVersion: listVersion, redirectTo: settingsId });
   assert.equal(archived.status, "archived"); assert.equal(archived.archivedRedirect?.id, settingsId);
+  const afterArchive = await agent.select({ screen, purpose: "Ops staff work through a queue of delivery exceptions one at a time.", includeLibrary: true });
+  assert.ok(afterArchive.library?.every(item => ![listId, child.id].includes(item.blueprint.id)));
   const archivedChild = await reader.get(child.id);
   assert.equal(archivedChild.status, "archived"); assert.equal(archivedChild.archivedRedirect?.id, settingsId);
   assert.ok(!(await agent.select({ screen, purpose: "A queue of delivery exceptions." })).candidates.some(item => [listId, child.id].includes(item.blueprint.id)));
