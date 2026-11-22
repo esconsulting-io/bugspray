@@ -1,6 +1,6 @@
 ---
 name: build-with-blueprints
-description: Pick the approved page shape (blueprint) before building or reshaping a screen, follow its examples and checklist, then have Bugspray check screenshots against it before handoff. Use when creating a new screen or changing a screen's layout, such as a list with details, a settings page, a workspace or a step-by-step flow.
+description: Use before designing a new page, changing a page's layout, or reviewing or grading an existing page. Find the published Bugspray blueprint that fits the user task and layout, then check the rendered page against it. Design a new layout only when the published library has no genuine match.
 ---
 
 # Build with blueprints
@@ -9,19 +9,20 @@ A blueprint is an approved page shape, such as a list with a side panel, a setti
 
 All tools below are on the authenticated hosted Bugspray MCP server.
 
-## Before you build
+## Before designing or grading a page
 
-1. **Select.** Call `select_blueprint` with `screen` and `purpose`.
+1. **Look for a published blueprint first.** Call `select_blueprint` before drafting a layout or assigning a grade.
    - `screen`: `{ route, repository?, file? }`. `route` is the route path, such as `/exceptions`, never a localhost URL. `repository` is `owner/name` from the git `origin`. `file` is the screen's main file, repository-relative.
-   - `purpose`: one sentence saying what the screen is for, such as "Ops staff work through delivery exceptions one at a time."
-   - It returns `candidates` (each with `useWhen` and `why`) and `noneFit`. Pick the candidate whose "Use this when…" matches the screen's task. Do not pick by the name of a component you plan to use.
-2. **If `noneFit` is true**, do not force a near miss. Call `suggest_blueprint` with a new `requestId` (a UUID), the `screen`, a one-sentence `reason` saying why nothing fit, and `content`: a name, kind, a "Use this when…" sentence, a checklist and alternatives, with no examples. A person reviews and publishes it, so build the screen from your proposal and say in your report that its blueprint is waiting for review. Do not call `check_blueprint` against a suggestion; it has no published revision.
-3. **Read it.** Call `get_blueprint` with `{ blueprintId }` for the chosen blueprint. It returns the published revision: `content.useWhen`, `examples` (each `do` or `avoid`, with a caption and an `imageUrl` when it is a real screenshot), `checklist` and `alternatives`. Points marked `inheritedFrom` come from a parent blueprint and apply in full. Note `revisionSequence`.
-4. **Follow it.** Build the screen so every checklist point would be visibly true. Make it look like the `do` examples, not the `avoid` ones. If an alternative's `when` fits the screen better, switch to that blueprint and read it instead.
+   - `purpose`: one sentence naming what the user is trying to do, what they act on and any layout or interaction their task needs. For example, "Ops staff work through delivery exceptions one at a time while keeping the queue in view."
+2. **Decide whether the task and page shape fit.** Use the ranking as a shortlist. Call `get_blueprint` for plausible candidates and compare their published `useWhen`, examples, checklist and alternatives with the task, the role of the page, and the layout and interactions the task requires. A prior check, a matching label, or a component name alone does not establish fit. For example, a page for managing saved files fits a resource management collection even when its current title, search and results are arranged incorrectly. Grade those differences against the blueprint. Points marked `inheritedFrom` apply in full. Record the chosen blueprint, `revisionSequence` and why its shape fits.
+3. **Check the wider library before making an exception.** If the shortlist offers no convincing fit, call `select_blueprint` with `includeLibrary: true` and read any plausible published alternatives. On an older server, use the published Blueprints library in the app. Describe what the closest patterns cannot support. Treat `noneFit` as a ranking signal. If the library is unavailable, report the selection as unverified.
+4. **Follow the decision.**
+   - **Published match:** For a new or reshaped page, design to the chosen layout and checklist. For an existing-page review, check the current page against the same standard. Make changes only within the user's requested scope.
+   - **No genuine match:** When design is in scope, design the layout around the task using the project's UI guidance. If it solves a recurring problem, call `suggest_blueprint` with the screen, why the closest alternatives do not fit, and the proposed name, kind, usage sentence, checklist and alternatives. Use a new request ID and leave examples empty. A reviewer publishes the suggestion before it can be checked. For a one-off layout, record the no-match reason for reviewer approval. In a review-only task, report the gap and continue applicable design-rule checks.
 
-## After you build
+## Check the rendered page
 
-Run the app in your workspace with representative synthetic data (several items, long names, one selected or open item where the blueprint has one). Then collect the evidence the checklist needs. Points have one of four check methods:
+For a build or a review with browser access, run the app with representative synthetic data, including several items, long names and one selected or open item where the blueprint has one. For a screenshot-only review, use the supplied shareable screenshots and leave checks that need more evidence unverified. Points have one of four check methods:
 
 | Method | Bugspray decides from | You send |
 | --- | --- | --- |
@@ -56,18 +57,18 @@ Run the app in your workspace with representative synthetic data (several items,
    - `fail` carries `now` and `shouldBe` in plain words, and `imageId` and `region` when Bugspray can point at the spot.
    - `unverified` carries `reason`, saying which evidence was missing or that Bugspray wasn't sure enough. Collect what it names and check again. Never treat it as a pass.
    - `handoffReady` is true once every required point passed.
-5. **Fix and re-check.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. Each check is stored, and people see the latest one per screen. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks of the same screen. A check is `outdated` once a newer revision of the blueprint is published. If that happens, call `get_blueprint` again and re-check.
+5. **Fix and re-check when editing is in scope.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. For a review-only task, report the current result. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks. A check is `outdated` once a newer revision is published. Read the new revision and re-check.
 6. **Before you hand off, look for a returned check.** Call `list_blueprint_checks` with `{ blueprintId, route, repository }` for your screen. If the latest check has `returned`, a reviewer sent it back: do what `returned.note` says, then call `check_blueprint` again. If it has `movedTo`, a reviewer re-checked the screen against another blueprint: call `get_blueprint` for `movedTo.blueprint.id` and follow that one from now on.
 
 ## Report
 
-Lead with the blueprint's name and revision, the check ID and `handoffReady`. Then list:
+Lead with the blueprint decision and why it fits. For a published match, include the name and revision, the check ID and `handoffReady`. Then list:
 
-- every failed point, as **now → should be**, and what you changed;
+- every failed point, as **now → should be**, and any changes you made;
 - every `unverified` ("couldn't tell") point as open, with its reason, required ones first. Do not restate it as passed or as a change, and do not guess why Bugspray was unsure;
 - interaction points you tried by hand because no probe covers them, marked as your own observation.
 
-If no blueprint fit, say that you suggested one and that it is waiting for review. If the server, the browser or the app is unavailable, report the blocker.
+If no blueprint fit, report which alternatives you considered, the reason they missed, and any proposed layout or exception awaiting review. If the server, browser or app is unavailable, report the blocker.
 
 ## Rules
 
@@ -79,4 +80,4 @@ If no blueprint fit, say that you suggested one and that it is waiting for revie
 
 Copy this directory and `review-ui-before-push` (for the probe helpers) to where your agent loads skills, then connect the hosted Bugspray MCP server as described in `review-ui-before-push/SKILL.md`. A copy does not update itself; recopy both directories from Bugspray's `main` when they change.
 
-For teams adopting this skill, add this instruction to the consuming repository's `AGENTS.md`: **Before building a new screen or changing a screen's layout, run Bugspray's `build-with-blueprints` skill, and report its check result with your handoff.**
+For teams adopting this skill, add this instruction to the consuming repository's `AGENTS.md`: **Before designing a new page, changing its layout or reviewing an existing page, run Bugspray's `build-with-blueprints` skill. Report the blueprint decision and check result with your handoff.**

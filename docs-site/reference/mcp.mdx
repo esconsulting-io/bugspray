@@ -297,13 +297,17 @@ Rule selection is not tied to Acorn. Set the project's `changeDetection` in Sett
 
 ## Build screens from blueprints
 
-A [blueprint](/concepts/blueprints) is an approved page shape that product people publish in Bugspray. Agents select one before building a screen, read it, and submit evidence to be checked against it. The [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) skill walks through the sequence. The tools call the same domain functions as `/api/blueprints`; `apps/shared/blueprints.ts` holds the input schemas and response types. Agents only ever read a blueprint's published revision, never a draft.
+A [blueprint](/concepts/blueprints) is an approved page shape that product people publish in Bugspray. Agents look for a semantic match before designing a new page, changing its layout, or grading an existing page. Then they read the published blueprint and submit evidence to be checked against it. The [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) skill walks through the sequence. The tools and `/api/blueprints` share the same domain functions. See `apps/shared/blueprints.ts` for input schemas and response types.
 
 A screen is `{ route, repository?, file? }`: `route` is the route path such as `/exceptions` (a URL is rejected), `repository` is `owner/name`, and `file` is the screen's main file, repository-relative. Checks are keyed by route and repository.
 
 ### `select_blueprint`
 
-Input: `{ screen, purpose }`, where `purpose` is one sentence on what the screen is for. Returns `{ candidates: [{ blueprint: { id, name, kind }, useWhen, why }], noneFit }`. When `noneFit` is true, nothing fit well enough, and the agent may call `suggest_blueprint`.
+Input is `{ screen, purpose, includeLibrary? }`. Describe the user's task in one sentence, including layout and interaction needs.
+
+The response contains up to three `candidates` with `{ blueprint: { id, name, kind }, useWhen, why }`. `noneFit` means the shortlist fell below the ranking threshold. Compare the task and page shape with the published details from `get_blueprint` before deciding what fits.
+
+If the shortlist has no convincing match, retry with `includeLibrary: true`. This adds `library: [{ blueprint, useWhen }]` with every active, published blueprint, including those outside the shortlist. Check the full library before proposing a different layout.
 
 ### `get_blueprint`
 
@@ -345,7 +349,7 @@ Before handing off, an agent lists the checks for its screen (`{ blueprintId, ro
 
 ### `suggest_blueprint`
 
-Input (`suggestBlueprintSchema`): `{ requestId, screen, reason, content }`, where `reason` says why nothing in the library fit and `content` is a full blueprint without examples. Creates a blueprint with status `suggested` and an agent-origin draft. It has no published revision, so it cannot be selected or checked against until a person publishes it. Agents must not edit, publish or archive blueprints to make their own checks pass.
+Call this after checking the published library and confirming that the closest alternatives miss a requirement of the task. Input is `{ requestId, screen, reason, content }`. Explain the mismatch in `reason` and send the proposed blueprint in `content` with an empty examples list. Bugspray saves an agent suggestion. A person publishes it before agents can select it or submit a check against it.
 
 ## Author blueprints
 

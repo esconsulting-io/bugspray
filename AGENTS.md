@@ -10,6 +10,7 @@
 
 ## UI Review Before Push
 
+- Before designing a new page, changing its layout, or grading an existing page, follow the [Bugspray blueprint skill](plugins/bugspray/skills/build-with-blueprints/SKILL.md) and report the selection decision and check result.
 - Before pushing or handing off a user-facing UI change, follow the [Bugspray UI review skill](plugins/bugspray/skills/review-ui-before-push/SKILL.md) on the affected screen and report the result.
 
 ## Cloud QA Automation Instructions

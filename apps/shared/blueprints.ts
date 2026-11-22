@@ -195,7 +195,9 @@ export type AddBlueprintExample = z.infer<typeof addBlueprintExampleSchema>;
 export const selectBlueprintSchema = z.strictObject({
   screen: blueprintScreenSchema,
   /** What the screen is for, in a sentence: "Ops staff work through delivery exceptions one at a time." */
-  purpose: sentence
+  purpose: sentence,
+  /** Also return the full published library when the shortlist may have missed a suitable shape. */
+  includeLibrary: z.boolean().optional()
 });
 
 export const submitBlueprintCheckSchema = z.strictObject({
@@ -337,13 +339,17 @@ export type BlueprintFailedCheck = BlueprintCheckSummary & { images: BlueprintCh
 /** The latest check per screen, for "Screens checked against it". */
 export type BlueprintScreen = { screen: BlueprintScreenRef; latest: BlueprintCheckSummary; earlierChecks: number };
 
+type BlueprintOption = { blueprint: BlueprintRef; useWhen: string };
+
 export type BlueprintSelection = {
-  candidates: { blueprint: BlueprintRef; useWhen: string; why: string }[];
-  /** True when nothing fit well enough; the agent may call suggest_blueprint. */
+  candidates: (BlueprintOption & { why: string })[];
+  /** True when the ranked suggestions are below the shortlist threshold. */
   noneFit: boolean;
+  /** All active, published blueprints, including those outside the shortlist. */
+  library?: BlueprintOption[];
 };
 
-/** What an agent reads before building: the published revision, resolved, with example image URLs. */
+/** What an agent reads before building or reviewing: the published revision, resolved, with example image URLs. */
 export type AgentBlueprint = {
   id: string; revisionSequence: number;
   /** The blueprint's version, for authoring tools' expectedVersion (it changes with every edit, not only publishes). */
