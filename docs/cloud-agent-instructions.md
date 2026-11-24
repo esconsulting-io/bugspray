@@ -22,6 +22,16 @@ an identity. When both
 consume the whole sweep. Continue discovering newly visible workflows; the map covers known work,
 not every possible workflow in the application.
 
+Before routine rotation, inspect outstanding `followUps` across the profile/origin and unresolved
+obligations in prior run notes. Prioritize authorized restoration of test state, then advance an
+actionable investigation assigned to this automation. Register older free-text obligations through the
+live coverage contract after checking their current state. Each open item needs a stable responsible
+person or automation and a concrete next step. If blocked, check the dependency once and retain the
+blocker and next action; continue safe coverage rather than retrying indefinitely. Close a follow-up
+only with verified restoration, a published finding, or evidence establishing the concern is invalid.
+Keep unresolved items prominent in the final handoff. Rotating areas or passing another check does not
+resolve them. These priorities never authorize shared-data changes.
+
 Start authenticated discovery with the selected profile ID. Preserve the exact `id` returned by
 `start_authenticated_discovery` and pass that value unchanged in the `sessionId` argument to every
 discovery status, browser, evidence, and stop call; never substitute the profile ID. Poll until ready and
