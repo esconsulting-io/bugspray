@@ -13,6 +13,7 @@ export const expectedRemoteMcpToolNames = [
   "create_product_workflow",
   "delete_design_rule",
   "detach_workflow_video",
+  "edit_blueprint",
   "explain_rule_for_trace",
   "get_blueprint",
   "get_design_rule",

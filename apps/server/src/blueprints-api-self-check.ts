@@ -9,7 +9,7 @@ import { jsonRequest } from "./self-check-utils.js";
 
 /** The local server end to end (index.ts wiring, body limits, image routes) and the MCP tools over its HTTP API. */
 
-export const blueprintToolNames = ["select_blueprint", "get_blueprint", "check_blueprint", "list_blueprint_checks", "suggest_blueprint", "add_blueprint_example", "archive_blueprint", "restore_blueprint"];
+export const blueprintToolNames = ["select_blueprint", "get_blueprint", "check_blueprint", "list_blueprint_checks", "suggest_blueprint", "add_blueprint_example", "edit_blueprint", "archive_blueprint", "restore_blueprint"];
 type Result = { isError?: boolean; structuredContent?: unknown };
 const content = (result: Result) => result.structuredContent as Record<string, any>;
 
@@ -52,7 +52,7 @@ export async function checkBlueprintTools(call: (name: string, args?: Record<str
   return { checked, suggested };
 }
 
-/** add_blueprint_example (published straight away, then to the draft), and removing and restoring a blueprint. */
+/** add_blueprint_example (published straight away, then to the draft), edit_blueprint, and removing and restoring a blueprint. */
 async function checkAuthoringTools(call: (name: string, args?: Record<string, unknown>) => Promise<Result>, blueprintId: string, before: AgentBlueprint, suggested: BlueprintDetail) {
   const image = { contentType: "image/png", base64: pngBase64() };
   const ownAvoids = before.content.examples.filter(example => example.verdict === "avoid" && !example.inheritedFrom).length;
@@ -89,6 +89,27 @@ async function checkAuthoringTools(call: (name: string, args?: Record<string, un
   const notImage = await call("add_blueprint_example", { blueprintId, requestId: `example-bad-${blueprintId}`, verdict: "do", caption: "Not a PNG.", image: { contentType: "image/png", base64: "aGVsbG8gd29ybGQ=" } });
   assert.equal(notImage.isError, true); assert.match(content(notImage).error, /not a PNG image/);
 
+  // edit_blueprint rewords and changes the checklist by ID in the draft; agents keep the published wording.
+  const ownPoint = before.content.checklist.find(point => !point.inheritedFrom)!;
+  const draftPending = await call("edit_blueprint", { blueprintId, requestId: `edit-pending-${blueprintId}`, useWhen: "Reworded.", publish: true });
+  assert.equal(draftPending.isError, true); assert.equal(content(draftPending).code, "draft_pending");
+  const edited = content(await call("edit_blueprint", { blueprintId, requestId: `edit-${blueprintId}`,
+    useWhen: "People work through a queue one item at a time and keep the list in view.",
+    points: [{ id: ownPoint.id, text: "The open item stands out in the list." }, { id: "empty-queue", text: "An empty queue says so.", method: "screenshot", required: false }] }));
+  assert.equal(edited.hasDraft, true); assert.equal(edited.useWhen, "People work through a queue one item at a time and keep the list in view.");
+  const reworded = edited.checklist.find((point: { id: string }) => point.id === ownPoint.id);
+  assert.equal(reworded.text, "The open item stands out in the list."); assert.equal(reworded.method, ownPoint.method); assert.equal(reworded.required, ownPoint.required);
+  assert.equal(edited.checklist.at(-1).id, "empty-queue");
+  assert.equal((content(await call("get_blueprint", { blueprintId })) as AgentBlueprint).content.useWhen, before.content.useWhen, "agents never see the draft");
+  const removedPoint = content(await call("edit_blueprint", { blueprintId, requestId: `edit-remove-${blueprintId}`, removePoints: ["empty-queue"] }));
+  assert.ok(!removedPoint.checklist.some((point: { id: string }) => point.id === "empty-queue"));
+  const halfPoint = await call("edit_blueprint", { blueprintId, requestId: `edit-half-${blueprintId}`, points: [{ id: "brand-new", text: "Something." }] });
+  assert.equal(halfPoint.isError, true); assert.match(content(halfPoint).error, /give its text, method and required/);
+  const noExample = await call("edit_blueprint", { blueprintId, requestId: `edit-example-${blueprintId}`, examples: [{ id: "do-missing1", caption: "Nope." }] });
+  assert.equal(noExample.isError, true); assert.match(content(noExample).error, /no example with this ID/);
+  const nothing = await call("edit_blueprint", { blueprintId, requestId: `edit-nothing-${blueprintId}` });
+  assert.equal(nothing.isError, true);
+
   // Removing is archiving: the suggestion leaves the library and restoring brings it back where it was.
   const removed = content(await call("archive_blueprint", { blueprintId: suggested.id, requestId: `remove-${suggested.id}` }));
   assert.equal(removed.status, "archived");
@@ -96,6 +117,13 @@ async function checkAuthoringTools(call: (name: string, args?: Record<string, un
   assert.equal(restored.status, "suggested");
   const stale = await call("archive_blueprint", { blueprintId: suggested.id, requestId: `remove-stale-${suggested.id}`, expectedVersion: removed.version });
   assert.equal(stale.isError, true); assert.equal(content(stale).code, "version_conflict");
+
+  // publish: true publishes the edit straight away; a never-published suggestion has no other edits waiting.
+  const renamed = content(await call("edit_blueprint", { blueprintId: suggested.id, requestId: `edit-publish-${suggested.id}`, expectedVersion: restored.version,
+    name: "Live vehicle map", points: [{ id: "legend", required: false }], publish: true, note: "Renamed." }));
+  assert.equal(renamed.status, "active"); assert.equal(renamed.hasDraft, false); assert.equal(renamed.publishedRevision, 1);
+  const live = content(await call("get_blueprint", { blueprintId: suggested.id })) as AgentBlueprint;
+  assert.equal(live.content.name, "Live vehicle map"); assert.equal(live.content.checklist[0].required, false);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

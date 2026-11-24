@@ -1,12 +1,12 @@
 import { z } from "zod";
 import {
   addBlueprintExampleSchema, archiveBlueprintSchema, blueprintContentSchema, blueprintIdSchema, blueprintCheckIdSchema, blueprintAssetIdSchema, blueprintKindSchema,
-  createBlueprintSchema, discardDraftSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema, returnBlueprintCheckSchema,
+  createBlueprintSchema, discardDraftSchema, editBlueprintSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema, returnBlueprintCheckSchema,
   saveDraftSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
   type BlueprintCheck, type BlueprintCheckSummary, type BlueprintChecksPage, type BlueprintContent, type BlueprintDetail,
   type BlueprintFailedCheck, type BlueprintHealth, type BlueprintJudge, type BlueprintKind, type BlueprintList, type BlueprintPointResult,
   type BlueprintRef, type BlueprintRevision, type BlueprintScreen, type BlueprintScreenRef, type BlueprintSelection, type BlueprintSummary,
-  type BlueprintExample, type CheckOutcome, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
+  type BlueprintExample, type ChecklistPoint, type CheckOutcome, type EditBlueprint, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
 import { base64Url } from "../../shared/crypto.js";
 import { DEFAULT_CLEF_MIN_CONFIDENCE } from "../../shared/design-rule-sets.js";
@@ -17,7 +17,7 @@ import { admitWorkflowMutation, workflowMutationAttempt } from "./catalog-workfl
 import { blueprintAssetKey, checkedImage, type BlueprintAssetStorage } from "./blueprints-assets.js";
 import { blueprintChanges, checklistNeedsRecheck, randomId, resolveContent, starterBlueprintId, storedContent } from "./blueprints-content.js";
 import { rankBlueprints } from "./blueprints-selection.js";
-import { canonicalJson, designRuleHash, parseDesignRules } from "./design-rules-content.js";
+import { canonicalJson, designRuleHash, parseDesignRules, sha256Hex } from "./design-rules-content.js";
 
 /** The catalog caller plus the readable name written to author columns (the principal stays the retry identity). */
 export type BlueprintContext = CatalogContext & { author?: string };
@@ -415,6 +415,20 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
   }
 
   /**
+   * The blueprint's own content an author tool edits: the draft, or the published revision when there is none.
+   * publish is refused while the draft holds other unpublished edits so they are never published by accident.
+   */
+  function editableContent(current: BlueprintRecord, publish: boolean | undefined, action: string, retry: string) {
+    if (current.status === "archived") throw new CatalogError(409, "archived", `Restore this blueprint before ${action}.`);
+    if (publish && current.draft && current.published) {
+      throw new CatalogError(409, "draft_pending", `This blueprint has unpublished draft changes. ${retry} without publish, then review and publish the draft in Bugspray.`);
+    }
+    const own = current.draft?.content ?? current.published?.content;
+    if (!own) throw notFound();
+    return own;
+  }
+
+  /**
    * Field errors for content that names things that do not exist: a parent's point or example ID reused, a point's
    * example or an example's point missing, an unknown or self alternative, an unknown uploaded image.
    */
@@ -539,16 +553,11 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       const type = checkedImage(bytes, input.image.contentType, "image");
       // The receipt hashes the image's digest, not its bytes, and not the asset ID a first attempt generated.
       const { image: _image, ...rest } = input;
-      const hashInput = { ...rest, image: { contentType: type, sha256: await sha256(bytes) } };
+      const hashInput = { ...rest, image: { contentType: type, sha256: await sha256Hex(bytes) } };
       const found = await atVersion(id, input, await designRuleHash({ operation: "add_example", id, input: hashInput }));
       if ("previous" in found) return found.previous;
       const { snap, current } = found;
-      if (current.status === "archived") throw new CatalogError(409, "archived", "Restore this blueprint before adding examples.");
-      if (input.publish && current.draft && current.published) {
-        throw new CatalogError(409, "draft_pending", "This blueprint has unpublished draft changes. Add the example without publish, then review and publish the draft in Bugspray.");
-      }
-      const own = current.draft?.content ?? current.published?.content;
-      if (!own) throw notFound();
+      const own = editableContent(current, input.publish, "adding examples", "Add the example");
       if (input.replaces && !own.examples.some(example => example.id === input.replaces)) {
         throw new CatalogError(400, "validation", "This blueprint has no example of its own with that ID.", { replaces: ["Use the ID of one of this blueprint's own examples (inherited ones can't be replaced here)."] });
       }
@@ -567,6 +576,19 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return edit("add_example", id, input, hashInput, async (latest, latestRecord) => {
         await validateContent(latest, id, latest.parentOf(latestRecord), content);
         return attempt => input.publish ? publishCommands(id, latestRecord, content, input.note, attempt) : draftCommands(id, latestRecord, content, attempt);
+      });
+    },
+    /**
+     * Rewords a blueprint and changes its own checklist without the caller resending its content (the MCP path for
+     * authors). Lands in the draft like addExample, and publish: true is refused the same way while other edits wait.
+     */
+    async editContent(id: string, raw: unknown) {
+      const input = parseDesignRules(editBlueprintSchema, raw);
+      return edit("edit_content", id, input, input, async (snap, current) => {
+        const own = editableContent(current, input.publish, "editing it", "Make the edit");
+        const content = parseDesignRules(blueprintContentSchema, applyEdit(own, snap.parentOf(current)?.content ?? null, input));
+        await validateContent(snap, id, snap.parentOf(current), content);
+        return attempt => input.publish ? publishCommands(id, current, content, input.note, attempt) : draftCommands(id, current, content, attempt);
       });
     },
     /** Archives the blueprint and its specific versions; agents asking for any of them are sent to redirectTo. Dismisses a suggestion. */
@@ -682,7 +704,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       const graded = await grade(snap, found, evidence);
       const assets = await Promise.all(screenshots.map(async ({ shot, bytes, assetId }) => {
         await deps.assets.put(blueprintAssetKey(assetId), bytes, shot.contentType);
-        return { id: assetId, contentType: shot.contentType, size: bytes.byteLength, sha256: await sha256(bytes), key: blueprintAssetKey(assetId) };
+        return { id: assetId, contentType: shot.contentType, size: bytes.byteLength, sha256: await sha256Hex(bytes), key: blueprintAssetKey(assetId) };
       }));
       const checkId = randomId("bpc"), now = new Date().toISOString(), field = (name: string) => `json_extract(j.value, '$.${name}')`;
       const images = screenshots.map(({ shot, assetId }) => ({ imageId: shot.id, assetId, label: shot.label, width: shot.viewport.width, height: shot.viewport.height }));
@@ -767,7 +789,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       await deps.assets.put(key, bytes, type);
       await store.batch([{
         sql: `INSERT INTO blueprint_assets (id, purpose, content_type, byte_size, sha256, storage_key, author, created_at) VALUES (?, 'example', ?, ?, ?, ?, ?, ?)`,
-        values: [id, type, bytes.byteLength, await sha256(bytes), key, author, new Date().toISOString()]
+        values: [id, type, bytes.byteLength, await sha256Hex(bytes), key, author, new Date().toISOString()]
       }]);
       return { assetId: id };
     },
@@ -801,7 +823,46 @@ function toBase64(bytes: Uint8Array) {
   for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
   return btoa(binary);
 }
-async function sha256(bytes: Uint8Array) {
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+
+/** Applies an edit_blueprint change to a blueprint's own content; points and examples it cannot find are field errors. */
+function applyEdit(own: BlueprintContent, parent: BlueprintContent | null, input: EditBlueprint): unknown {
+  const errors: Record<string, string[]> = {};
+  const fail = (field: string, message: string) => (errors[field] ??= []).push(message);
+  const inherited = new Set(parent?.checklist.map(point => point.id)), inheritedExamples = new Set(parent?.examples.map(example => example.id));
+  const removed = new Set(input.removePoints);
+  input.removePoints?.forEach((id, index) => {
+    if (inherited.has(id)) fail(`removePoints.${index}`, "This point comes from the parent blueprint. Remove it there.");
+    else if (!own.checklist.some(point => point.id === id)) fail(`removePoints.${index}`, "This blueprint has no point with this ID.");
+  });
+  let checklist: unknown[] = own.checklist.filter(point => !removed.has(point.id));
+  input.points?.forEach(({ id, ...change }, index) => {
+    if (inherited.has(id)) return fail(`points.${index}.id`, "This point comes from the parent blueprint. Edit it there.");
+    if (removed.has(id)) return fail(`points.${index}.id`, "This point is also being removed.");
+    const existing = own.checklist.find(point => point.id === id);
+    if (!existing && (change.text === undefined || change.method === undefined || change.required === undefined)) {
+      return fail(`points.${index}`, "No point has this ID. To add one, give its text, method and required.");
+    }
+    const { probe, exampleId, ...fields } = change;
+    const point: Record<string, unknown> = { ...existing, id, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) };
+    for (const [key, value] of [["probe", probe], ["exampleId", exampleId]] as const) {
+      if (value === null) delete point[key];
+      else if (value !== undefined) point[key] = value;
+    }
+    // A point that stops being a click-through cannot keep its probe.
+    if (point.method !== "interaction" && probe === undefined) delete point.probe;
+    checklist = existing ? checklist.map(item => (item as ChecklistPoint).id === id ? point : item) : [...checklist, point];
+  });
+  const captions = new Map(input.examples?.map(example => [example.id, example.caption]));
+  input.examples?.forEach(({ id }, index) => {
+    if (inheritedExamples.has(id)) fail(`examples.${index}.id`, "This example comes from the parent blueprint. Edit it there.");
+    else if (!own.examples.some(example => example.id === id)) fail(`examples.${index}.id`, "This blueprint has no example with this ID.");
+  });
+  if (checklist.length > 20) fail("points", "A blueprint holds at most 20 points. Remove one to add another.");
+  const fields = Object.entries(errors);
+  if (fields.length) throw new CatalogError(400, "validation", fields.flatMap(([, messages]) => messages).join(" "), errors);
+  // Examples that showed a removed point stay, no longer tied to it.
+  const examples = own.examples.map(({ pointId, ...example }) => ({
+    ...example, ...(pointId && !removed.has(pointId) ? { pointId } : {}), ...(captions.has(example.id) ? { caption: captions.get(example.id) } : {})
+  }));
+  return { ...own, ...(input.name !== undefined ? { name: input.name } : {}), ...(input.useWhen !== undefined ? { useWhen: input.useWhen } : {}), checklist, examples };
 }
