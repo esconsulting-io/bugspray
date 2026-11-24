@@ -36,6 +36,24 @@ Leave these unset for a local inbox. Configuring credentials alone does not choo
 
 Linear requests issue creation/write access. Slack needs `chat:write`, `files:write`, `channels:read`, `groups:read`, `users:read`, and `users:read.email`. Reconnect existing installations to grant the user permissions required by finding actions. Basic GitHub issue linking uses Issues read/write; linked PR status needs Pull requests read. The optional PR gate additionally needs Checks read/write, Pull requests read/write and Contents read. Grant only the capabilities your installation uses.
 
+### Tenant-owned internal Slack apps
+
+A hosted tenant may use an app created in its own Slack workspace while keeping the shared integration broker. This changes the Slack app registration and credentials; Bugspray still runs on the operator's Cloudflare deployment. The workspace administrator must approve that external service and the requested scopes.
+
+1. Create a separate app named `Bugspray` in the customer's workspace using [Slack's app dashboard](https://api.slack.com/apps). Keep public distribution disabled. The customer should retain an app collaborator who can manage the registration.
+2. Add the six bot scopes listed above, with no user-token scopes or event subscriptions. Set the OAuth redirect URL to `https://<broker-host>/oauth/slack/callback` and enable Interactivity with Request URL `https://<broker-host>/api/integrations/slack/actions`.
+3. Have the workspace administrator review and approve installation. Creating the registration does not grant the bot workspace access.
+4. After deploying broker support, securely configure one broker Worker secret named `BUGSPRAY_SLACK_APP_<TENANT>`; uppercase the tenant slug and replace hyphens with underscores. For tenant `example-corp`, use `BUGSPRAY_SLACK_APP_EXAMPLE_CORP`. Its JSON value contains that app's credentials:
+
+   ```json
+   { "clientId": "<client ID>", "clientSecret": "<client secret>", "signingSecret": "<signing secret>" }
+   ```
+
+   Use the operator's secret manager or Wrangler's secure `secret put` prompt with the exact broker configuration. Never put these values in Git, command arguments, shared app secrets, or the tenant's public manifest. Each tenant has an independent secret entry, so configuring one app does not overwrite another tenant's credentials.
+5. Immediately reconnect Slack from that tenant's Settings, choose the approved channel and invite its bot. Verify a fresh finding, video upload and authorized button action. Check that a tenant using the shared app still works.
+
+Coordinate step 4 with reconnection: the broker immediately selects the tenant-owned app for OAuth and signature checks, while the saved bot token changes only on successful reconnection. Earlier messages from the shared app will no longer authenticate actions for that tenant. Tenants without their own secret continue using the shared app; a malformed tenant secret fails closed with `tenant_slack_app_config_invalid` and does not affect other tenants. This setup requires no new tenant schema or Access bypass.
+
 ### Slack finding actions and cloud fixes
 
 Enable Interactivity in the Slack app and set its Request URL to `https://<broker-host>/api/integrations/slack/actions` for hosted tenants, or `https://<server-host>/api/integrations/slack/actions` for a direct deployment. Store the app's `BUGSPRAY_SLACK_SIGNING_SECRET` in that broker/server's secret configuration. The hosted broker authenticates Slack and routes by its saved workspace-to-tenant mapping; the receiving tenant verifies the broker's signed assertion. No additional public tenant Access bypass is needed: the broker uses its existing Access service token.

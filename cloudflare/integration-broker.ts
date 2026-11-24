@@ -84,6 +84,8 @@ type BrokerBindings = McpGatewayBindings & {
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;
   BUGSPRAY_SLACK_SIGNING_SECRET?: string;
+  // One independently managed JSON secret per tenant-owned Slack app.
+  [key: `BUGSPRAY_SLACK_APP_${string}`]: string | undefined;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
   GITHUB_API_URL?: string;
@@ -386,8 +388,6 @@ async function approvedMergeRiskRepository(env: BrokerBindings, tenant: BrokerTe
 async function forwardSlackAction(request: Request, env: BrokerBindings) {
   const bytes = await readBoundedRequestBody(request, 64 * 1024);
   if (!bytes) return json({ error: "Slack interaction exceeds 64 KiB." }, 413);
-  if (!verifySlackSignature(env.BUGSPRAY_SLACK_SIGNING_SECRET, request.headers.get("x-slack-request-timestamp"),
-    request.headers.get("x-slack-signature"), new Uint8Array(bytes))) return json({ error: "Invalid Slack signature." }, 401);
   let interaction: { team?: { id?: string } };
   try { interaction = JSON.parse(new URLSearchParams(new TextDecoder().decode(bytes)).get("payload") || ""); }
   catch { return json({ error: "Invalid Slack interaction." }, 400); }
@@ -395,6 +395,10 @@ async function forwardSlackAction(request: Request, env: BrokerBindings) {
   const tenant = await first(env.CONTROL_DB, `SELECT t.id, t.public_origin FROM broker_tenants t
     JOIN broker_slack_workspaces s ON s.tenant_id=t.id WHERE s.team_id=? AND t.active=1`, [interaction.team.id]);
   if (!tenant) return json({ error: "Slack workspace is not connected." }, 403);
+  // The unsigned workspace only selects a verifier; nothing is forwarded before its signature passes.
+  const config = slackConfig(env, String(tenant.id));
+  if (!verifySlackSignature(config.signingSecret, request.headers.get("x-slack-request-timestamp"),
+    request.headers.get("x-slack-signature"), new Uint8Array(bytes))) return json({ error: "Invalid Slack signature." }, 401);
   const origin = validatedOrigin(String(tenant.public_origin));
   const { privateKey } = await brokerKeys(env);
   const result = await new SignJWT({ kind: "slack_action", tenantId: tenant.id, interaction })
@@ -414,7 +418,7 @@ async function forwardSlackAction(request: Request, env: BrokerBindings) {
 async function slackAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
   const state = requiredState(body.state);
   const actor = requiredActor(body.actor);
-  const config = slackConfig(env);
+  const config = slackConfig(env, tenant.id);
   const transaction = await createTransaction(env, tenant, "slack", state, actor);
   return json({
     url: slackAuthorizationUrl(config, `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`, transaction)
@@ -445,7 +449,7 @@ async function slackCallback(env: BrokerBindings, url: URL) {
   const transaction = await claimTransaction(env, requiredQuery(url, "state"), "slack");
   if (url.searchParams.get("error")) throw badRequest(`Slack authorization failed: ${url.searchParams.get("error")}.`);
   const connection = await exchangeSlackCode(
-    slackConfig(env),
+    slackConfig(env, transaction.tenantId),
     `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`,
     requiredQuery(url, "code")
   );
@@ -1044,14 +1048,33 @@ async function validateBindings(env: BrokerBindings) {
   await brokerKeys(env);
 }
 
-function slackConfig(env: BrokerBindings) {
+const tenantSlackAppSchema = z.object({
+  clientId: z.string().trim().min(1),
+  clientSecret: z.string().trim().min(1),
+  signingSecret: z.string().trim().min(1)
+}).strict();
+
+/** Selects a tenant-owned app when configured; a malformed secret never falls back to the shared app. */
+function slackConfig(env: BrokerBindings, tenantId?: string) {
+  const key = tenantId ? `BUGSPRAY_SLACK_APP_${tenantId.toUpperCase().replaceAll("-", "_")}` as const : undefined;
+  const value = key ? env[key] : undefined;
+  if (value !== undefined) {
+    let app: z.infer<typeof tenantSlackAppSchema>;
+    try {
+      app = tenantSlackAppSchema.parse(JSON.parse(value));
+    } catch {
+      // Never expose provider credentials through JSON/Zod parse errors.
+      throw new Error("tenant_slack_app_config_invalid");
+    }
+    return { ...readSlackAppConfig({ ...app, apiUrl: env.SLACK_API_URL })!, signingSecret: app.signingSecret };
+  }
   const config = readSlackAppConfig({
     clientId: env.BUGSPRAY_SLACK_CLIENT_ID,
     clientSecret: env.BUGSPRAY_SLACK_CLIENT_SECRET,
     apiUrl: env.SLACK_API_URL
   });
   if (!config) throw new Error("The broker Slack app is not configured.");
-  return config;
+  return { ...config, signingSecret: env.BUGSPRAY_SLACK_SIGNING_SECRET };
 }
 
 function githubConfig(env: BrokerBindings) {
