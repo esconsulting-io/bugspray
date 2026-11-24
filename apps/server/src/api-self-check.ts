@@ -155,15 +155,26 @@ const slackServer = createServer(async (req, res) => {
     });
   }
   if (url.pathname === "/conversations.list" && req.headers.authorization === "Bearer xoxb-test-token") {
+    return sendJson(res, 429, { ok: false, error: "ratelimited" });
+  }
+  if (url.pathname === "/users.conversations" && req.headers.authorization === "Bearer xoxb-test-token") {
+    assert.equal(url.searchParams.get("types"), "public_channel,private_channel");
+    assert.equal(url.searchParams.get("exclude_archived"), "true");
+    if (url.searchParams.get("cursor") === "joined-page-2") {
+      return sendJson(res, 200, {
+        ok: true,
+        channels: [{ id: "CBUGS", name: "bugs", is_private: true, is_archived: false }],
+        response_metadata: { next_cursor: "" }
+      });
+    }
+    assert.equal(url.searchParams.get("cursor"), null);
     return sendJson(res, 200, {
       ok: true,
       channels: [
-        { id: "CGENERAL", name: "general", is_member: true, is_archived: false },
-        { id: "CBUGS", name: "bugs", is_member: true, is_archived: false },
-        { id: "COTHER", name: "other", is_member: false, is_archived: false },
-        { id: "COLD", name: "old", is_member: true, is_archived: true }
+        { id: "CGENERAL", name: "general", is_archived: false },
+        { id: "COLD", name: "old", is_archived: true }
       ],
-      response_metadata: { next_cursor: "" }
+      response_metadata: { next_cursor: "joined-page-2" }
     });
   }
   if (url.pathname === "/chat.postMessage" && req.headers.authorization === "Bearer xoxb-test-token") {
