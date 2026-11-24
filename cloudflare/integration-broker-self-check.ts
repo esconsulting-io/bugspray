@@ -775,10 +775,89 @@ try {
   const slackEnv = { ...env, BUGSPRAY_SLACK_SIGNING_SECRET: slackSecret };
   assert.equal((await broker.fetch!(request(), slackEnv as never, {} as never)).status, 200);
   assert.equal((await broker.fetch!(request("v0=" + "0".repeat(64)), slackEnv as never, {} as never)).status, 401);
-  assert.equal((await broker.fetch!(request(slackSignature, slackBody + "x"), slackEnv as never, {} as never)).status, 401);
+  assert.equal((await broker.fetch!(request(slackSignature, slackBody.replace("UALEX", "UMALLORY")), slackEnv as never, {} as never)).status, 401);
   assert.equal(slackForwarded, 1, "Only signed interactions reach the owning tenant");
   database.prepare("UPDATE broker_tenants SET active=0 WHERE id='abc-corp'").run();
   assert.equal((await broker.fetch!(request(), slackEnv as never, {} as never)).status, 403);
+} finally { globalThis.fetch = originalFetch; }
+
+// Tenant-owned Slack apps use independent credentials through the same authenticated broker routes.
+database.prepare("UPDATE broker_tenants SET active=1 WHERE id='abc-corp'").run();
+const internalTenant = "internal-team";
+const internalToken = "internal-tenant-token-at-least-32-characters";
+const internalOrigin = "https://internal-team.bugspray.io";
+database.prepare("INSERT INTO broker_tenants (id, public_origin, token_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+  .run(internalTenant, internalOrigin, await hashToken(internalToken), now, now);
+const internalApp = { clientId: "internal-client", clientSecret: "internal-client-secret", signingSecret: "internal-signing-secret" };
+const internalEnv = { ...env, BUGSPRAY_SLACK_SIGNING_SECRET: slackSecret, BUGSPRAY_SLACK_APP_INTERNAL_TEAM: JSON.stringify(internalApp) };
+const authorizeSlack = (bindings = internalEnv, tenantId = internalTenant, token = internalToken) => broker.fetch!(
+  new Request(`${env.BUGSPRAY_BROKER_PUBLIC_URL}/internal/slack/authorize`, {
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Bugspray-Tenant": tenantId },
+    body: JSON.stringify({ actor: "owner@example.com", state: "d".repeat(64) })
+  }), bindings as never, {} as never);
+const authorization = await authorizeSlack();
+assert.equal(authorization.status, 200);
+const internalInstallUrl = new URL((await authorization.json() as { url: string }).url);
+assert.equal(internalInstallUrl.searchParams.get("client_id"), internalApp.clientId);
+assert.equal(internalInstallUrl.searchParams.get("redirect_uri"), `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`);
+const sharedAuthorization = await authorizeSlack(internalEnv, "abc-corp", tenantToken);
+assert.equal(new URL((await sharedAuthorization.json() as { url: string }).url).searchParams.get("client_id"), env.BUGSPRAY_SLACK_CLIENT_ID);
+
+let internalExchanges = 0;
+let internalDeliveries = 0;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (url.origin === "https://slack.com") {
+    internalExchanges++;
+    assert.equal(new Headers(init?.headers).get("authorization"), `Basic ${btoa(`${internalApp.clientId}:${internalApp.clientSecret}`)}`);
+    return Response.json({ ok: true, access_token: "internal-bot-token", team: { id: "TINTERNAL", name: "Internal workspace" } });
+  }
+  assert.equal(url.origin, internalOrigin);
+  const { payload: delivered } = await jwtVerify(JSON.parse(String(init?.body)).result, publicKey, {
+    audience: internalOrigin, issuer: env.BUGSPRAY_BROKER_PUBLIC_URL
+  });
+  assert.equal(delivered.tenantId, internalTenant);
+  internalDeliveries++;
+  if (url.pathname.endsWith("/callback")) {
+    assert.equal(delivered.accessToken, "internal-bot-token");
+    return new Response(null, { status: 204 });
+  }
+  assert.equal(delivered.kind, "slack_action");
+  return Response.json({});
+};
+try {
+  const internalCallback = () => new Request(`${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback?${new URLSearchParams({
+    state: internalInstallUrl.searchParams.get("state")!, code: "internal-code"
+  })}`);
+  assert.equal((await broker.fetch!(internalCallback(), internalEnv as never, {} as never)).status, 302);
+  assert.equal(database.prepare("SELECT tenant_id FROM broker_slack_workspaces WHERE team_id='TINTERNAL'").get()?.tenant_id, internalTenant);
+  assert.equal((await broker.fetch!(internalCallback(), internalEnv as never, {} as never)).status, 400);
+  assert.equal(internalExchanges, 1, "A replay cannot exchange a code or deliver credentials twice");
+
+  const internalAction = (secret: string, teamId = "TINTERNAL") => {
+    const body = new URLSearchParams({ payload: JSON.stringify({ type: "block_actions", team: { id: teamId }, user: { id: "UALEX" } }) }).toString();
+    const signature = "v0=" + createHmac("sha256", secret).update(`v0:${slackTimestamp}:${body}`).digest("hex");
+    return new Request(`${env.BUGSPRAY_BROKER_PUBLIC_URL}/api/integrations/slack/actions`, {
+      method: "POST", body, headers: { "Content-Type": "application/x-www-form-urlencoded",
+        "X-Slack-Request-Timestamp": slackTimestamp, "X-Slack-Signature": signature }
+    });
+  };
+  assert.equal((await broker.fetch!(internalAction(internalApp.signingSecret), internalEnv as never, {} as never)).status, 200);
+  assert.equal((await broker.fetch!(internalAction(slackSecret), internalEnv as never, {} as never)).status, 401);
+  assert.equal((await broker.fetch!(internalAction(internalApp.signingSecret, "TSLACK"), internalEnv as never, {} as never)).status, 401);
+  assert.equal(internalDeliveries, 2, "Only the internal OAuth callback and its authenticated action reach the tenant");
+
+  for (const invalid of ["", "not-json", "null", JSON.stringify({ ...internalApp, signingSecret: "" })]) {
+    const invalidEnv = { ...internalEnv, BUGSPRAY_SLACK_APP_INTERNAL_TEAM: invalid };
+    const invalidAuthorization = await authorizeSlack(invalidEnv);
+    assert.equal(invalidAuthorization.status, 500);
+    assert.deepEqual(await invalidAuthorization.json(), { error: "tenant_slack_app_config_invalid" });
+    assert.equal((await broker.fetch!(internalAction(slackSecret), invalidEnv as never, {} as never)).status, 500);
+    assert.equal((await authorizeSlack(invalidEnv, "abc-corp", tenantToken)).status, 200, "An invalid tenant secret cannot disable another tenant");
+  }
+  database.prepare("UPDATE broker_tenants SET active=0 WHERE id=?").run(internalTenant);
+  assert.equal((await broker.fetch!(internalAction(internalApp.signingSecret), internalEnv as never, {} as never)).status, 403);
+  assert.equal(internalDeliveries, 2, "Invalid or inactive configurations never forward interactions");
 } finally { globalThis.fetch = originalFetch; }
 
 database.close();
