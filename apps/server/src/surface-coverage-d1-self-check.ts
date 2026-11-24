@@ -59,6 +59,25 @@ try {
     const second = (await read()).structuredContent as { knownSurfaceCount: number; nextTargets: Array<{ reason: string }> };
     assert.equal(second.knownSurfaceCount, 2);
     assert.deepEqual(new Set(second.nextTargets.map((target) => target.reason)), new Set(["coverage_gap", "recheck"]));
+    const followUp = { expectedVersion: 0, kind: "restoration", status: "open", owner: "accounts-sweep",
+      nextStep: "Restore the CRM ownership setting and verify it after reload." };
+    await record("d1_first", [{ ...entry("restore-owner"), followUp }]);
+    const concurrentUpdates = await Promise.all(["Salesforce sync", "Another active configuration edit"].map((blocker) =>
+      record("d1_second", [{ ...entry("restore-owner"), followUp: { ...followUp, expectedVersion: 1,
+        status: "blocked", blocker } }])));
+    const concurrentResults = concurrentUpdates.map((result) => result.structuredContent as {
+      recorded: number; rejected: Array<{ reason: string; currentVersion: number }>;
+    });
+    assert.equal(concurrentResults.reduce((sum, result) => sum + result.recorded, 0), 1);
+    const conflict = concurrentResults.flatMap((result) => result.rejected);
+    assert.equal(conflict.length, 1);
+    assert.equal(conflict[0].reason, "follow_up_conflict");
+    assert.equal(conflict[0].currentVersion, 2);
+    await record("d1_second", [entry("restore-owner", "verified")]);
+    const outstanding = (await read()).structuredContent as { knownSurfaceCount: number;
+      followUps: Array<{ followUp: { status: string; version: number } }> };
+    assert.equal(outstanding.followUps[0].followUp.status, "blocked");
+    assert.equal(outstanding.followUps[0].followUp.version, 2);
     await db.prepare(`WITH RECURSIVE fillers(n) AS (
       SELECT 0 UNION ALL SELECT n + 1 FROM fillers WHERE n + 1 < ?
     ) INSERT INTO surface_coverage_state
@@ -66,7 +85,7 @@ try {
        first_seen_at, last_attempt_at, depth, outcome)
       SELECT 'filler-' || n, 'd1_profile', 'https://app.example.com', '/accounts/:id',
         'filler-' || n, 'Filler ' || n, '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z',
-        'observed', 'healthy' FROM fillers`).bind(SURFACE_SCOPE_CAPACITY - second.knownSurfaceCount - 1).run();
+        'observed', 'healthy' FROM fillers`).bind(SURFACE_SCOPE_CAPACITY - outstanding.knownSurfaceCount - 1).run();
     const outcomes = await Promise.all([record("d1_second", [entry("last-slot-a")]), record("d1_second", [entry("last-slot-b")])]);
     const results = outcomes.map((result) => result.structuredContent as { recorded: number; rejected: unknown[] });
     assert.equal(results.reduce((sum, result) => sum + result.recorded, 0), 1);
@@ -86,6 +105,10 @@ try {
   proxy = await getPlatformProxy<{ DB: D1Database }>(platformOptions);
   const retained = await proxy.env.DB.prepare("SELECT COUNT(*) AS count FROM surface_coverage_state").first<{ count: number }>();
   assert.equal(retained?.count, SURFACE_SCOPE_CAPACITY, "coverage survives a local D1 runtime restart");
+  const retainedFollowUp = await proxy.env.DB.prepare(`SELECT follow_up, follow_up_version FROM surface_coverage_state
+    WHERE workflow_key = 'restore-owner'`).first<{ follow_up: string; follow_up_version: number }>();
+  assert.equal(JSON.parse(retainedFollowUp!.follow_up).status, "blocked");
+  assert.equal(retainedFollowUp?.follow_up_version, 2, "concurrent follow-up state survives a local D1 runtime restart");
 } finally {
   await proxy.dispose();
   await rm(directory, { recursive: true, force: true });

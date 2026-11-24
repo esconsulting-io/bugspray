@@ -8,6 +8,38 @@ Use `routePrefix` or a short literal `query` over workflow labels/keys to locate
 outside the default recommendation window. Filtered counts describe that view; the 5,000-surface cap
 always applies to the entire profile/origin.
 
+## Outstanding follow-ups
+
+Each read also returns `followUps` and `followUpCount` for the entire profile/origin, independently of
+`routePrefix` and `query`. Restoration obligations come before investigations, then oldest follow-up
+updates first. Use `followUpOwner` to select a responsible person or stable automation ID. Matching
+follow-ups lead `nextTargets` with reason `follow_up`, using at most half its slots so routine gaps and
+rechecks retain a turn. Always inspect `followUps` before choosing a new area.
+
+Use an entry's optional `followUp` to retain `kind` (`restoration` or `investigation`), `owner`, `status`
+(`open`, `blocked`, or `resolved`), and a concrete `nextStep`. A blocked item also requires `blocker`.
+Address authorized restorations first and advance an actionable owned investigation before routine
+rotation. If blocked, record the missing dependency and the next check; do not repeatedly spend the
+whole sweep retrying it. A follow-up never grants permission to change shared data or expand PR scope.
+
+Omitting `followUp` preserves it, even when a later checkpoint reports healthy coverage. Explicit
+resolution requires `depth: verified`, a healthy or finding outcome, and a `resolution` describing the
+verified restoration, published finding, or evidence-based dismissal. Keep unresolved items in the run
+handoff with the responsible person or automation and next action. Older free-text obligations remain
+in their notes; agents should register them explicitly after checking the current state, without
+guessing their status from old wording.
+
+Restoration closure specifically requires a verified healthy restored state; publishing a finding does
+not restore changed data. An unresolved restoration cannot be downgraded to an investigation to close it.
+
+Pass `expectedVersion: 0` to create a follow-up, or the returned `followUp.version` when changing one.
+Updates use an atomic version check and reject older browser evidence. A `follow_up_conflict` includes
+`currentVersion`; reread the current workflow before deciding how to retry. A conflict rejects only that
+entry, and other valid entries still save. One workflow can appear only once in a checkpoint batch that
+changes its follow-up. `forget_surface_coverage` rejects unresolved follow-ups so cleanup cannot silently
+disappear. Migration `0069_surface_follow_ups.sql` preserves existing coverage; apply it before deploying
+the updated MCP/API contract.
+
 Checkpoint each completed workflow with `record_surface_coverage`. Writes inherit a started discovery
 session's pinned origin and last browser-action time. The current record preserves `lastVerifiedAt`
 when a later attempt only observes or exercises the workflow. Coverage is self-reported evidence about
@@ -51,6 +83,7 @@ resolve capacity, and rerun; already imported identities do not multiply.
 
 ```sh
 pnpm exec tsx apps/server/src/surface-coverage-self-check.ts
+pnpm exec tsx apps/server/src/surface-follow-up-self-check.ts
 pnpm exec tsx apps/server/src/surface-coverage-d1-self-check.ts
 ```
 

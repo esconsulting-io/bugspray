@@ -107,6 +107,14 @@ blocker in the run summary.
 The scheduled sweep rotates across areas so repeated runs test different things. This sweep does the
 opposite: it goes where the diff went, every time.
 
+Review outstanding coverage follow-ups for this preview before testing. Prioritize authorized
+restoration of this run's own state and actionable investigations within `<ROUTE_TABLE>`. Keep a stable
+responsible person or automation and a concrete next step; if blocked, retain the dependency and next
+action in coverage and the final handoff. Close follow-ups only with verified restoration, a published
+finding, or evidence establishing the concern is invalid. Another passing check does not resolve them.
+Follow-ups outside `<ROUTE_TABLE>` remain recorded and do not expand this sweep's scope, time box, or
+shared-data permissions.
+
 - Visit every route in `<ROUTE_TABLE>` at least once and confirm it reaches a settled state.
 - Spend the workflow budget in weight order, highest first. Weight is the analysis's estimate of relative
   risk, informed by the finding history already recorded for that route.

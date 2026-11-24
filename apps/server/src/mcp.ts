@@ -132,7 +132,7 @@ const reportingGuide = (reportMissingFeatures = false, includeCoverage = false) 
 
 ${findingBar(reportMissingFeatures)}
 
-${includeCoverage ? "Use get_surface_coverage for the selected profile and exact application origin. Reuse returned workflowKey values; workflowLabel is display text. Recommendations balance coverage_gap work with verified recheck work. Checkpoint each completed workflow with record_surface_coverage, using the discovery session ID. observed means seen, exercised means meaningfully interacted with, and verified means the expected outcome was asserted (healthy or finding). Shallow visits do not refresh lastVerifiedAt. Use route templates; recognizable record IDs are normalized. Report capacity rejections while keeping saved progress and always attempt session cleanup. forget_surface_coverage is only for explicitly confirmed obsolete QA metadata, never for silently making room. Coverage describes known workflows, not complete application coverage or automatic deployment invalidation." : ""}
+${includeCoverage ? "Use get_surface_coverage for the selected profile and exact application origin. Reuse returned workflowKey values; workflowLabel is display text. Recommendations balance coverage_gap work with verified recheck work. Before routine rotation inspect followUps across the entire profile/origin, regardless of route filters; followUpOwner selects a responsible person or stable automation ID. Prioritize authorized restoration obligations, then advance an actionable owned investigation. Register unresolved obligations from prior notes explicitly after checking current state. Record followUp with kind restoration or investigation, owner, status open or blocked, and a concrete nextStep; blocked also requires blocker. Omitting followUp preserves it even on a healthy checkpoint. Resolve only with verified evidence and a resolution explaining restored state, a published finding, or why the concern is invalid. Use expectedVersion 0 to create or the returned followUp.version to update; after follow_up_conflict reread current state before deciding how to retry. Keep blocked items and next actions in the run handoff; check their dependency once and continue safe coverage. Follow-ups never authorize shared-data changes or expanding a PR sweep beyond its route scope. Checkpoint each completed workflow with record_surface_coverage, using the discovery session ID. observed means seen, exercised means meaningfully interacted with, and verified means the expected outcome was asserted (healthy or finding). Shallow visits do not refresh lastVerifiedAt. Use route templates; recognizable record IDs are normalized. Report capacity rejections while keeping saved progress and always attempt session cleanup. forget_surface_coverage is only for explicitly confirmed obsolete QA metadata, never for silently making room. Coverage describes known workflows, not complete application coverage or automatic deployment invalidation." : ""}
 
 Use this sequence:
 
@@ -497,7 +497,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     const reportMissingFeatures = settings.reportMissingFeatures === true;
     return { guide: reportingGuide(reportMissingFeatures, authenticatedDiscovery), reportMissingFeatures };
   };
-  const getCoverage = (input: { profileId: string; applicationUrl?: string; routePrefix?: string; query?: string; limit?: number }) => {
+  const getCoverage = (input: { profileId: string; applicationUrl?: string; routePrefix?: string; query?: string; followUpOwner?: string; limit?: number }) => {
     const params = new URLSearchParams(Object.entries(input)
       .filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]));
     return api(`/surface-coverage?${params}`);
@@ -927,12 +927,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     });
     server.registerTool("get_surface_coverage", {
       title: "Read workflow coverage", inputSchema: surfaceReadSchema, annotations: readOnlyAnnotations,
-      description: "Read one profile/application origin and get balanced incomplete-work and verified-recheck targets. Use routePrefix or query to find and reuse existing workflowKey values before creating new ones. Preview applicationUrl must match the profile allowlist."
+      description: "Read one profile/application origin. Handle outstanding followUps before routine coverage; restoration comes first. followUps and followUpCount span the whole environment regardless of routePrefix/query; followUpOwner optionally selects the responsible person or automation. nextTargets prioritize matching follow-ups while retaining routine gaps and rechecks. Reuse existing workflowKey values. Preview applicationUrl must match the profile allowlist."
     }, async (input) => toolResult(await getCoverage(input)));
     server.registerTool("record_surface_coverage", {
       title: "Checkpoint completed workflows", inputSchema: surfaceRecordSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-      description: "Save each completed workflow using its discovery session ID, stable workflowKey, and display workflowLabel. Writes inherit session scope. A full environment accepts updates and explicitly rejects new identities without aborting saved entries."
+      description: "Save workflows using the exact discovery session ID and stable workflowKey. Omit followUp to preserve it; include it to create/update responsibility, next step, blocker or verified resolution. Use expectedVersion 0 to create, otherwise the current followUp.version. A follow_up_conflict requires rereading current state before deciding how to retry. Resolved requires verified evidence and a resolution. Capacity or follow-up conflicts reject only affected entries; inspect rejected and retain unsaved obligations."
     }, async (input) => toolResult(await changeCoverage("POST", input)));
     server.registerTool("forget_surface_coverage", {
       title: "Forget obsolete QA metadata", inputSchema: surfaceForgetSchema,
