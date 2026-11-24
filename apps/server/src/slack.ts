@@ -64,6 +64,7 @@ export async function exchangeSlackCode(config: SlackAppConfig, redirectUri: str
   };
 }
 
+/** Lists the bot's joined channels without scanning unrelated workspace channels. */
 export async function listSlackChannels(apiUrl: string, accessToken: string): Promise<SlackChannel[]> {
   const channels: SlackChannel[] = [];
   let cursor = "";
@@ -76,13 +77,13 @@ export async function listSlackChannels(apiUrl: string, accessToken: string): Pr
       ...(cursor ? { cursor } : {})
     });
     const body = await slackFetch<{
-      channels?: Array<{ id?: string; name?: string; is_member?: boolean; is_archived?: boolean }>;
+      channels?: Array<{ id?: string; name?: string; is_archived?: boolean }>;
       response_metadata?: { next_cursor?: string };
-    }>(apiUrl, `/conversations.list?${query}`, {
+    }>(apiUrl, `/users.conversations?${query}`, {
       headers: { Authorization: `Bearer ${accessToken}` }
     });
     for (const channel of body.channels || []) {
-      if (channel.id && channel.name && channel.is_member && !channel.is_archived) {
+      if (channel.id && channel.name && !channel.is_archived) {
         channels.push({ id: channel.id, name: channel.name });
       }
     }
