@@ -102,6 +102,7 @@ For probe rules, run Bugspray's canonical probe helpers. They ship inside the `r
 | `keyboard-opens-record` | `keyboardTarget`, `destination` | `record-detail-via-keyboard` |
 | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` | `confirm-dialog`, `target-record` (still present) |
 | `dialog-restores-focus` / `dismiss-returns-focus` | `launcher`, `dialog`, `dismiss` (a locator or `"Escape"`) | `dialog` (closed), `launcher` (focused) / `launcher` only |
+| `redundant-dismissal-controls` | `surface`, `close`, `actions`, `effects`, `reset` | `duplicate-dismissal` (absent) |
 | `disabled-when-unavailable` | `control`, `makeUnavailable` callback | `control-disabled` |
 | `failed-load-shows-error` | `failRequest` (URL glob or RegExp the helper aborts), `load` callback, `errorState`, `emptyState` | `error-state-with-retry` (shown), `empty-state` (not shown) |
 | `no-horizontal-overflow` | `workspace`, optional `width` (default 360) | `workspace-horizontal-scroll` (absent at the narrow width) |
@@ -124,6 +125,14 @@ await client.callTool({ name: "review_ui", arguments: {
   project: "acorn-app", repository: "example-org/acorn-app", change, evidence: await capture.evidence()
 } });
 ```
+
+#### Check for redundant dismissal controls
+
+Use `redundant-dismissal-controls` for a design rule scoped to dialogs, drawers, and panels. A rule can set `probe: { id: "redundant-dismissal-controls", steps: "Compare Close and every peer action from the same draft or operation state." }` and use the helper's canonical expectation.
+
+Supply the designated Close control and the other peer action locators on the same surface. The helper compares the actions from the same URL and the same observable state, then checks where they land and how they affect the work. Button labels do not determine the verdict. Save, Discard, and Cancel work can remain when they change the saved value, draft, or operation state. The helper also distinguishes an action that leaves the surface open or opens another dialog.
+
+Use a disposable fixture with representative unsaved edits or pending work. Reset and open that state before each action. Supply locators for the saved value, draft, or operation status that reveal the relevant consequences, with at least one readable signal before and after clicking Close. Missing signals, mismatched starting states, or an unavailable control can leave the review unverified.
 
 #### Capture copy for judge rules
 

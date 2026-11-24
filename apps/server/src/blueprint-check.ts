@@ -162,6 +162,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "destructive-opens-confirmation": "Bugspray's click-through showed the action didn't ask for confirmation first, or the item was gone before it was confirmed.",
   "dialog-restores-focus": "Bugspray's click-through showed that after closing, the popup stayed open or the keyboard focus didn't go back to what opened it.",
   "dismiss-returns-focus": "Bugspray's click-through showed that after closing, the keyboard focus didn't go back to what opened it.",
+  "redundant-dismissal-controls": "Bugspray's click-through found two controls that dismiss the same surface with the same outcome.",
   "failed-load-shows-error": "Bugspray's click-through made loading fail, and the screen didn't show an error with a way to try again (or showed an empty state instead).",
   "no-horizontal-overflow": "Bugspray's click-through found the screen scrolls sideways at a narrow width.",
   "disabled-when-unavailable": "Bugspray's click-through showed the control stays usable when it shouldn't be."

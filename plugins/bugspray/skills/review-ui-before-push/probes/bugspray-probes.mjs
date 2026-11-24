@@ -54,6 +54,17 @@ export const canonicalProbes = {
         targets: { launcher: "The control that opens the surface.", dialog: "The dialog, drawer or panel.", dismiss: "The control that closes it, or \"Escape\"." },
         expect: [{ observation: "launcher", state: "focused", before: false, after: true }]
     },
+    "redundant-dismissal-controls": {
+        version: 1,
+        targets: {
+            surface: "The single owning dialog, drawer or panel.",
+            close: "Its designated dismissal control.",
+            actions: "Locators for the other visible peer action controls on that same surface, including any that save, discard or cancel work. Use an empty array if Close has no peers.",
+            effects: "Locators for observable consequences, such as draft value, saved value and operation status. At least one must be readable before and after clicking Close; together they must cover the meaningful effects of the actions.",
+            reset: "Callback that restores and opens the same disposable fixture before each action, with the same unsaved draft or pending work when applicable. Arrange state only."
+        },
+        expect: [{ observation: "duplicate-dismissal", state: "present", before: false, after: false }]
+    },
     "failed-load-shows-error": {
         version: 1,
         targets: {
@@ -231,6 +242,28 @@ export async function measureState(locator, state) {
     }
 }
 const INTERACTIVE = "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=switch],[role=checkbox],[role=menuitem],[tabindex]:not([tabindex='-1'])";
+async function readEffectSignals(locators) {
+    const signals = await Promise.all(locators.map(async (locator) => {
+        if (await locator.count() > 1)
+            throw new Error("An effect locator must identify a single signal.");
+        if (!await locator.isVisible())
+            return null;
+        const value = await locator.evaluate(element => {
+            if (element instanceof HTMLInputElement) {
+                return element.type === "checkbox" || element.type === "radio" ? element.checked : element.value;
+            }
+            if (element instanceof HTMLSelectElement)
+                return Array.from(element.selectedOptions, option => option.value);
+            if (element instanceof HTMLTextAreaElement)
+                return element.value;
+            return element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
+        }, undefined, { timeout: 2000 });
+        return value ?? await readVisibleText(locator) ?? null;
+    }));
+    if (signals.every(signal => signal === null))
+        throw new Error("No effect signal was readable.");
+    return JSON.stringify(signals);
+}
 export function createUiReviewProbes(capture, settleMs = 1500) {
     const { page } = capture;
     const settle = () => new Promise(resolve => setTimeout(resolve, settleMs));
@@ -301,6 +334,70 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         ];
         await step(probe, dismiss === "Escape" ? "Press Escape in the open surface" : "Activate the surface's close control", () => dismiss === "Escape" ? page.keyboard.press("Escape") : dismiss.click(), measures);
     }
+    async function compareDismissals({ surface, close, actions, effects, reset }) {
+        const owned = surface.locator(INTERACTIVE);
+        const nested = surface.locator("dialog,[role=dialog],[role=alertdialog]").locator(INTERACTIVE);
+        const dialogs = page.getByRole("dialog").or(page.getByRole("alertdialog"));
+        const snapshot = async (signals) => ({
+            url: page.url(), signals,
+            dialogs: JSON.stringify(await Promise.all((await dialogs.all()).map(dialog => dialog.ariaSnapshot({ timeout: 2000 }))))
+        });
+        async function exercise(control, isClose) {
+            try {
+                await reset();
+                if (await surface.count() !== 1 || !await surface.isVisible()
+                    || await control.count() !== 1 || await owned.and(control).count() !== 1 || await nested.and(control).count() > 0
+                    || !await control.isVisible() || !await control.isEnabled()
+                    || (!isClose && await control.and(close).count() > 0))
+                    return null;
+                const before = await snapshot(await readEffectSignals(effects));
+                await control.click({ timeout: 5000 });
+                await settle();
+                if (await surface.isVisible())
+                    return { before, after: null };
+                return { before, after: await snapshot(await readEffectSignals(effects).catch(() => null)) };
+            }
+            catch {
+                return null;
+            }
+        }
+        const reference = await exercise(close, true);
+        const pureDismissal = reference?.after && reference.before.signals === reference.after.signals;
+        let matched;
+        let incomplete = !pureDismissal;
+        let comparedActions = 0;
+        if (reference?.after && pureDismissal) {
+            for (const control of actions) {
+                const outcome = await exercise(control, false);
+                if (!outcome || JSON.stringify(outcome.before) !== JSON.stringify(reference.before)) {
+                    incomplete = true;
+                    continue;
+                }
+                const after = outcome.after;
+                if (after && after.url === reference.after.url && after.dialogs === reference.after.dialogs) {
+                    if (after.signals === null) {
+                        incomplete = true;
+                        continue;
+                    }
+                    if (after.signals === reference.after.signals)
+                        matched = control;
+                }
+                comparedActions++;
+                if (matched) {
+                    break;
+                }
+            }
+        }
+        await capture.record({
+            id: probeObservationId("redundant-dismissal-controls", "duplicate-dismissal"),
+            action: "Compare the effects of this surface's action controls and its Close control",
+            target: describe(matched ?? surface),
+            state: "present",
+            before: pureDismissal ? false : null,
+            after: matched ? true : incomplete ? null : false,
+            probe: { id: "redundant-dismissal-controls", version: canonicalProbes["redundant-dismissal-controls"].version, facts: { comparedActions } }
+        });
+    }
     const helpers = {
         async "row-opens-record"({ cell, destination, keyboardTarget, cellControl, reset }) {
             const point = await clickNoninteractive(cell);
@@ -321,6 +418,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         ]),
         "dialog-restores-focus": targets => dismissal("dialog-restores-focus", targets),
         "dismiss-returns-focus": targets => dismissal("dismiss-returns-focus", targets),
+        "redundant-dismissal-controls": compareDismissals,
         async "failed-load-shows-error"({ failRequest, load, errorState, emptyState }) {
             let aborted = 0;
             const abort = (route) => { aborted++; return route.abort(); };

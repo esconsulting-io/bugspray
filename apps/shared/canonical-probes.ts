@@ -58,6 +58,17 @@ export const canonicalProbes = {
     targets: { launcher: "The control that opens the surface.", dialog: "The dialog, drawer or panel.", dismiss: "The control that closes it, or \"Escape\"." },
     expect: [{ observation: "launcher", state: "focused", before: false, after: true }]
   },
+  "redundant-dismissal-controls": {
+    version: 1,
+    targets: {
+      surface: "The single owning dialog, drawer or panel.",
+      close: "Its designated dismissal control.",
+      actions: "Locators for the other visible peer action controls on that same surface, including any that save, discard or cancel work. Use an empty array if Close has no peers.",
+      effects: "Locators for observable consequences, such as draft value, saved value and operation status. At least one must be readable before and after clicking Close; together they must cover the meaningful effects of the actions.",
+      reset: "Callback that restores and opens the same disposable fixture before each action, with the same unsaved draft or pending work when applicable. Arrange state only."
+    },
+    expect: [{ observation: "duplicate-dismissal", state: "present", before: false, after: false }]
+  },
   "failed-load-shows-error": {
     version: 1,
     targets: {

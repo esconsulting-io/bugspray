@@ -141,6 +141,38 @@ uiReviewFixtureApp.get("/records/:variant", (req, res) => {
     </dialog>`);
 });
 // Failed load: the working region tells a failed request from an empty result and offers a retry.
+uiReviewFixtureApp.get("/dismissal/:variant", (req, res) => {
+  const duplicate = req.params.variant === "broken";
+  const onlyClose = req.params.variant === "only-close";
+  res.type("html").send(`<!doctype html><title>Delivery preferences</title>
+    <label>Draft delivery schedule <input id="draft" value="Every two weeks"></label>
+    <p>Saved schedule <output id="saved">Weekly</output></p>
+    <p>Delivery status <output id="status">Running</output></p>
+    <dialog id="decision" aria-label="Review delivery changes">
+      <button id="close" aria-label="Close">×</button>
+      ${onlyClose ? "" : `<button id="apply">Apply changes</button>
+      <button id="discard">Discard edits</button>
+      <button id="cancel">Cancel delivery</button>
+      <button id="review">Review recipients</button>
+      <a id="history" href="/details">View delivery history</a>`}
+    </dialog>
+    <dialog id="recipients" aria-label="Confirm recipients">Send to the project team?</dialog>
+    <script>
+      const decision = document.querySelector("#decision");
+      const draft = document.querySelector("#draft");
+      const saved = document.querySelector("#saved");
+      const status = document.querySelector("#status");
+      document.querySelector("#close").onclick = () => decision.close();
+      ${onlyClose ? "" : `document.querySelector("#apply").onclick = () => {
+        ${duplicate ? "" : "saved.textContent = draft.value;"}
+        decision.close();
+      };
+      document.querySelector("#discard").onclick = () => { draft.value = saved.textContent; decision.close(); };
+      document.querySelector("#cancel").onclick = () => { status.textContent = "Canceled"; decision.close(); };
+      document.querySelector("#review").onclick = () => { decision.close(); document.querySelector("#recipients").showModal(); };`}
+      decision.showModal();
+    </script>`);
+});
 uiReviewFixtureApp.get("/api/sources", (_req, res) => res.json([]));
 uiReviewFixtureApp.get("/sources/:variant", (req, res) => {
   const working = req.params.variant === "working";
