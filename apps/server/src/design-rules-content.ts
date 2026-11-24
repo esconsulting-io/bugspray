@@ -47,7 +47,11 @@ export const storedRule = (json: unknown): DesignRule => designRuleSchema.parse(
 export const storedJson = (json: unknown): DesignRule | null => json === null ? null : storedRule(json);
 
 export async function designRuleHash(value: unknown) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalJson(value)));
+  return sha256Hex(new TextEncoder().encode(canonicalJson(value)));
+}
+/** Lowercase hex SHA-256 of bytes. */
+export async function sha256Hex(bytes: Uint8Array) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
 }
 

@@ -18,7 +18,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
 | Local UI review | `list_ui_review_projects`, `get_ui_change_detection`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
 | UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
-| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)); `add_blueprint_example`, `archive_blueprint`, `restore_blueprint` for authors ([author blueprints](#author-blueprints)) |
+| Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)); `add_blueprint_example`, `edit_blueprint`, `archive_blueprint`, `restore_blueprint` for authors ([author blueprints](#author-blueprints)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
@@ -336,6 +336,8 @@ Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell"
 
 Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
 
+When the user asks for a grade, agents report the check (and any `review_ui` results) in the grading format from the `build-with-blueprints` skill's [When asked for a grade](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints/SKILL.md#when-asked-for-a-grade) section: a review boundary, the blueprint result labelled Bugspray check or Manual review, then one section per area with numbered findings labelled by where each rule applies. The `check_blueprint` tool description carries the same format for agents without the skill.
+
 ### `list_blueprint_checks`
 
 Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
@@ -358,6 +360,10 @@ People who own blueprints can curate them from an agent with these tools. They n
 ### `add_blueprint_example`
 
 Input (`addBlueprintExampleSchema` plus `blueprintId`): `{ blueprintId, requestId, expectedVersion?, verdict, caption, image: { contentType, base64 }, pointId?, replaces?, publish?, note? }`. Uploads one screenshot (PNG, JPEG or WebP, at most 2 MiB) as a `do` or `avoid` example with a caption saying what it shows. `pointId` ties it to one checklist point. A blueprint holds at most 3 examples of each kind; pass `replaces` with one of its own example IDs to swap it out in place. The example is saved to the draft (opened from the published revision when there is none) for review in Bugspray. With `publish: true` the draft is published in the same step, so agents see the example at once. That is refused (`draft_pending`) while the draft holds other unpublished edits. Over HTTP this is `POST /api/blueprints/:id/examples`.
+
+### `edit_blueprint`
+
+Input (`editBlueprintSchema` plus `blueprintId`): `{ blueprintId, requestId, expectedVersion?, name?, useWhen?, points?, removePoints?, examples?, publish?, note? }`. Changes a blueprint's own wording and checklist without resending its content. `points` are matched by ID: a known ID changes only the fields given (`text`, `method`, `required`, `probe`, `exampleId`; `null` clears `probe` or `exampleId`), and a new ID adds a point at the end and needs `text`, `method` and `required`. `removePoints` drops points; examples that showed a removed point stay, no longer tied to it. `examples` rewords captions by example ID (`add_blueprint_example` adds or swaps pictures). Points and examples inherited from a parent are edited on the parent. Like `add_blueprint_example`, the change is saved to the draft, and `publish: true` publishes it in the same step unless the draft holds other unpublished edits (`draft_pending`). The result also carries `useWhen` and `checklist`. Over HTTP this is `POST /api/blueprints/:id/edits`.
 
 ### `archive_blueprint` and `restore_blueprint`
 

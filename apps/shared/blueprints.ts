@@ -25,6 +25,7 @@ import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewport
  *   POST   /api/blueprints/:id/archive             archiveBlueprintSchema      → BlueprintDetail (also archives specific versions)
  *   POST   /api/blueprints/:id/restore             restoreBlueprintSchema      → BlueprintDetail
  *   POST   /api/blueprints/:id/examples            addBlueprintExampleSchema   → BlueprintDetail (uploads a screenshot and adds it as an example to the draft; publish: true publishes it)
+ *   POST   /api/blueprints/:id/edits               editBlueprintSchema         → BlueprintDetail (rewords details and checklist points, adds or removes points in the draft; publish: true publishes it)
  *   GET    /api/blueprints/:id/revisions                                       → BlueprintRevision[]
  *   GET    /api/blueprints/:id/screens                                         → BlueprintScreen[] (latest check per screen)
  *   GET    /api/blueprints/:id/checks?route=…&repository=…&limit&cursor        → BlueprintChecksPage
@@ -40,7 +41,8 @@ import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewport
  *
  * MCP tools (same domain functions): select_blueprint, get_blueprint (AgentBlueprint), check_blueprint
  * (submitBlueprintCheckSchema), list_blueprint_checks, suggest_blueprint (suggestBlueprintSchema). Authoring tools
- * for reviewers: add_blueprint_example (addBlueprintExampleSchema), archive_blueprint and restore_blueprint. Returning
+ * for reviewers: add_blueprint_example (addBlueprintExampleSchema), edit_blueprint (editBlueprintSchema), archive_blueprint and
+ * restore_blueprint. Returning
  * and re-checking are reviewer work in the web app; agents read a returned note from list_blueprint_checks.
  */
 
@@ -78,6 +80,8 @@ const distinctIds = (items: { id: string }[]) => new Set(items.map(item => item.
 export const imageRegionSchema = z.strictObject({ x: z.number().min(0), y: z.number().min(0), width: z.number().positive(), height: z.number().positive() });
 export type ImageRegion = z.infer<typeof imageRegionSchema>;
 
+const probeIdSchema = z.enum(Object.keys(canonicalProbes) as [CanonicalProbeId, ...CanonicalProbeId[]]);
+
 export const checklistPointSchema = z.strictObject({
   id: blueprintItemIdSchema,
   /** Something you could see is true or false, e.g. "The open item is highlighted in the list." */
@@ -91,7 +95,7 @@ export const checklistPointSchema = z.strictObject({
    * Interaction points only: the canonical Bugspray probe helper whose stamped run proves this point. Without one the
    * point is always unverified, because no other click-through can stand in for it.
    */
-  probe: z.enum(Object.keys(canonicalProbes) as [CanonicalProbeId, ...CanonicalProbeId[]]).optional()
+  probe: probeIdSchema.optional()
 }).refine(point => point.probe === undefined || point.method === "interaction", { path: ["probe"], message: "Only click-through points name a probe." });
 
 /** What each canonical probe tries, in words a product person can pick from. */
@@ -173,6 +177,8 @@ export const discardDraftSchema = z.strictObject({ requestId: catalogRequestId, 
 export const publishBlueprintSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion, note: z.string().trim().max(400).optional() });
 export const archiveBlueprintSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion, redirectTo: blueprintIdSchema.optional() });
 export const restoreBlueprintSchema = z.strictObject({ requestId: catalogRequestId, expectedVersion: catalogVersion });
+/** An author tool's change lands in the draft; publish: true publishes it in the same step, with an optional revision note. */
+const publishFields = { publish: z.boolean().optional(), note: z.string().trim().max(400).optional() };
 /**
  * Adds one screenshot as a "do" or "avoid" example. It lands in the draft (opened from the published revision when
  * there is none); publish: true publishes the draft in the same step. replaces swaps out one of the blueprint's own
@@ -185,10 +191,36 @@ export const addBlueprintExampleSchema = z.strictObject({
   image: z.strictObject(evidenceImageFields),
   pointId: blueprintItemIdSchema.optional(),
   replaces: blueprintItemIdSchema.optional(),
-  publish: z.boolean().optional(),
-  note: z.string().trim().max(400).optional()
+  ...publishFields
 });
 export type AddBlueprintExample = z.infer<typeof addBlueprintExampleSchema>;
+
+/**
+ * Changes a blueprint's own wording and checklist without resending its content (the MCP path for authors). Points are
+ * matched by ID: a known ID changes only the fields given (null clears probe or exampleId), a new ID adds a point at the
+ * end and needs text, method and required. removePoints drops points and unlinks examples that showed them. Inherited
+ * points are edited on the parent. Lands in the draft like addBlueprintExampleSchema; publish: true publishes it.
+ */
+export const editBlueprintFields = z.strictObject({
+  requestId: catalogRequestId,
+  expectedVersion: catalogVersion,
+  name: name.optional(),
+  useWhen: sentence.optional(),
+  points: z.array(z.strictObject({
+    id: blueprintItemIdSchema,
+    text: sentence.optional(),
+    method: checkMethodSchema.optional(),
+    required: z.boolean().optional(),
+    probe: probeIdSchema.nullable().optional(),
+    exampleId: blueprintItemIdSchema.nullable().optional()
+  })).max(20).refine(distinctIds, "Name each point once.").optional(),
+  removePoints: z.array(blueprintItemIdSchema).max(20).optional(),
+  examples: z.array(z.strictObject({ id: blueprintItemIdSchema, caption: sentence })).max(6).refine(distinctIds, "Name each example once.").optional(),
+  ...publishFields
+});
+export const editBlueprintSchema = editBlueprintFields.refine(input => input.name !== undefined || input.useWhen !== undefined || !!input.points?.length || !!input.removePoints?.length || !!input.examples?.length,
+  "Say what to change: name, useWhen, points, removePoints or examples.");
+export type EditBlueprint = z.infer<typeof editBlueprintSchema>;
 
 // ── Agent inputs ────────────────────────────────────────────────────────────
 

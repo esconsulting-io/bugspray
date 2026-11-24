@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
-  addBlueprintExampleSchema, blueprintIdSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
+  addBlueprintExampleSchema, blueprintIdSchema, editBlueprintFields, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
   type AgentBlueprint, type BlueprintDetail
 } from "../../shared/blueprints.js";
 import { catalogRequestId, catalogVersion } from "../../shared/catalog.js";
@@ -13,7 +13,13 @@ const authoring = "Authoring tool for people who own blueprints (reviewer role);
 const retry = "Reuse requestId (and the same expectedVersion) when retrying. expectedVersion is the blueprint's version from get_blueprint or a previous authoring call; when omitted, the current version is read first. A version_conflict means someone else changed it: re-read and decide again.";
 const requestId = catalogRequestId.describe("A new UUID for this change; reuse it only to retry the same change.");
 const expectedVersion = catalogVersion.optional().describe("The blueprint version you last read (get_blueprint returns it). Omit to use the current version.");
-const flow = "Start with select_blueprint before designing a new screen or grading an existing one. Read the published blueprint that fits the user's task and the layout and interactions it needs, then use check_blueprint to grade the rendered screen.";
+const flow = "Start with select_blueprint before designing a new screen or grading an existing one. Read the published blueprint that fits the user's task and the layout and interactions it needs, then use check_blueprint to grade the rendered screen. When asked for a grade, report it in the grading format check_blueprint describes.";
+/** How agents present a grade of a screen against its blueprint and design rules (also in build-with-blueprints' SKILL.md). */
+const gradingReport = "When the user asks for a grade, return a short review organized by what each rule applies to, from the actual evidence and the applicable blueprint and design rules. " +
+  "1) Review boundary: in one or two sentences name the screen and the part graded, how it sits in the larger UI, and any distinct areas (such as a report tab inside a tabbed page, or a settings editor opened from a table row). " +
+  "2) A heading \"[Blueprint name] — Bugspray check\" when a published blueprint was checked with check_blueprint, or \"— Manual review\" for a grade against a documented contract. State the overall result and its basis; mark any material point you could not complete Unverified and say what evidence is missing. Summarize what passed in one or two sentences, then number blueprint-level failures. " +
+  "3) A heading \"[Section name] — Pass, Fail or Unverified\" for each relevant section, with numbered findings: **the issue a user experiences** (Applies to …), then bullets: what you observed with a link to the evidence, each proposed change in its own bullet (naming the owner — the app, a shared component or a blueprint — when useful, and saying when a rule is proposed), and one short bullet on how to verify. " +
+  "The parentheses only say where the rule applies, in plain labels such as (Applies to all reports), (Applies to all charts), (Applies to charts in reports) or (Applies to settings sections in reports). A passing section gets one numbered entry with a short bullet on what was verified. Report each issue once, at the level that owns the fix (a failure owned by a section or component goes under it), and lead with the issues that most affect users.";
 
 /** Blueprints for agents, over the same HTTP API the Blueprints pages use. */
 export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
@@ -33,7 +39,7 @@ export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
 
   server.registerTool("check_blueprint", {
     title: "Check a finished screen against its blueprint",
-    description: `${flow} Send 1–4 screenshots (base64 PNG, JPEG or WebP, at most 2 MiB each, with the viewport they were taken at; include one at most 480px wide when the blueprint has phone points), the visible text for wording points, and probe-stamped observations from Bugspray's canonical probe helpers for interaction points (unstamped ones are ignored). Each checklist point comes back pass, fail (with now and shouldBe, and where it shows in which image) or unverified (with the missing evidence as reason): missing evidence is never a pass, and your own say-so never passes a point. handoffReady is true when every required point passed. The check is stored with its screenshots for the blueprint's owners and shows on the blueprint's Screens list; it comes back with returned null (set later if a reviewer sends it back) and movedTo null. ${handoff}`,
+    description: `${flow} Send 1–4 screenshots (base64 PNG, JPEG or WebP, at most 2 MiB each, with the viewport they were taken at; include one at most 480px wide when the blueprint has phone points), the visible text for wording points, and probe-stamped observations from Bugspray's canonical probe helpers for interaction points (unstamped ones are ignored). Each checklist point comes back pass, fail (with now and shouldBe, and where it shows in which image) or unverified (with the missing evidence as reason): missing evidence is never a pass, and your own say-so never passes a point. handoffReady is true when every required point passed. The check is stored with its screenshots for the blueprint's owners and shows on the blueprint's Screens list; it comes back with returned null (set later if a reviewer sends it back) and movedTo null. ${handoff} ${gradingReport}`,
     inputSchema: submitBlueprintCheckSchema, annotations: { readOnlyHint: false, openWorldHint: true }
   }, input => catalogMcpCall(() => send("POST", "/blueprint-checks", input)));
 
@@ -52,6 +58,13 @@ export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
     inputSchema: addBlueprintExampleSchema.extend({ blueprintId, expectedVersion }), annotations: { readOnlyHint: false, destructiveHint: false }
   }, ({ blueprintId: id, expectedVersion: version, ...input }) => catalogMcpCall(async () =>
     authorView(await send("POST", `/blueprints/${encodeURIComponent(id)}/examples`, { ...input, expectedVersion: version ?? await currentVersion(id) }) as BlueprintDetail)));
+
+  server.registerTool("edit_blueprint", {
+    title: "Reword a blueprint or change its checklist",
+    description: `${authoring} Changes a blueprint's own wording and checklist without resending the rest: name, useWhen, points and example captions. points are matched by ID (get_blueprint lists them): a known ID changes only the fields you pass (probe or exampleId null clears it); a new ID adds a point at the end and needs text, method and required. removePoints drops points; examples that showed a removed point stay, no longer tied to it. examples rewords captions by example ID (add_blueprint_example adds or swaps pictures). Points and examples marked inheritedFrom belong to the parent blueprint: edit them there. It is saved to the blueprint's draft for review in Bugspray; publish: true publishes it right away, so agents see it at once (refused while the draft holds other unpublished edits). Published checks of screens are not re-run; a new revision marks them outdated. Returns the blueprint's new version, its checklist and examples. ${retry}`,
+    inputSchema: editBlueprintFields.extend({ blueprintId, expectedVersion }), annotations: { readOnlyHint: false, destructiveHint: false }
+  }, ({ blueprintId: id, expectedVersion: version, ...input }) => catalogMcpCall(async () =>
+    authorView(await send("POST", `/blueprints/${encodeURIComponent(id)}/edits`, { ...input, expectedVersion: version ?? await currentVersion(id) }) as BlueprintDetail)));
 
   server.registerTool("archive_blueprint", {
     title: "Remove (archive) a blueprint",
@@ -90,13 +103,15 @@ function agentView(detail: BlueprintDetail): AgentBlueprint {
   return { id: detail.id, revisionSequence: detail.published.sequence, version: detail.version, content: detail.published.content };
 }
 
-/** What an authoring tool returns: the new version, where the blueprint stands and the examples people and agents will see. */
+/** What an authoring tool returns: the new version, where the blueprint stands and the wording, checklist and examples people and agents will see. */
 function authorView(detail: BlueprintDetail) {
   const shown = detail.draft?.content ?? detail.published?.content;
   return {
     id: detail.id, name: shown?.name ?? null, status: detail.status, version: detail.version,
     publishedRevision: detail.published?.sequence ?? null, hasDraft: !!detail.draft,
     archivedRedirect: detail.archivedRedirect,
+    useWhen: shown?.useWhen ?? null,
+    checklist: (shown?.checklist ?? []).map(({ inheritedFrom, ...point }) => ({ ...point, ...(inheritedFrom ? { inheritedFrom } : {}) })),
     examples: (shown?.examples ?? []).map(({ id, verdict, caption, pointId, imageUrl, inheritedFrom }) =>
       ({ id, verdict, caption, ...(pointId ? { pointId } : {}), imageUrl, ...(inheritedFrom ? { inheritedFrom } : {}) }))
   };

@@ -10,7 +10,7 @@ import { designRuleRequestContext } from "./design-rule-routes.js";
 type Route = CatalogRoute<Blueprints, "GET" | "POST" | "PUT" | "DELETE">;
 
 /** Every JSON blueprint route (the image routes are separate: they carry bytes, not JSON). */
-export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|examples|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+(?:\/(?:return|recheck))?)?|blueprint-selection|blueprint-suggestions)\/?$/;
+export const blueprintRoutePattern = /^\/api\/(?:blueprints(?:\/[^/]+(?:\/(?:draft|publish|archive|restore|examples|edits|revisions|screens|checks|failed-checks))?)?|blueprint-checks(?:\/[^/]+(?:\/(?:return|recheck))?)?|blueprint-selection|blueprint-suggestions)\/?$/;
 export const blueprintAssetRoutePattern = /^\/api\/blueprint-assets(?:\/[^/]+)?\/?$/;
 /** Four 2 MiB screenshots in base64 plus text and observations (also the limit for one example screenshot). */
 export const BLUEPRINT_CHECK_BODY_LIMIT = "12mb";
@@ -29,6 +29,7 @@ const routes: Route[] = [
   { pattern: /^blueprints\/([^/]+)\/archive$/, methods: { POST: write((b, [id], body) => b.archive(id, body)) } },
   { pattern: /^blueprints\/([^/]+)\/restore$/, methods: { POST: write((b, [id], body) => b.restore(id, body)) } },
   { pattern: /^blueprints\/([^/]+)\/examples$/, methods: { POST: write((b, [id], body) => b.addExample(id, body)) } },
+  { pattern: /^blueprints\/([^/]+)\/edits$/, methods: { POST: write((b, [id], body) => b.editContent(id, body)) } },
   { pattern: /^blueprints\/([^/]+)\/revisions$/, methods: { GET: fixed((b, [id]) => b.revisions(id)) } },
   { pattern: /^blueprints\/([^/]+)\/screens$/, methods: { GET: fixed((b, [id]) => b.screens(id)) } },
   { pattern: /^blueprints\/([^/]+)\/checks$/, methods: { GET: read((b, [id], query) => b.checks(id, query)) } },

@@ -176,6 +176,14 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
     [["open-item", listId], ["phone", listId], ["count", null], ["skipped", null]]);
   assert.deepEqual((await reader.get(listId)).children.map(item => item.id), [child.id]);
 
+  // edit_blueprint's path: inherited points and examples are edited on the parent; unknown IDs are field errors.
+  const inheritedEdit = await expectError(editor.editContent(child.id, { requestId: "child-edit-inherited", expectedVersion: 3,
+    points: [{ id: "open-item", text: "Reworded." }], removePoints: ["phone", "nope"] }), 400, "validation");
+  assert.deepEqual(Object.keys(inheritedEdit.fieldErrors!).sort(), ["points.0.id", "removePoints.0", "removePoints.1"]);
+  assert.match(inheritedEdit.message, /comes from the parent blueprint\. Edit it there/);
+  await expectError(editor.editContent(child.id, { requestId: "child-edit-stale", expectedVersion: 2, name: "Queue" }), 409, "version_conflict");
+  await expectError(reader.editContent(child.id, { requestId: "child-edit-reader", expectedVersion: 3, name: "Queue" }), 403);
+
   // Checks: graded against the resolved published revision; screenshots stored; unknown or skipped points are unverified.
   engine.outcomes.set("open-item", "fail");
   const screen = { route: "/exceptions", repository: "acme/ops", file: "src/exceptions.tsx" };

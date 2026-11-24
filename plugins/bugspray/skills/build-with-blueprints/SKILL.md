@@ -62,6 +62,8 @@ For a build or a review with browser access, run the app with representative syn
 
 ## Report
 
+### Handoff after a build
+
 Lead with the blueprint decision and why it fits. For a published match, include the name and revision, the check ID and `handoffReady`. Then list:
 
 - every failed point, as **now → should be**, and any changes you made;
@@ -70,9 +72,38 @@ Lead with the blueprint decision and why it fits. For a published match, include
 
 If no blueprint fit, report which alternatives you considered, the reason they missed, and any proposed layout or exception awaiting review. If the server, browser or app is unavailable, report the blocker.
 
+### When asked for a grade
+
+Grade the requested UI and return a short review organized by what each rule applies to. Use the actual review evidence (the `check_blueprint` result, and `review_ui` when design rules were checked) and the applicable blueprint and design rules. This replaces the handoff report above and `review_ui`'s feedback layout for a grading request. Keep the check ID and `traceId` at the end as technical details.
+
+**Review boundary**
+
+In one or two sentences, name the screen and the part you graded. Explain how it sits inside the larger UI and identify any distinct areas, such as a report tab inside a tabbed page or a settings editor opened from a table row.
+
+**[Blueprint name] — [Bugspray check or Manual review]**
+
+State the overall result and the basis for it. Use a Bugspray blueprint grade when a published blueprint was actually checked with `check_blueprint`. Label a grade against a documented contract (no published match, or no check run) as manual. Mark any material check you could not complete as Unverified and say what evidence is missing; every `unverified` point and its `reason` belongs here or under its section.
+
+Summarize what passed in one or two sentences. Put blueprint-level failures in a numbered list. A failure owned by a section or component belongs under that section or component below.
+
+**[Section name] — [Pass, Fail, or Unverified]**
+
+Use a separate heading for each relevant section. Within it, number the findings and use this format:
+
+```markdown
+1. **[Describe the issue a user experiences]** (Applies to [where the rule applies])
+   * State what you observed and link to the evidence when available.
+   * List each proposed change in its own bullet. Name the owner when useful, such as the app, a shared component, or a blueprint.
+   * Explain how to verify the change in one short bullet.
+```
+
+Put the issue in bold. Use the parentheses only to say where the rule applies. Use plain labels like (Applies to all reports), (Applies to all charts), (Applies to charts in reports), or (Applies to settings sections in reports). Work the label out from the blueprint and the design rule's scope (its rule set and `appliesTo`), not from the screen you happened to grade. If a rule is proposed, say so in the change bullet.
+
+For a passing section, use a numbered entry with a short bullet describing what was verified. Report each issue once, at the level that owns the fix. Lead with the issues that most affect users.
+
 ## Rules
 
-- Never edit, publish or archive a blueprint to make your own check pass (the authoring tools `add_blueprint_example`, `archive_blueprint` and `restore_blueprint` are for blueprint owners), and never drop a point from the evidence to avoid it. If a point seems wrong for this screen, say so in your report and let the blueprint's owner decide.
+- Never edit, publish or archive a blueprint to make your own check pass (the authoring tools `add_blueprint_example`, `edit_blueprint`, `archive_blueprint` and `restore_blueprint` are for blueprint owners), and never drop a point from the evidence to avoid it. If a point seems wrong for this screen, say so in your report and let the blueprint's owner decide.
 - Never pass a point on your own say-so. Only Bugspray's check decides pass or fail.
 - Use synthetic or approved shareable data in screenshots. Screenshots sent to `check_blueprint` are stored with the check and shown to people.
 
