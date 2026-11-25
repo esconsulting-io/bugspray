@@ -389,13 +389,23 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       }
     },
     async "drawer-header-scroll-fade"({ header, scroller }) {
-      if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches)) return;
-      if (!await header.isVisible() || !await scroller.isVisible()) return;
+      const probeId = "drawer-header-scroll-fade";
+      const definition = canonicalProbes[probeId];
+      const unmeasured = async (reason: string) => {
+        for (const { observation, state } of definition.expect) {
+          await capture.record({
+            id: probeObservationId(probeId, observation), action: "Measure the drawer header fade", target: describe(header),
+            state, before: null, after: null, probe: { id: probeId, version: definition.version, facts: { reason } },
+          });
+        }
+      };
+      if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches)) return unmeasured("Forced colors are active.");
+      if (!await header.isVisible() || !await scroller.isVisible()) return unmeasured("The header or scroll viewport is hidden.");
       const initial = await scroller.evaluate(element => ({
         top: element.scrollTop,
         max: element.scrollHeight - element.clientHeight,
       }), undefined, { timeout: 1000 });
-      if (initial.max <= 0) return;
+      if (initial.max <= 0) return unmeasured("The drawer body has no vertical overflow.");
 
       const fade = header.locator("[data-acorn-header-fade]");
       const scrollTo = (top: number) => scroller.evaluate((element, offset) => {
@@ -403,15 +413,47 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       }, top, { timeout: 1000 });
       let atTop = true;
       const measure = async () => {
-        const top = await scroller.evaluate(element => element.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
-        if (top === null || (atTop ? top !== 0 : top <= 0) || !await header.isVisible()) return null;
+        const viewport = await scroller.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          const left = box.left + element.clientLeft;
+          return { scrollTop: element.scrollTop, left, right: left + element.clientWidth, top: box.top + element.clientTop };
+        }, undefined, { timeout: 1000 }).catch(() => null);
+        if (!viewport || (atTop ? viewport.scrollTop !== 0 : viewport.scrollTop <= 0) || !await header.isVisible()) return null;
         const edge = await header.evaluate(element => element.getBoundingClientRect().bottom, undefined, { timeout: 1000 });
-        return fade.evaluateAll((segments, edge) => segments.some(segment => {
+        return fade.evaluateAll((segments, { edge, viewport }) => segments.some(segment => {
           const box = segment.getBoundingClientRect();
-          return box.width > 0 && box.height > 0 && Math.abs(box.top - edge) <= 1
-            && segment.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
-            && getComputedStyle(segment).backgroundImage.startsWith("linear-gradient(");
-        }), edge);
+          if (Math.abs(box.top - edge) > 1 || box.top > viewport.top + 1 || box.bottom <= viewport.top
+            || Math.min(box.right, viewport.right) <= Math.max(box.left, viewport.left)
+            || !segment.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+          let visibleTop = Math.max(box.top, viewport.top);
+          let visibleBottom = box.bottom;
+          for (let ancestor: Element | null = segment; ancestor;) {
+            const root = ancestor.getRootNode();
+            ancestor = ancestor.assignedSlot ?? ancestor.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+            if (!ancestor || getComputedStyle(ancestor).overflowY === "visible") continue;
+            const clipTop = ancestor.getBoundingClientRect().top + ancestor.clientTop;
+            visibleTop = Math.max(visibleTop, clipTop);
+            visibleBottom = Math.min(visibleBottom, clipTop + ancestor.clientHeight);
+            if (visibleBottom <= visibleTop) return false;
+          }
+          const prefix = "linear-gradient(";
+          const image = getComputedStyle(segment).backgroundImage;
+          if (!image.startsWith(prefix)) return false;
+          const stops = image.slice(prefix.length, -1).matchAll(/(?:^|,)\s*([a-z][\w-]*\([^()]*\)|#[0-9a-f]+|[a-z]+)(?=\s|,|$)/gi);
+          const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+          if (!context) return false;
+          let firstAlpha: number | undefined;
+          let lastAlpha: number | undefined;
+          for (const [, color] of stops) {
+            if (!CSS.supports("color", color)) continue;
+            context.clearRect(0, 0, 1, 1);
+            context.fillStyle = color;
+            context.fillRect(0, 0, 1, 1);
+            lastAlpha = context.getImageData(0, 0, 1, 1).data[3];
+            firstAlpha ??= lastAlpha;
+          }
+          return firstAlpha !== undefined && firstAlpha > 0 && lastAlpha === 0;
+        }), { edge, viewport });
       };
 
       try {
@@ -419,11 +461,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           await scrollTo(0);
           await settle();
         }
-        await step("drawer-header-scroll-fade", "Scroll the drawer body below its header", async () => {
+        await step(probeId, "Scroll the drawer body below its header", async () => {
           await scrollTo(Math.ceil(initial.max / 2));
           atTop = false;
         }, [{ observation: "fade-after-scroll", locator: header, measure }]);
-        await step("drawer-header-scroll-fade", "Return the drawer body to the top", async () => {
+        await step(probeId, "Return the drawer body to the top", async () => {
           await scrollTo(0);
           atTop = true;
         }, [{ observation: "fade-after-return-to-top", locator: header, measure }]);

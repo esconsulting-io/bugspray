@@ -284,15 +284,23 @@ try {
   });
   assert.deepEqual(fadeSelection.tiers.probe.map(rule => [rule.id, rule.instructions.probeId, rule.instructions.canonical]),
     [[fadeRule.id, "drawer-header-scroll-fade", true]]);
+  const capture = createUiReviewCapture(page, "Edit Priority", "drawer-fade");
+  const fadeProbe = createUiReviewProbes(capture, 60);
   for (const [variant, expected] of [
-    ["working", "pass"], ["missing", "fail"], ["always-on", "fail"], ["unpainted", "fail"],
-    ["fits", "unverified"], ["forced-colors", "unverified"]
+    ["working", "pass"], ["fits", "unverified"], ["missing", "fail"], ["always-on", "fail"],
+    ["unpainted", "fail"], ["transparent", "fail"], ["opaque", "fail"],
+    ["outside-body", "fail"], ["clipped", "fail"], ["forced-colors", "unverified"]
   ]) {
+    const backgrounds: Record<string, string> = {
+      unpainted: "none",
+      transparent: "linear-gradient(rgba(240, 240, 240, 0), transparent)",
+      opaque: "linear-gradient(white, white)",
+    };
     await page.emulateMedia({ forcedColors: variant === "forced-colors" ? "active" : "none" });
     await page.setContent(`<style>
-      header { position: relative; height: 32px; z-index: 1; }
+      header { position: relative; height: 32px; z-index: 1; overflow: ${variant === "clipped" ? "hidden" : "visible"}; }
       [data-acorn-header-fade] { position: absolute; top: 100%; width: 100%; height: 16px;
-        background: ${variant === "unpainted" ? "none" : "linear-gradient(white, transparent)"}; }
+        left: ${variant === "outside-body" ? "100%" : "0"}; background: ${backgrounds[variant] ?? "linear-gradient(white, transparent)"}; }
       #body { height: 100px; overflow: auto; }
     </style>
     <section role="dialog">
@@ -309,8 +317,7 @@ try {
     }
     if (variant === "working") await scroller.evaluate(element => { element.scrollTop = 20; });
 
-    const capture = createUiReviewCapture(page, "Edit Priority", "drawer-fade");
-    await createUiReviewProbes(capture, 60).run("drawer-header-scroll-fade", { header: page.locator("header"), scroller });
+    await fadeProbe.run("drawer-header-scroll-fade", { header: page.locator("header"), scroller });
     const graded = await tool<{ results: { verdict: string }[] }>("review_ui", {
       project: "acorn-app", evidence: await capture.evidence(), ruleIds: [fadeRule.id], manifests: fadeManifests
     });

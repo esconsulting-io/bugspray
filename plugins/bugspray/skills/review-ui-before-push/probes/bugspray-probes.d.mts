@@ -160,7 +160,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "drawer-header-scroll-fade": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly header: "The header container of one open Acorn drawer.";
             readonly scroller: "The drawer body's visible vertical scroll viewport, including a nested viewport when it owns scrolling.";

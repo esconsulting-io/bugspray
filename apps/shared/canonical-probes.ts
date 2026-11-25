@@ -88,7 +88,7 @@ export const canonicalProbes = {
     expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
   },
   "drawer-header-scroll-fade": {
-    version: 1,
+    version: 2,
     targets: {
       header: "The header container of one open Acorn drawer.",
       scroller: "The drawer body's visible vertical scroll viewport, including a nested viewport when it owns scrolling."
