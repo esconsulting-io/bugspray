@@ -87,6 +87,17 @@ export const canonicalProbes = {
     targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
     expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
   },
+  "drawer-header-scroll-fade": {
+    version: 2,
+    targets: {
+      header: "The header container of one open Acorn drawer.",
+      scroller: "The drawer body's visible vertical scroll viewport, including a nested viewport when it owns scrolling."
+    },
+    expect: [
+      { observation: "fade-after-scroll", state: "visible", before: false, after: true },
+      { observation: "fade-after-return-to-top", state: "visible", before: true, after: false }
+    ]
+  },
   "disabled-when-unavailable": {
     version: 1,
     targets: { control: "The control whose action becomes unavailable.", makeUnavailable: "An arrangement callback that puts the app in the unavailable state (no measurement)." },

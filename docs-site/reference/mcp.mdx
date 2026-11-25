@@ -106,6 +106,9 @@ For probe rules, run Bugspray's canonical probe helpers. They ship inside the `r
 | `disabled-when-unavailable` | `control`, `makeUnavailable` callback | `control-disabled` |
 | `failed-load-shows-error` | `failRequest` (URL glob or RegExp the helper aborts), `load` callback, `errorState`, `emptyState` | `error-state-with-retry` (shown), `empty-state` (not shown) |
 | `no-horizontal-overflow` | `workspace`, optional `width` (default 360) | `workspace-horizontal-scroll` (absent at the narrow width) |
+| `drawer-header-scroll-fade` | `header` and the actual vertical `scroller` of an open Acorn drawer | `fade-after-scroll` (shown), `fade-after-return-to-top` (hidden) |
+
+Run the drawer fade helper with an overflowing drawer in a standard color mode. A drawer whose content fits or a browser in forced-colors mode yields an unverified result for this scroll check.
 
 ```ts
 import { createUiReviewCapture, createUiReviewProbes } from "<review-ui-before-push skill>/probes/bugspray-probes.mjs";
