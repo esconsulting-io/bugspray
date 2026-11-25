@@ -159,6 +159,24 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "drawer-header-scroll-fade": {
+        readonly version: 1;
+        readonly targets: {
+            readonly header: "The header container of one open Acorn drawer.";
+            readonly scroller: "The drawer body's visible vertical scroll viewport, including a nested viewport when it owns scrolling.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "fade-after-scroll";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "fade-after-return-to-top";
+            readonly state: "visible";
+            readonly before: true;
+            readonly after: false;
+        }];
+    };
     readonly "disabled-when-unavailable": {
         readonly version: 1;
         readonly targets: {
@@ -310,6 +328,10 @@ type Targets = {
     "no-horizontal-overflow": {
         workspace: Locator;
         width?: number;
+    };
+    "drawer-header-scroll-fade": {
+        header: Locator;
+        scroller: Locator;
     };
     "disabled-when-unavailable": {
         control: Locator;

@@ -83,6 +83,17 @@ export const canonicalProbes = {
         targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
         expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
     },
+    "drawer-header-scroll-fade": {
+        version: 1,
+        targets: {
+            header: "The header container of one open Acorn drawer.",
+            scroller: "The drawer body's visible vertical scroll viewport, including a nested viewport when it owns scrolling."
+        },
+        expect: [
+            { observation: "fade-after-scroll", state: "visible", before: false, after: true },
+            { observation: "fade-after-return-to-top", state: "visible", before: true, after: false }
+        ]
+    },
     "disabled-when-unavailable": {
         version: 1,
         targets: { control: "The control whose action becomes unavailable.", makeUnavailable: "An arrangement callback that puts the app in the unavailable state (no measurement)." },
@@ -447,6 +458,53 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             finally {
                 if (original)
                     await page.setViewportSize(original);
+            }
+        },
+        async "drawer-header-scroll-fade"({ header, scroller }) {
+            if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches))
+                return;
+            if (!await header.isVisible() || !await scroller.isVisible())
+                return;
+            const initial = await scroller.evaluate(element => ({
+                top: element.scrollTop,
+                max: element.scrollHeight - element.clientHeight,
+            }), undefined, { timeout: 1000 });
+            if (initial.max <= 0)
+                return;
+            const fade = header.locator("[data-acorn-header-fade]");
+            const scrollTo = (top) => scroller.evaluate((element, offset) => {
+                element.scrollTo({ top: offset, behavior: "instant" });
+            }, top, { timeout: 1000 });
+            let atTop = true;
+            const measure = async () => {
+                const top = await scroller.evaluate(element => element.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
+                if (top === null || (atTop ? top !== 0 : top <= 0) || !await header.isVisible())
+                    return null;
+                const edge = await header.evaluate(element => element.getBoundingClientRect().bottom, undefined, { timeout: 1000 });
+                return fade.evaluateAll((segments, edge) => segments.some(segment => {
+                    const box = segment.getBoundingClientRect();
+                    return box.width > 0 && box.height > 0 && Math.abs(box.top - edge) <= 1
+                        && segment.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+                        && getComputedStyle(segment).backgroundImage.startsWith("linear-gradient(");
+                }), edge);
+            };
+            try {
+                if (initial.top !== 0) {
+                    await scrollTo(0);
+                    await settle();
+                }
+                await step("drawer-header-scroll-fade", "Scroll the drawer body below its header", async () => {
+                    await scrollTo(Math.ceil(initial.max / 2));
+                    atTop = false;
+                }, [{ observation: "fade-after-scroll", locator: header, measure }]);
+                await step("drawer-header-scroll-fade", "Return the drawer body to the top", async () => {
+                    await scrollTo(0);
+                    atTop = true;
+                }, [{ observation: "fade-after-return-to-top", locator: header, measure }]);
+            }
+            finally {
+                if (await scroller.isVisible())
+                    await scrollTo(initial.top);
             }
         },
         "disabled-when-unavailable": ({ control, makeUnavailable }) => step("disabled-when-unavailable", "Put the app in the unavailable state", makeUnavailable, [{ observation: "control-disabled", locator: control }])

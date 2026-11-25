@@ -177,6 +177,7 @@ type Targets = {
   };
   "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
+  "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
 };
 export type ProbeTargets = Targets;
@@ -385,6 +386,49 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]);
       } finally {
         if (original) await page.setViewportSize(original);
+      }
+    },
+    async "drawer-header-scroll-fade"({ header, scroller }) {
+      if (await page.evaluate(() => matchMedia("(forced-colors: active)").matches)) return;
+      if (!await header.isVisible() || !await scroller.isVisible()) return;
+      const initial = await scroller.evaluate(element => ({
+        top: element.scrollTop,
+        max: element.scrollHeight - element.clientHeight,
+      }), undefined, { timeout: 1000 });
+      if (initial.max <= 0) return;
+
+      const fade = header.locator("[data-acorn-header-fade]");
+      const scrollTo = (top: number) => scroller.evaluate((element, offset) => {
+        element.scrollTo({ top: offset, behavior: "instant" });
+      }, top, { timeout: 1000 });
+      let atTop = true;
+      const measure = async () => {
+        const top = await scroller.evaluate(element => element.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
+        if (top === null || (atTop ? top !== 0 : top <= 0) || !await header.isVisible()) return null;
+        const edge = await header.evaluate(element => element.getBoundingClientRect().bottom, undefined, { timeout: 1000 });
+        return fade.evaluateAll((segments, edge) => segments.some(segment => {
+          const box = segment.getBoundingClientRect();
+          return box.width > 0 && box.height > 0 && Math.abs(box.top - edge) <= 1
+            && segment.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+            && getComputedStyle(segment).backgroundImage.startsWith("linear-gradient(");
+        }), edge);
+      };
+
+      try {
+        if (initial.top !== 0) {
+          await scrollTo(0);
+          await settle();
+        }
+        await step("drawer-header-scroll-fade", "Scroll the drawer body below its header", async () => {
+          await scrollTo(Math.ceil(initial.max / 2));
+          atTop = false;
+        }, [{ observation: "fade-after-scroll", locator: header, measure }]);
+        await step("drawer-header-scroll-fade", "Return the drawer body to the top", async () => {
+          await scrollTo(0);
+          atTop = true;
+        }, [{ observation: "fade-after-return-to-top", locator: header, measure }]);
+      } finally {
+        if (await scroller.isVisible()) await scrollTo(initial.top);
       }
     },
     "disabled-when-unavailable": ({ control, makeUnavailable }) =>

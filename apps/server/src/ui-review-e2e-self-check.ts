@@ -268,6 +268,56 @@ try {
       assert.match(graded.feedback.text, /Two controls close the same surface with the same outcome/);
     }
   }
+
+  const fadeRule = {
+    id: "standalone/drawer-headers-fade-on-scroll",
+    summary: "Fade the bottom of the drawer header when the body is scrolled.",
+    source: "layout.md#drawer-headers",
+    priority: "P2",
+    enforcement: "probe",
+    probe: { id: "drawer-header-scroll-fade", steps: "Scroll the open drawer body and return to the top." }
+  };
+  const fadeManifests = [{ repository: fixtureManifestSource.repository,
+    content: JSON.stringify({ version: 1, owner: "acorn-ui", rules: [fadeRule] }) }];
+  const fadeSelection = await tool<{ tiers: { probe: Selected[] } }>("select_ui_rules", {
+    project: "acorn-app", change, manifests: fadeManifests
+  });
+  assert.deepEqual(fadeSelection.tiers.probe.map(rule => [rule.id, rule.instructions.probeId, rule.instructions.canonical]),
+    [[fadeRule.id, "drawer-header-scroll-fade", true]]);
+  for (const [variant, expected] of [
+    ["working", "pass"], ["missing", "fail"], ["always-on", "fail"], ["unpainted", "fail"],
+    ["fits", "unverified"], ["forced-colors", "unverified"]
+  ]) {
+    await page.emulateMedia({ forcedColors: variant === "forced-colors" ? "active" : "none" });
+    await page.setContent(`<style>
+      header { position: relative; height: 32px; z-index: 1; }
+      [data-acorn-header-fade] { position: absolute; top: 100%; width: 100%; height: 16px;
+        background: ${variant === "unpainted" ? "none" : "linear-gradient(white, transparent)"}; }
+      #body { height: 100px; overflow: auto; }
+    </style>
+    <section role="dialog">
+      <header>Edit Priority${variant === "missing" ? "" : `<span data-acorn-header-fade ${variant === "always-on" ? "" : "hidden"}></span>`}</header>
+      <div id="body"><div style="height: ${variant === "fits" ? 50 : 360}px">Choices</div></div>
+    </section>`);
+    const scroller = page.locator("#body");
+    if (variant !== "always-on" && variant !== "missing") {
+      await page.evaluate(() => {
+        const body = document.querySelector("#body")!;
+        const fade = document.querySelector<HTMLElement>("[data-acorn-header-fade]")!;
+        body.addEventListener("scroll", () => { fade.hidden = body.scrollTop === 0; });
+      });
+    }
+    if (variant === "working") await scroller.evaluate(element => { element.scrollTop = 20; });
+
+    const capture = createUiReviewCapture(page, "Edit Priority", "drawer-fade");
+    await createUiReviewProbes(capture, 60).run("drawer-header-scroll-fade", { header: page.locator("header"), scroller });
+    const graded = await tool<{ results: { verdict: string }[] }>("review_ui", {
+      project: "acorn-app", evidence: await capture.evidence(), ruleIds: [fadeRule.id], manifests: fadeManifests
+    });
+    assert.equal(graded.results[0]?.verdict, expected, variant);
+    assert.equal(await scroller.evaluate(element => element.scrollTop), variant === "working" ? 20 : 0, variant);
+  }
+
   console.log(JSON.stringify({ change, selected: tierIds, verdicts }, null, 2));
   console.log("ui review end-to-end self-check passed");
 } finally {
