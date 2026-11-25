@@ -60,8 +60,8 @@ export function registerBlueprintTools(server: McpServer, api: CatalogMcpApi) {
     authorView(await send("POST", `/blueprints/${encodeURIComponent(id)}/examples`, { ...input, expectedVersion: version ?? await currentVersion(id) }) as BlueprintDetail)));
 
   server.registerTool("edit_blueprint", {
-    title: "Reword a blueprint or change its checklist",
-    description: `${authoring} Changes a blueprint's own wording and checklist without resending the rest: name, useWhen, points and example captions. points are matched by ID (get_blueprint lists them): a known ID changes only the fields you pass (probe or exampleId null clears it); a new ID adds a point at the end and needs text, method and required. removePoints drops points; examples that showed a removed point stay, no longer tied to it. examples rewords captions by example ID (add_blueprint_example adds or swaps pictures). Points and examples marked inheritedFrom belong to the parent blueprint: edit them there. It is saved to the blueprint's draft for review in Bugspray; publish: true publishes it right away, so agents see it at once (refused while the draft holds other unpublished edits). Published checks of screens are not re-run; a new revision marks them outdated. Returns the blueprint's new version, its checklist and examples. ${retry}`,
+    title: "Reword a blueprint or change its checklist and alternatives",
+    description: `${authoring} Changes a blueprint's own wording, checklist and alternative links without resending the rest: name, useWhen, points, example captions and alternatives. points are matched by ID (get_blueprint lists them): a known ID changes only the fields you pass (probe or exampleId null clears it); a new ID adds a point at the end and needs text, method and required. removePoints drops points; examples that showed a removed point stay, no longer tied to it. examples rewords captions by example ID (add_blueprint_example adds or swaps pictures). alternatives links other published blueprints as { blueprintId, when } (when says when to use that one instead); a blueprint already linked gets the new when, and removeAlternatives unlinks blueprints by ID. Points, examples and alternatives marked inheritedFrom belong to the parent blueprint: edit them there. It is saved to the blueprint's draft for review in Bugspray; publish: true publishes it right away, so agents see it at once (refused while the draft holds other unpublished edits). Published checks of screens are not re-run; a new revision marks them outdated. Returns the blueprint's new version, its checklist, examples and alternatives. ${retry}`,
     inputSchema: editBlueprintFields.extend({ blueprintId, expectedVersion }), annotations: { readOnlyHint: false, destructiveHint: false }
   }, ({ blueprintId: id, expectedVersion: version, ...input }) => catalogMcpCall(async () =>
     authorView(await send("POST", `/blueprints/${encodeURIComponent(id)}/edits`, { ...input, expectedVersion: version ?? await currentVersion(id) }) as BlueprintDetail)));
@@ -112,6 +112,8 @@ function authorView(detail: BlueprintDetail) {
     archivedRedirect: detail.archivedRedirect,
     useWhen: shown?.useWhen ?? null,
     checklist: (shown?.checklist ?? []).map(({ inheritedFrom, ...point }) => ({ ...point, ...(inheritedFrom ? { inheritedFrom } : {}) })),
+    alternatives: (shown?.alternatives ?? []).map(({ when, blueprintId, blueprint, inheritedFrom }) =>
+      ({ when, blueprintId, name: blueprint?.name ?? null, ...(inheritedFrom ? { inheritedFrom } : {}) })),
     examples: (shown?.examples ?? []).map(({ id, verdict, caption, pointId, imageUrl, inheritedFrom }) =>
       ({ id, verdict, caption, ...(pointId ? { pointId } : {}), imageUrl, ...(inheritedFrom ? { inheritedFrom } : {}) }))
   };

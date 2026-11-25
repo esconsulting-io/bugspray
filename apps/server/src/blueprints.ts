@@ -824,7 +824,7 @@ function toBase64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-/** Applies an edit_blueprint change to a blueprint's own content; points and examples it cannot find are field errors. */
+/** Applies an edit_blueprint change to a blueprint's own content; points, examples and alternatives it cannot find are field errors. */
 function applyEdit(own: BlueprintContent, parent: BlueprintContent | null, input: EditBlueprint): unknown {
   const errors: Record<string, string[]> = {};
   const fail = (field: string, message: string) => (errors[field] ??= []).push(message);
@@ -857,12 +857,26 @@ function applyEdit(own: BlueprintContent, parent: BlueprintContent | null, input
     if (inheritedExamples.has(id)) fail(`examples.${index}.id`, "This example comes from the parent blueprint. Edit it there.");
     else if (!own.examples.some(example => example.id === id)) fail(`examples.${index}.id`, "This blueprint has no example with this ID.");
   });
+  const inheritedAlternatives = new Set(parent?.alternatives.map(alternative => alternative.blueprintId));
+  const unlinked = new Set(input.removeAlternatives);
+  input.removeAlternatives?.forEach((blueprintId, index) => {
+    if (inheritedAlternatives.has(blueprintId)) fail(`removeAlternatives.${index}`, "This alternative comes from the parent blueprint. Remove it there.");
+    else if (!own.alternatives.some(alternative => alternative.blueprintId === blueprintId)) fail(`removeAlternatives.${index}`, "This blueprint has no alternative linking to that blueprint.");
+  });
+  let alternatives = own.alternatives.filter(alternative => !unlinked.has(alternative.blueprintId));
+  input.alternatives?.forEach((link, index) => {
+    if (inheritedAlternatives.has(link.blueprintId)) return fail(`alternatives.${index}.blueprintId`, "This alternative comes from the parent blueprint. Edit it there.");
+    if (unlinked.has(link.blueprintId)) return fail(`alternatives.${index}.blueprintId`, "This alternative is also being removed.");
+    alternatives = alternatives.some(alternative => alternative.blueprintId === link.blueprintId)
+      ? alternatives.map(alternative => alternative.blueprintId === link.blueprintId ? link : alternative) : [...alternatives, link];
+  });
   if (checklist.length > 20) fail("points", "A blueprint holds at most 20 points. Remove one to add another.");
+  if (alternatives.length > 6) fail("alternatives", "A blueprint links at most 6 alternatives. Remove one to add another.");
   const fields = Object.entries(errors);
   if (fields.length) throw new CatalogError(400, "validation", fields.flatMap(([, messages]) => messages).join(" "), errors);
   // Examples that showed a removed point stay, no longer tied to it.
   const examples = own.examples.map(({ pointId, ...example }) => ({
     ...example, ...(pointId && !removed.has(pointId) ? { pointId } : {}), ...(captions.has(example.id) ? { caption: captions.get(example.id) } : {})
   }));
-  return { ...own, ...(input.name !== undefined ? { name: input.name } : {}), ...(input.useWhen !== undefined ? { useWhen: input.useWhen } : {}), checklist, examples };
+  return { ...own, ...(input.name !== undefined ? { name: input.name } : {}), ...(input.useWhen !== undefined ? { useWhen: input.useWhen } : {}), checklist, examples, alternatives };
 }
