@@ -110,6 +110,22 @@ export declare const canonicalProbes: {
             readonly after: true;
         }];
     };
+    readonly "redundant-dismissal-controls": {
+        readonly version: 1;
+        readonly targets: {
+            readonly surface: "The single owning dialog, drawer or panel.";
+            readonly close: "Its designated dismissal control.";
+            readonly actions: "Locators for the other visible peer action controls on that same surface, including any that save, discard or cancel work. Use an empty array if Close has no peers.";
+            readonly effects: "Locators for observable consequences, such as draft value, saved value and operation status. At least one must be readable before and after clicking Close; together they must cover the meaningful effects of the actions.";
+            readonly reset: "Callback that restores and opens the same disposable fixture before each action, with the same unsaved draft or pending work when applicable. Arrange state only.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "duplicate-dismissal";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "failed-load-shows-error": {
         readonly version: 1;
         readonly targets: {
@@ -277,6 +293,13 @@ type Targets = {
         launcher: Locator;
         dialog: Locator;
         dismiss: Locator | "Escape";
+    };
+    "redundant-dismissal-controls": {
+        surface: Locator;
+        close: Locator;
+        actions: readonly Locator[];
+        effects: readonly Locator[];
+        reset: () => Promise<void>;
     };
     "failed-load-shows-error": {
         failRequest: string | RegExp;

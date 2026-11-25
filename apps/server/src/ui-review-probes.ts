@@ -172,6 +172,9 @@ type Targets = {
   "destructive-opens-confirmation": { trigger: Locator; confirmation: Locator; targetRecord: Locator };
   "dialog-restores-focus": { launcher: Locator; dialog: Locator; dismiss: Locator | "Escape" };
   "dismiss-returns-focus": { launcher: Locator; dialog: Locator; dismiss: Locator | "Escape" };
+  "redundant-dismissal-controls": {
+    surface: Locator; close: Locator; actions: readonly Locator[]; effects: readonly Locator[]; reset: () => Promise<void>;
+  };
   "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
@@ -179,6 +182,24 @@ type Targets = {
 export type ProbeTargets = Targets;
 
 const INTERACTIVE = "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=switch],[role=checkbox],[role=menuitem],[tabindex]:not([tabindex='-1'])";
+
+async function readEffectSignals(locators: readonly Locator[]) {
+  const signals = await Promise.all(locators.map(async locator => {
+    if (await locator.count() > 1) throw new Error("An effect locator must identify a single signal.");
+    if (!await locator.isVisible()) return null;
+    const value = await locator.evaluate(element => {
+      if (element instanceof HTMLInputElement) {
+        return element.type === "checkbox" || element.type === "radio" ? element.checked : element.value;
+      }
+      if (element instanceof HTMLSelectElement) return Array.from(element.selectedOptions, option => option.value);
+      if (element instanceof HTMLTextAreaElement) return element.value;
+      return element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
+    }, undefined, { timeout: 2000 });
+    return value ?? await readVisibleText(locator) ?? null;
+  }));
+  if (signals.every(signal => signal === null)) throw new Error("No effect signal was readable.");
+  return JSON.stringify(signals);
+}
 
 export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) {
   const { page } = capture;
@@ -253,6 +274,68 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       () => dismiss === "Escape" ? page.keyboard.press("Escape") : dismiss.click(), measures);
   }
 
+  async function compareDismissals({ surface, close, actions, effects, reset }: Targets["redundant-dismissal-controls"]) {
+    const owned = surface.locator(INTERACTIVE);
+    const nested = surface.locator("dialog,[role=dialog],[role=alertdialog]").locator(INTERACTIVE);
+    const dialogs = page.getByRole("dialog").or(page.getByRole("alertdialog"));
+    const snapshot = async (signals: string | null) => ({
+      url: page.url(), signals,
+      dialogs: JSON.stringify(await Promise.all((await dialogs.all()).map(dialog => dialog.ariaSnapshot({ timeout: 2000 }))))
+    });
+    async function exercise(control: Locator, isClose: boolean) {
+      try {
+        await reset();
+        if (await surface.count() !== 1 || !await surface.isVisible()
+          || await control.count() !== 1 || await owned.and(control).count() !== 1 || await nested.and(control).count() > 0
+          || !await control.isVisible() || !await control.isEnabled()
+          || (!isClose && await control.and(close).count() > 0)) return null;
+        const before = await snapshot(await readEffectSignals(effects));
+        await control.click({ timeout: 5000 });
+        await settle();
+        if (await surface.isVisible()) return { before, after: null };
+        return { before, after: await snapshot(await readEffectSignals(effects).catch(() => null)) };
+      } catch {
+        return null;
+      }
+    }
+
+    const reference = await exercise(close, true);
+    const pureDismissal = reference?.after && reference.before.signals === reference.after.signals;
+    let matched: Locator | undefined;
+    let incomplete = !pureDismissal;
+    let comparedActions = 0;
+    if (reference?.after && pureDismissal) {
+      for (const control of actions) {
+        const outcome = await exercise(control, false);
+        if (!outcome || JSON.stringify(outcome.before) !== JSON.stringify(reference.before)) {
+          incomplete = true;
+          continue;
+        }
+        const after = outcome.after;
+        if (after && after.url === reference.after.url && after.dialogs === reference.after.dialogs) {
+          if (after.signals === null) {
+            incomplete = true;
+            continue;
+          }
+          if (after.signals === reference.after.signals) matched = control;
+        }
+        comparedActions++;
+        if (matched) {
+          break;
+        }
+      }
+    }
+    await capture.record({
+      id: probeObservationId("redundant-dismissal-controls", "duplicate-dismissal"),
+      action: "Compare the effects of this surface's action controls and its Close control",
+      target: describe(matched ?? surface),
+      state: "present",
+      before: pureDismissal ? false : null,
+      after: matched ? true : incomplete ? null : false,
+      probe: { id: "redundant-dismissal-controls", version: canonicalProbes["redundant-dismissal-controls"].version, facts: { comparedActions } }
+    });
+  }
+
   const helpers: { [P in CanonicalProbeId]: (targets: Targets[P]) => Promise<void> } = {
     async "row-opens-record"({ cell, destination, keyboardTarget, cellControl, reset }) {
       const point = await clickNoninteractive(cell);
@@ -276,6 +359,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       ]),
     "dialog-restores-focus": targets => dismissal("dialog-restores-focus", targets),
     "dismiss-returns-focus": targets => dismissal("dismiss-returns-focus", targets),
+    "redundant-dismissal-controls": compareDismissals,
     async "failed-load-shows-error"({ failRequest, load, errorState, emptyState }) {
       let aborted = 0;
       const abort = (route: { abort: () => Promise<void> }) => { aborted++; return route.abort(); };

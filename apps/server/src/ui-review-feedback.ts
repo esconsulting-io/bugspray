@@ -61,6 +61,7 @@ const probeFailures: Record<string, string> = {
   "dialog-restores-focus.dialog": "The dialog stays open after it is dismissed.",
   "dialog-restores-focus.launcher": "When the dialog closes, focus does not return to the control that opened it.",
   "dismiss-returns-focus.launcher": "When the surface closes, focus does not return to the control that opened it.",
+  "redundant-dismissal-controls.duplicate-dismissal": "Two controls close the same surface with the same outcome.",
   "failed-load-shows-error.error-state-with-retry": "When loading fails, no error with a retry action appears.",
   "failed-load-shows-error.empty-state": "When loading fails, the empty state appears as if there were no data.",
   "no-horizontal-overflow.workspace-horizontal-scroll": "On a narrow screen the workspace scrolls sideways.",
@@ -72,6 +73,7 @@ const probeFixes: Record<string, string> = {
   "destructive-opens-confirmation": "Ask for confirmation before the action runs: name what will be affected, say whether it can be undone, and offer Cancel.",
   "dialog-restores-focus": "When the dialog closes, return focus to the control that opened it.",
   "dismiss-returns-focus": "When the surface closes, return focus to the control that opened it.",
+  "redundant-dismissal-controls": "Keep one dismissal control and give each other action a distinct consequence.",
   "failed-load-shows-error": "When loading fails, say so and offer Retry instead of showing the empty state.",
   "no-horizontal-overflow": "Let content wrap or stack when there isn't enough room, so nothing scrolls sideways.",
   "disabled-when-unavailable": "Disable the control while it cannot be used, and say why when that isn't obvious."

@@ -22,7 +22,7 @@ import { chromium, type Page } from "@playwright/test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSnippet } from "../../shared/design-rule-sets.js";
-import { ruleSelectionChangeSchema } from "../../shared/design-rules.js";
+import { canonicalProbes, ruleSelectionChangeSchema } from "../../shared/design-rules.js";
 import { ACORN_DETECTION, ACORN_LINT_PACKAGE, type UiChangeDetectionResponse } from "../../shared/ui-change-detection.js";
 import type { UiRuleTrace } from "../../shared/ui-rule-traces.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
@@ -199,7 +199,7 @@ try {
     assert(last?.kind === "verdict" && last.reportedBy === "agent" && focus.timeline.filter(event => event.kind === "evidence").length === 2, "a dismissed probe records no evidence");
   }
 
-  // The two newest canonical helpers, through review_ui with explicit rule IDs.
+  // Exercise additional canonical helpers through review_ui with explicit rule IDs.
   const extra = { version: 1, owner: "acorn-ui", rules: [
     { id: "workflows/failed-load-is-not-shown-as-empty", summary: "A failed request is not shown as an empty result.", source: "workflows.md#design-reachable-states",
       priority: "P1", enforcement: "probe", appliesTo: { components: ["EmptyState", "DataTable", "Collection"], surfaces: ["table", "collection", "detail"] },
@@ -224,6 +224,50 @@ try {
   }
   assert.deepEqual(verdicts["working-extra"], { "workflows/failed-load-is-not-shown-as-empty": "pass", "layout/no-workspace-horizontal-overflow": "pass" });
   assert.deepEqual(verdicts["broken-extra"], { "workflows/failed-load-is-not-shown-as-empty": "fail", "layout/no-workspace-horizontal-overflow": "fail" });
+
+  const dismissalRule = {
+    id: "workflows/one-dismissal-control", summary: "Each surface offers one control that only dismisses it.",
+    source: "workflows.md#make-actions-and-outcomes-clear", priority: "P1", enforcement: "probe",
+    appliesTo: { components: ["Dialog", "Drawer", "Panel", "ConfirmationDialog"], surfaces: ["dialog"] },
+    probe: { id: "redundant-dismissal-controls", steps: "Compare Close and every peer action from the same draft or operation state.",
+      expect: canonicalProbes["redundant-dismissal-controls"].expect }
+  };
+  const dismissalManifests = [{ repository: fixtureManifestSource.repository,
+    content: JSON.stringify({ version: 1, owner: "acorn-ui", rules: [dismissalRule] }) }];
+  const { tiers } = await tool<{ tiers: { probe: Selected[] } }>("select_ui_rules", { project: "acorn-app", change, manifests: dismissalManifests });
+  assert.deepEqual(tiers.probe.map(rule => [rule.id, rule.instructions.probeId, rule.instructions.canonical]),
+    [[dismissalRule.id, "redundant-dismissal-controls", true]]);
+
+  const dismissalVerdicts = {
+    working: "pass", broken: "fail", "only-close": "pass", "unmatched-baseline": "unverified", "missing-effects": "unverified"
+  };
+  type DismissalReview = { results: { id: string; verdict: string }[]; feedback: { text: string } };
+  for (const [variant, expected] of Object.entries(dismissalVerdicts)) {
+    const capture = createUiReviewCapture(page, "Review delivery changes", "delivery");
+    let attempts = 0;
+    await createUiReviewProbes(capture, 0).run("redundant-dismissal-controls", {
+      surface: page.getByRole("dialog", { name: "Review delivery changes" }),
+      close: page.locator("#close"),
+      actions: variant === "only-close" ? [] : ["#discard", "#cancel", "#review", "#history", "#apply"].map(selector => page.locator(selector)),
+      effects: (variant === "missing-effects" ? ["#missing"] : ["#draft", "#saved", "#status"]).map(selector => page.locator(selector)),
+      reset: async () => {
+        const fixture = variant === "working" || variant === "only-close" ? variant : "broken";
+        await page.goto(`${app.baseUrl}/dismissal/${fixture}`);
+        if (++attempts > 1 && variant === "unmatched-baseline") {
+          await page.locator("#draft").evaluate(input => { (input as HTMLInputElement).value = "Daily"; });
+        }
+      }
+    });
+    const evidence = await capture.evidence();
+    const graded: DismissalReview = await tool<DismissalReview>("review_ui", {
+      project: "acorn-app", change, evidence, manifests: dismissalManifests
+    });
+    assert.equal(graded.results.find(rule => rule.id === dismissalRule.id)?.verdict, expected, variant);
+    if (variant === "broken") {
+      assert.match(evidence.observations[0].target, /#apply/, "the same label represents a save in working and a duplicate dismissal in broken");
+      assert.match(graded.feedback.text, /Two controls close the same surface with the same outcome/);
+    }
+  }
   console.log(JSON.stringify({ change, selected: tierIds, verdicts }, null, 2));
   console.log("ui review end-to-end self-check passed");
 } finally {
