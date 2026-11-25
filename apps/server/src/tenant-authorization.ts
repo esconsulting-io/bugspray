@@ -63,7 +63,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
 /**
  * Blueprints: reading, picking one (a POST that only reads) and checking a screen against one are the agent path, open
  * to every member like rule traces; authoring (create, draft, publish, archive, restore, image upload), agent
- * suggestions, adding an example screenshot, editing wording and checklist points, and sending a check back or re-checking it against another blueprint are reviewer work.
+ * suggestions, adding an example screenshot, editing wording, checklist points and alternative links, and sending a check back or re-checking it against another blueprint are reviewer work.
  */
 function blueprintRole(method: string, routePath: string): TenantRole | null {
   if (!/^\/api\/(?:blueprints|blueprint-(?:assets|checks|selection|suggestions))(?:\/|$)/.test(routePath)) return null;
