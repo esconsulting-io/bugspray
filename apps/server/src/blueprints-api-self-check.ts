@@ -95,14 +95,24 @@ async function checkAuthoringTools(call: (name: string, args?: Record<string, un
   assert.equal(draftPending.isError, true); assert.equal(content(draftPending).code, "draft_pending");
   const edited = content(await call("edit_blueprint", { blueprintId, requestId: `edit-${blueprintId}`,
     useWhen: "People work through a queue one item at a time and keep the list in view.",
-    points: [{ id: ownPoint.id, text: "The open item stands out in the list." }, { id: "empty-queue", text: "An empty queue says so.", method: "screenshot", required: false }] }));
+    points: [{ id: ownPoint.id, text: "The open item stands out in the list." }, { id: "empty-queue", text: "An empty queue says so.", method: "screenshot", required: false }],
+    alternatives: [{ blueprintId: suggested.id, when: "The queue is a map of vehicles." }] }));
   assert.equal(edited.hasDraft, true); assert.equal(edited.useWhen, "People work through a queue one item at a time and keep the list in view.");
   const reworded = edited.checklist.find((point: { id: string }) => point.id === ownPoint.id);
   assert.equal(reworded.text, "The open item stands out in the list."); assert.equal(reworded.method, ownPoint.method); assert.equal(reworded.required, ownPoint.required);
   assert.equal(edited.checklist.at(-1).id, "empty-queue");
+  assert.deepEqual(edited.alternatives.at(-1), { when: "The queue is a map of vehicles.", blueprintId: suggested.id, name: suggested.draft!.content.name });
+  const relinked = content(await call("edit_blueprint", { blueprintId, requestId: `edit-relink-${blueprintId}`, alternatives: [{ blueprintId: suggested.id, when: "People track vehicles on a map." }] }));
+  assert.equal(relinked.alternatives.filter((link: { blueprintId: string }) => link.blueprintId === suggested.id).length, 1);
+  assert.equal(relinked.alternatives.at(-1).when, "People track vehicles on a map.");
   assert.equal((content(await call("get_blueprint", { blueprintId })) as AgentBlueprint).content.useWhen, before.content.useWhen, "agents never see the draft");
-  const removedPoint = content(await call("edit_blueprint", { blueprintId, requestId: `edit-remove-${blueprintId}`, removePoints: ["empty-queue"] }));
+  const removedPoint = content(await call("edit_blueprint", { blueprintId, requestId: `edit-remove-${blueprintId}`, removePoints: ["empty-queue"], removeAlternatives: [suggested.id] }));
   assert.ok(!removedPoint.checklist.some((point: { id: string }) => point.id === "empty-queue"));
+  assert.ok(!removedPoint.alternatives.some((link: { blueprintId: string }) => link.blueprintId === suggested.id));
+  const notLinked = await call("edit_blueprint", { blueprintId, requestId: `edit-unlinked-${blueprintId}`, removeAlternatives: [suggested.id] });
+  assert.equal(notLinked.isError, true); assert.match(content(notLinked).error, /no alternative linking to that blueprint/);
+  const selfLink = await call("edit_blueprint", { blueprintId, requestId: `edit-self-${blueprintId}`, alternatives: [{ blueprintId, when: "Always." }] });
+  assert.equal(selfLink.isError, true); assert.match(content(selfLink).error, /cannot be its own alternative/);
   const halfPoint = await call("edit_blueprint", { blueprintId, requestId: `edit-half-${blueprintId}`, points: [{ id: "brand-new", text: "Something." }] });
   assert.equal(halfPoint.isError, true); assert.match(content(halfPoint).error, /give its text, method and required/);
   const noExample = await call("edit_blueprint", { blueprintId, requestId: `edit-example-${blueprintId}`, examples: [{ id: "do-missing1", caption: "Nope." }] });

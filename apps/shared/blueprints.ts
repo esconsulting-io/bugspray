@@ -25,7 +25,7 @@ import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewport
  *   POST   /api/blueprints/:id/archive             archiveBlueprintSchema      → BlueprintDetail (also archives specific versions)
  *   POST   /api/blueprints/:id/restore             restoreBlueprintSchema      → BlueprintDetail
  *   POST   /api/blueprints/:id/examples            addBlueprintExampleSchema   → BlueprintDetail (uploads a screenshot and adds it as an example to the draft; publish: true publishes it)
- *   POST   /api/blueprints/:id/edits               editBlueprintSchema         → BlueprintDetail (rewords details and checklist points, adds or removes points in the draft; publish: true publishes it)
+ *   POST   /api/blueprints/:id/edits               editBlueprintSchema         → BlueprintDetail (rewords details, checklist points and captions, adds or removes points and alternative links in the draft; publish: true publishes it)
  *   GET    /api/blueprints/:id/revisions                                       → BlueprintRevision[]
  *   GET    /api/blueprints/:id/screens                                         → BlueprintScreen[] (latest check per screen)
  *   GET    /api/blueprints/:id/checks?route=…&repository=…&limit&cursor        → BlueprintChecksPage
@@ -198,8 +198,9 @@ export type AddBlueprintExample = z.infer<typeof addBlueprintExampleSchema>;
 /**
  * Changes a blueprint's own wording and checklist without resending its content (the MCP path for authors). Points are
  * matched by ID: a known ID changes only the fields given (null clears probe or exampleId), a new ID adds a point at the
- * end and needs text, method and required. removePoints drops points and unlinks examples that showed them. Inherited
- * points are edited on the parent. Lands in the draft like addBlueprintExampleSchema; publish: true publishes it.
+ * end and needs text, method and required. removePoints drops points and unlinks examples that showed them. alternatives
+ * links other blueprints by ID (rewording a link that exists) and removeAlternatives unlinks them. Inherited points and
+ * links are edited on the parent. Lands in the draft like addBlueprintExampleSchema; publish: true publishes it.
  */
 export const editBlueprintFields = z.strictObject({
   requestId: catalogRequestId,
@@ -216,10 +217,14 @@ export const editBlueprintFields = z.strictObject({
   })).max(20).refine(distinctIds, "Name each point once.").optional(),
   removePoints: z.array(blueprintItemIdSchema).max(20).optional(),
   examples: z.array(z.strictObject({ id: blueprintItemIdSchema, caption: sentence })).max(6).refine(distinctIds, "Name each example once.").optional(),
+  /** Links to other blueprints by their ID: a linked one gets new wording, a new one is added at the end. */
+  alternatives: z.array(blueprintAlternativeSchema).max(6).refine(items => new Set(items.map(item => item.blueprintId)).size === items.length, "Name each alternative once.").optional(),
+  removeAlternatives: z.array(blueprintIdSchema).max(6).optional(),
   ...publishFields
 });
-export const editBlueprintSchema = editBlueprintFields.refine(input => input.name !== undefined || input.useWhen !== undefined || !!input.points?.length || !!input.removePoints?.length || !!input.examples?.length,
-  "Say what to change: name, useWhen, points, removePoints or examples.");
+export const editBlueprintSchema = editBlueprintFields.refine(input => input.name !== undefined || input.useWhen !== undefined || !!input.points?.length || !!input.removePoints?.length || !!input.examples?.length
+  || !!input.alternatives?.length || !!input.removeAlternatives?.length,
+  "Say what to change: name, useWhen, points, removePoints, examples, alternatives or removeAlternatives.");
 export type EditBlueprint = z.infer<typeof editBlueprintSchema>;
 
 // ── Agent inputs ────────────────────────────────────────────────────────────
