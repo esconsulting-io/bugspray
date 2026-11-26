@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { contextGapSchema, regionFactsSchema, regionKindSchema, reviewTargetSchema } from "./app-map.js";
 import { componentNameSchema, packageNameSchema, releaseVersionSchema, surfaceKeySchema } from "./ui-change-detection.js";
 
 /**
@@ -26,8 +27,13 @@ const appliesToSchema = z.object({
   surfaces: z.array(surfaceKeySchema).max(6).optional(),
   paths: z.array(z.string().trim().min(1).max(200)).max(12).optional(),
   css: z.boolean().optional(),
+  // Regions from the repository's app map: a target matches when its kind equals `kind` (if given) and its facts
+  // include every listed fact, e.g. { kind: "drawer", facts: { saves: "itself" } }. Without an app map in the
+  // change these conditions are set aside and the rule is selected as it would be without them.
+  regions: z.array(z.object({ kind: regionKindSchema.optional(), facts: regionFactsSchema.optional() })
+    .refine(value => value.kind || Object.keys(value.facts ?? {}).length, "A region condition names a kind, facts or both.")).max(6).optional(),
   // any (the default): one matching condition is enough. all: every kind of condition the rule lists (components,
-  // surfaces, paths, css) must match at least once, e.g. a Disclosure on a form, not any form.
+  // surfaces, paths, css, regions) must match at least once, e.g. a Disclosure on a form, not any form.
   match: z.enum(["any", "all"]).optional()
 });
 
@@ -138,7 +144,12 @@ export const ruleSelectionChangeSchema = z.strictObject({
     // changed_lines: only components on changed lines, or enclosing them, were detected (whole new files count).
     // Absent from older scripts, which scanned every changed file in full.
     scope: z.enum(["changed_lines"]).optional()
-  }).optional()
+  }).optional(),
+  // From the repository's .bugspray/app-map.json, when it has one. Absent appMap means no map was read, so region
+  // conditions are set aside; present with empty targets means the map covers none of the changed files.
+  appMap: z.strictObject({ path: changedFile, regions: z.number().int().min(0).max(400) }).optional(),
+  targets: z.array(reviewTargetSchema).max(48).optional(),
+  contextGaps: z.array(contextGapSchema).max(24).optional()
 });
 
 /** A manifest source for one request: the commit to read, or the manifest text itself (unverified provenance). */

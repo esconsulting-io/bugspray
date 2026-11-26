@@ -65,6 +65,8 @@ A missing or invalid project link makes the script exit non-zero with instructio
 
 `appliesTo` conditions are OR-ed: a rule applies when any listed path, component or surface matches, or when it sets `css` and a stylesheet or `<style>` block changed. A rule without conditions applies to every change. A rule that sets `match: "all"` needs every kind of condition it lists to match at least once: with `components: ["Disclosure"]` and `surfaces: ["form", "settings"]` it applies to a Disclosure on a form, not to any form.
 
+A rule can also attach to regions of the app with `appliesTo.regions`, such as `[{ "kind": "drawer", "facts": { "saves": "itself" } }]`. Regions come from the repository's app map, `.bugspray/app-map.json`, which describe-ui-change reads to report the `targets` a change touches: each region, each mode of a region that behaves differently by state, and the consumers of a changed shared definition such as a column set. A region condition matches a target with that kind and those facts, and the selected rule's `instructions.targets` and `instructions.where` say where to check it. When the change has no app map, region conditions are set aside and the rule is selected as if it had none, so a repository without a map loses nothing. `select_ui_rules` returns a `context` block with the map's status, the targets and any `gaps`: significant components on changed lines in files no region lists, for a person to assign rather than for the agent to guess.
+
 ```ts
 await client.callTool({ name: "select_ui_rules", arguments: {
   project: "acorn-app",

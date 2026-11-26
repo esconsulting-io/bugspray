@@ -120,6 +120,7 @@ export function triggers(rule: TraceRule): Trigger[] {
       case "path": return { kind: condition.kind, label: condition.value, detail: "path", lines: [] };
       case "css": return { kind: condition.kind, label: "Style change", lines };
       case "global": return { kind: condition.kind, label: "Every change", detail: "no conditions", lines: [] };
+      case "region": return { kind: condition.kind, label: condition.value, detail: "region", lines: [] };
     }
   });
 }
@@ -128,6 +129,7 @@ export function triggers(rule: TraceRule): Trigger[] {
 export function selectionReason(rule: TraceRule) {
   if (rule.explanation.outcome === "explicit") return "Requested by ID";
   const kinds = new Set(rule.explanation.conditions.filter((condition) => condition.matched).map((condition) => condition.kind));
+  if (kinds.has("region")) return "Matched an app map region";
   if (kinds.has("component")) return "Matched a component";
   if (kinds.has("surface")) return "Matched a surface only";
   if (kinds.has("path")) return "Matched the file path";
@@ -212,7 +214,7 @@ export function skipReason(rule: TraceRule) {
   const kinds = new Set(rule.explanation.conditions.map((condition) => condition.kind));
   if (kinds.size !== 1) return "Conditions not met";
   const [kind] = kinds;
-  return { css: "No style change", component: "Component not rendered", surface: "Surface not present", path: "File path didn’t match", global: "Conditions not met" }[kind];
+  return { css: "No style change", component: "Component not rendered", surface: "Surface not present", path: "File path didn’t match", global: "Conditions not met", region: "Region not touched" }[kind];
 }
 
 /** What the rule would need, for the list: "needs MainWorkArea or AppLayout". */
@@ -237,5 +239,6 @@ export function skipSentence(rule: TraceRule, trace: UiRuleTrace) {
   if (kinds.size === 1 && kinds.has("surface")) return `It only applies to ${orList(values)} surfaces. This change has ${trace.change.surfaces?.length ? orList(trace.change.surfaces).replace(" or ", " and ") : "no detected surface"}.`;
   if (kinds.size === 1 && kinds.has("css")) return "It only applies when a stylesheet changes. This change has no style change.";
   if (kinds.size === 1 && kinds.has("path")) return `It only applies to files matching ${orList(values)}. No changed file matched.`;
+  if (kinds.size === 1 && kinds.has("region")) return `It only applies to ${orList(values)} in the app map. ${trace.change.targets?.length ? `This change touches ${orList([...new Set(trace.change.targets.map((target) => target.name))]).replace(" or ", " and ")}.` : "This change touches no mapped region."}`;
   return rule.explanation.summary;
 }

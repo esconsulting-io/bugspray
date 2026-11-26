@@ -672,7 +672,7 @@ function ChangeTab({ trace, rules }: { trace: UiRuleTrace; rules: TraceRule[] })
   const used = stats.filter((stat) => stat.rules.length);
   const unused = stats.filter((stat) => !stat.rules.length);
   const reasons = [...rules.reduce((tally, rule) => tally.set(selectionReason(rule), (tally.get(selectionReason(rule)) ?? 0) + 1), new Map<string, number>())];
-  const order = ["Matched a component", "Matched a surface only", "Matched the file path", "Matched a style change", "Apply to every change", "Requested by ID"];
+  const order = ["Matched an app map region", "Matched a component", "Matched a surface only", "Matched the file path", "Matched a style change", "Apply to every change", "Requested by ID"];
   reasons.sort((a, b) => order.indexOf(a[0]) - order.indexOf(b[0]));
   const detections = trace.change.detections?.length ?? 0;
   return (
@@ -698,6 +698,22 @@ function ChangeTab({ trace, rules }: { trace: UiRuleTrace; rules: TraceRule[] })
           <SectionTitle>Surfaces</SectionTitle>
           {trace.change.surfaces?.length ? <ul className="flex flex-wrap gap-1.5">{trace.change.surfaces.map((surface) => <li key={surface} className="rounded-md bg-[#f0f0f0] px-2.5 py-1 text-[13px]">{surface}</li>)}</ul> : <p className={`text-[13px] ${secondaryText}`}>None detected</p>}
         </section>
+        <section aria-label="App map regions" className="flex flex-col gap-2.5">
+          <SectionTitle>App map regions</SectionTitle>
+          {!trace.change.appMap ? <p className={`text-xs leading-[17px] ${secondaryText}`}>No app map was read, so rules that attach to regions were kept as if they had none.</p>
+            : trace.change.targets?.length ? (
+              <ul className="flex flex-col gap-2">
+                {trace.change.targets.map((target) => (
+                  <li key={`${target.region}#${target.mode?.id ?? ""}`} className="flex flex-col gap-0.5 rounded-lg border border-[#e5e5e5] px-3 py-2.5 text-[13px]">
+                    <span className="font-medium">{target.name} <span className={`font-normal ${secondaryText}`}>· {target.kind}</span></span>
+                    {target.mode && <span className={`text-xs ${secondaryText}`}>Mode: {target.mode.name}</span>}
+                    <span className={`text-xs ${secondaryText}`}>{Object.entries(target.facts).map(([key, value]) => `${key} ${value}`).join(" · ") || "No facts"}</span>
+                    {target.via && <span className={`text-xs ${secondaryText}`}>Reached through {target.via.name}</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : <p className={`text-xs leading-[17px] ${secondaryText}`}>The app map covers none of the changed files.</p>}
+        </section>
         <section className="flex flex-col gap-3">
           <SectionTitle>How the {rules.length} rules were chosen</SectionTitle>
           <dl className="flex flex-col gap-2 text-[13px]">
@@ -707,6 +723,17 @@ function ChangeTab({ trace, rules }: { trace: UiRuleTrace; rules: TraceRule[] })
         <div className="flex justify-between border-t border-[#e5e5e5] pt-3.5 text-[13px]"><span className={secondaryText}>Style change</span><span>{trace.change.styleChanged ? "Yes, a stylesheet changed" : "No"}</span></div>
       </aside>
       <section aria-label="Components detected" className="flex min-w-0 flex-1 flex-col gap-2.5">
+        {trace.change.contextGaps?.length ? (
+          <div className="pb-4">
+            <Callout tone="warning" title={`${trace.change.contextGaps.length} ${trace.change.contextGaps.length === 1 ? "component has" : "components have"} no owner in the app map`}>
+              <ul className="flex flex-col gap-1">
+                {trace.change.contextGaps.map((gap) => (
+                  <li key={`${gap.component}@${gap.file}:${gap.line}`}><span className="font-medium">{gap.component}</span> at <Mono>{gap.file.split("/").at(-1)}:{gap.line}</Mono>. {gap.missing}{gap.likelyOwner ? ` Likely owner: ${gap.likelyOwner}.` : ""}</li>
+                ))}
+              </ul>
+            </Callout>
+          </div>
+        ) : null}
         <SectionTitle aside={stats.length ? "Sorted by rules triggered" : undefined}>Components detected <span className={`font-normal ${secondaryText}`}>· {stats.length} {stats.length === 1 ? "component" : "components"}, {detections} {detections === 1 ? "detection" : "detections"}</span></SectionTitle>
         {stats.length ? (
           <div className="overflow-x-auto">
@@ -796,8 +823,8 @@ function SkippedTab({ trace, skipped, why, onChoose }: { trace: UiRuleTrace; ski
   );
 }
 
-const conditionLabels: Record<ConditionCheck["kind"], string> = { global: "Everywhere", component: "Component", surface: "Surface", path: "File", css: "Styles" };
-const missLabels: Record<ConditionCheck["kind"], string> = { global: "Not matched", component: "Not rendered", surface: "Not present", path: "No file matched", css: "No style change" };
+const conditionLabels: Record<ConditionCheck["kind"], string> = { global: "Everywhere", component: "Component", surface: "Surface", path: "File", css: "Styles", region: "Region" };
+const missLabels: Record<ConditionCheck["kind"], string> = { global: "Not matched", component: "Not rendered", surface: "Not present", path: "No file matched", css: "No style change", region: "Region not touched" };
 
 function Explanation({ trace, rule, onChoose }: { trace: UiRuleTrace; rule: TraceRule; onChoose: (key: string) => void }) {
   const loaded = useLoad((signal) => orMissing(traceApi.explain(trace.id, rule.ruleId, traceSetKey(rule), signal)), [trace.id, rule.key]);

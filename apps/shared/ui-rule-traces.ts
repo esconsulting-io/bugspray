@@ -1,3 +1,4 @@
+import type { ContextGap, ReviewTarget } from "./app-map.js";
 import type { DesignRule } from "./design-rules.js";
 import type { RuleSetRef } from "./design-rule-sets.js";
 
@@ -12,8 +13,8 @@ export type DetectionLocation = { file: string; line: number; match: string };
 
 /** One appliesTo condition and whether the change satisfied it. */
 export type ConditionCheck = {
-  kind: "global" | "component" | "surface" | "path" | "css";
-  /** The condition's value: component name, surface, glob, or "css"/"global". */
+  kind: "global" | "component" | "surface" | "path" | "css" | "region";
+  /** The condition's value: component name, surface, glob, "css"/"global", or a region condition such as "drawer saves=itself". */
   value: string;
   matched: boolean;
   /** What satisfied it, e.g. "component Button, KnowledgeBaseList.vue:42, <AcornButton>" or "path src/**\/*.vue matched src/kb/List.vue". At most 5. */
@@ -109,6 +110,12 @@ export type UiRuleTrace = UiRuleTraceSummary & {
     surfaces?: string[];
     styleChanged?: boolean;
     detections?: ChangeDetection[];
+    /** Present when describe-ui-change read the repository's app map. */
+    appMap?: { path: string; regions: number };
+    /** Regions (and modes) of the app map the change touched. */
+    targets?: ReviewTarget[];
+    /** Significant components on changed lines that no app map region accounts for. */
+    contextGaps?: ContextGap[];
   };
   /** Every considered rule, recommended and explicit first in selection order, then skipped. */
   rules: TraceRule[];

@@ -274,7 +274,27 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     lint: lintStep(selection.lint),
     tiers: { lint: selection.lint.map(slimLint), probe: selection.probe, judge: selection.judge, agent: selection.agent },
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images], states: [...collect.states.values()] },
-    next: `${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+    context: designContext(input.change),
+    next: `${input.change.contextGaps?.length ? `Before reviewing, tell the user about the ${input.change.contextGaps.length} context gap${input.change.contextGaps.length === 1 ? "" : "s"} in context.gaps: a significant component no app map region owns. Ask whether to add it to the app map or treat it as an open design question; do not guess an owner. ` : ""}${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+  };
+}
+
+/**
+ * What the app map said about this change, for the agent to read before checking rules. `status` is missing when the
+ * repository has no .bugspray/app-map.json (region conditions were set aside), unmapped when the map covers none of
+ * the changed files.
+ */
+export function designContext(change: SelectUiRulesInput["change"]) {
+  if (!change.appMap) {
+    return { status: "missing" as const, note: "No app map was read, so rules that attach to regions were kept as if they had no region conditions. Add .bugspray/app-map.json to target them." };
+  }
+  const targets = change.targets ?? [];
+  return {
+    status: targets.length ? "mapped" as const : "unmapped" as const,
+    appMap: change.appMap,
+    targets,
+    gaps: change.contextGaps ?? [],
+    ...(targets.length ? {} : { note: "The app map covers none of the changed files; only component, surface, path and style conditions applied." })
   };
 }
 

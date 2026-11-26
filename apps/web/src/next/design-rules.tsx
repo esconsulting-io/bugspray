@@ -1,4 +1,5 @@
 import { ruleSetNameSchema, type ProjectDesignRule, type ProjectDesignRuleList, type RuleRevision, type StoredDesignRule, type UiReviewProjectList } from "@shared/design-rule-sets";
+import { parseRegionLine, regionLine } from "@shared/app-map";
 import { designRuleSchema, type DesignRule } from "@shared/design-rules";
 import { ArrowLeft, Clock3, History, Pencil, Plus, RotateCcw, X } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
@@ -547,6 +548,8 @@ type RuleDraft = {
   ruleSet: string; id: string; summary: string; explanation: string; priority: Priority; source: string; enforcement: Kind;
   // Checked built-in surfaces, other keys as typed, and the stored order (kept so an unrelated edit is not a scope change).
   components: string; surfaces: string[]; otherSurfaces: string; surfaceOrder: string[]; paths: string; css: boolean; matchAll: boolean;
+  // App map region conditions, one per line: an optional kind, then key=value facts ("drawer saves=itself").
+  regions: string;
   lintTool: "eslint" | "stylelint"; lintRule: string; lintPackage: string; lintVersion: string;
   probeId: string; probeSteps: string; probeExpect: ExpectDraft[];
   judgeCriterion: string; judgeRequiredText: string; judgeAppliesWhen: string; judgeRequiredImages: string;
@@ -575,6 +578,7 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
     paths: joined(rule?.appliesTo?.paths, "\n"),
     css: Boolean(rule?.appliesTo?.css),
     matchAll: rule?.appliesTo?.match === "all",
+    regions: (rule?.appliesTo?.regions ?? []).map(regionLine).join("\n"),
     lintTool: rule?.enforcement === "lint" ? rule.lint.tool : "eslint",
     lintRule: rule?.enforcement === "lint" ? ([] as string[]).concat(rule.lint.rule).join(", ") : "",
     lintPackage: rule?.enforcement === "lint" ? rule.lint.introducedIn?.package ?? "" : "",
@@ -595,6 +599,7 @@ function draftFrom(ruleSet: string, rule?: DesignRule): RuleDraft {
 /** The draft as a manifest rule (unvalidated): only the chosen kind's block, and appliesTo only when scoped. */
 function ruleFrom(draft: RuleDraft): Record<string, unknown> {
   const components = items(draft.components), paths = draft.paths.split("\n").map((value) => value.trim()).filter(Boolean);
+  const regions = draft.regions.split("\n").map((line) => line.trim()).filter(Boolean).map(parseRegionLine);
   const rank = (surface: string) => { const index = draft.surfaceOrder.indexOf(surface); return index < 0 ? Number.MAX_SAFE_INTEGER : index; };
   const surfaces = [...new Set([...draft.surfaces, ...items(draft.otherSurfaces)])].map((surface, index) => ({ surface, index }))
     .sort((a, b) => rank(a.surface) - rank(b.surface) || a.index - b.index).map(({ surface }) => surface);
@@ -602,7 +607,8 @@ function ruleFrom(draft: RuleDraft): Record<string, unknown> {
     ...(components.length ? { components } : {}),
     ...(surfaces.length ? { surfaces } : {}),
     ...(paths.length ? { paths } : {}),
-    ...(draft.css ? { css: true } : {})
+    ...(draft.css ? { css: true } : {}),
+    ...(regions.length ? { regions } : {})
   };
   // Only meaningful with two or more kinds of condition; a lone kind matches the same either way.
   if (draft.matchAll && Object.keys(appliesTo).length) Object.assign(appliesTo, { match: "all" });
@@ -765,6 +771,7 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
           <p id={`${uid}-surfaces-help`} className={`text-xs leading-4 ${secondaryText}`}>The kind of screen the change affects, whichever components build it.</p>
         </div>
         <FormText id={fieldId("appliesTo.surfaces")} label="Other surfaces (optional)" mono placeholder="wizard, checkout" value={draft.otherSurfaces} onChange={(value) => change("otherSurfaces", value)} error={error("appliesTo.surfaces")} help="Surface keys your project’s change detection defines beyond the built-in ones. Separate with commas; at most 6 surfaces in all." />
+        <FormText id={fieldId("appliesTo.regions")} label="Regions (optional)" mono placeholder="drawer saves=itself" value={draft.regions} onChange={(value) => change("regions", value)} error={error("appliesTo.regions")} help="Areas of the screen from the repository’s app map, one per line: a kind, facts as name=value, or both. Repositories without an app map ignore these and pick the rule as if they were empty." rows={2} />
         <FormCheckbox label="Also pick it when a stylesheet changes" checked={draft.css} onChange={(checked) => change("css", checked)} />
         <FormCheckbox label="Pick it only when every kind above matches, such as a component and a surface" checked={draft.matchAll} onChange={(checked) => change("matchAll", checked)} />
       </FormSection>
