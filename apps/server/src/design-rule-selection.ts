@@ -2,6 +2,7 @@ import {
   canonicalProbes, isCanonicalProbe, probeObservationId,
   type DesignRule, type DesignRuleManifest, type RuleSelectionChange
 } from "../../shared/design-rules.js";
+import type { ReviewTarget } from "../../shared/app-map.js";
 import type { RuleSetRef } from "../../shared/design-rule-sets.js";
 import { compareVersions, upgradeCommand } from "../../shared/ui-change-detection.js";
 import type { ConditionCheck, RuleExplanation, TraceRuleRef } from "../../shared/ui-rule-traces.js";
@@ -51,7 +52,7 @@ export type RuleConsideration = TraceRuleRef & Pick<DesignRule, "enforcement" | 
   instructions?: Record<string, unknown>;
 };
 export type RuleSelection = Record<DesignRule["enforcement"], SelectedRule[]> & { considered: number; skipped: number; considerations: RuleConsideration[] };
-export type RuleMatch = RuleExplanation & { outcome: "recommended" | "no_match"; reasons: string[]; files: string[] };
+export type RuleMatch = RuleExplanation & { outcome: "recommended" | "no_match"; reasons: string[]; files: string[]; targets?: ReviewTarget[] };
 export type LintUpgrade = { package: string; installed: string | null; required: string; command: string };
 
 const STYLE_FILE = /\.(?:css|scss|sass|less|pcss|styl)$/i;
@@ -83,13 +84,13 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
         continue;
       }
       seen.set(rule.id, ref);
-      const { reasons, files, ...explanation } = match;
+      const { reasons, files, targets, ...explanation } = match;
       if (match.outcome !== "recommended") {
         selection.skipped++;
         selection.considerations.push({ ...consideration, explanation });
         continue;
       }
-      const base = instructionsFor(rule, files);
+      const base: Record<string, unknown> & { command?: unknown } = { ...instructionsFor(rule, files), ...(targets?.length ? targetInstructions(targets) : {}) };
       // A lint rule with no changed file to lint has nothing to run, so its package version does not matter.
       const upgrade = base.command === null ? undefined : lintUpgrade(rule, change);
       const instructions = { ...base, ...upgrade?.instructions };
@@ -119,13 +120,24 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
  */
 export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMatch {
   const applies = rule.appliesTo;
-  if (!applies || !([applies.components, applies.surfaces, applies.paths].some(list => list?.length) || applies.css)) {
-    return { outcome: "recommended", reasons: ["global"], files: [...change.changedFiles], summary: "Recommended: the rule has no appliesTo conditions, so it applies to every change.",
-      conditions: [{ kind: "global", value: "global", matched: true, evidence: [{ text: "No appliesTo conditions: applies to every change." }], checked: "The rule has no appliesTo conditions." }] };
+  // Region conditions need the app map's targets. Without a map they are set aside so the rule is selected exactly
+  // as it would be without them: missing context never drops a rule.
+  const hasMap = Boolean(change.appMap);
+  const regionConditions = applies?.regions ?? [];
+  const setAside: ConditionCheck[] = hasMap ? [] : regionConditions.map(condition => ({ kind: "region", value: regionLabel(condition), matched: false, evidence: [],
+    checked: "The change has no app map (.bugspray/app-map.json), so this region condition was set aside." }));
+  const legacy = Boolean(applies && ([applies.components, applies.surfaces, applies.paths].some(list => list?.length) || applies.css));
+  if (!applies || (!legacy && !(hasMap && regionConditions.length))) {
+    const global: ConditionCheck = { kind: "global", value: "global", matched: true, evidence: [{ text: "No appliesTo conditions: applies to every change." }], checked: "The rule has no appliesTo conditions." };
+    return setAside.length
+      ? { outcome: "recommended", reasons: ["global"], files: [...change.changedFiles], conditions: setAside,
+        summary: "Recommended: the rule only attaches to app map regions and this change has no app map, so it is kept until the map says otherwise." }
+      : { outcome: "recommended", reasons: ["global"], files: [...change.changedFiles], summary: "Recommended: the rule has no appliesTo conditions, so it applies to every change.", conditions: [global] };
   }
   const reasons: string[] = [];
   const files = new Set<string>();
   const conditions: ConditionCheck[] = [];
+  const matchedTargets = new Map<string, ReviewTarget>();
   const detected = (kind: "component" | "surface" | "style", name?: string) =>
     (change.detections ?? []).filter(item => item.kind === kind && (name === undefined || item.name === name)).slice(0, MAX_EVIDENCE);
   const at = (item: { file: string; line: number }) => `${item.file.split("/").at(-1)}:${item.line}`;
@@ -174,15 +186,38 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMa
     conditions.push({ kind: "css", value: "css", matched, evidence,
       checked: matched ? `${styles.length} stylesheet${styles.length === 1 ? "" : "s"} changed${change.styleChanged ? " and a <style> block changed" : ""}.` : "No stylesheet changed and no <style> block changed." });
   }
+  if (hasMap) {
+    const targets = change.targets ?? [];
+    for (const condition of regionConditions) {
+      const value = regionLabel(condition);
+      const hits = targets.filter(target => targetMatches(target, condition));
+      if (hits.length) {
+        reasons.push(`region:${value}`);
+        for (const target of hits) {
+          files.add(target.file);
+          matchedTargets.set(targetKey(target), target);
+        }
+      }
+      conditions.push({ kind: "region", value, matched: hits.length > 0,
+        evidence: hits.slice(0, MAX_EVIDENCE).map(target => ({ text: `region ${describeTarget(target)}`, file: target.file })),
+        checked: hits.length
+          ? `${hits.length} of ${targets.length} changed region${targets.length === 1 ? "" : "s"} match ${value}.`
+          : targets.length
+            ? `The change touches ${targets.slice(0, MAX_EVIDENCE).map(describeTarget).join("; ")}${targets.length > MAX_EVIDENCE ? ` and ${targets.length - MAX_EVIDENCE} more` : ""}; none is ${value}.`
+            : "The app map covers none of the changed files." });
+    }
+  }
+  conditions.push(...setAside);
   if (!reasons.length) {
-    const checked = conditions.map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(", ");
+    const checked = conditions.filter(condition => !setAside.includes(condition))
+      .map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(", ");
     return { outcome: "no_match", reasons, files: [], conditions, summary: `Not recommended: no appliesTo condition matched (checked ${checked}).` };
   }
   if (applies.match === "all") {
-    const kinds = [...new Set(conditions.map(condition => condition.kind))];
+    const kinds = [...new Set(conditions.filter(condition => !setAside.includes(condition)).map(condition => condition.kind))];
     const unmet = kinds.filter(kind => !conditions.some(condition => condition.kind === kind && condition.matched));
     if (unmet.length) {
-      const plural = { component: "components", surface: "surfaces", path: "paths", css: "css", global: "global" } as const;
+      const plural = { component: "components", surface: "surfaces", path: "paths", css: "css", global: "global", region: "regions" } as const;
       return { outcome: "no_match", reasons: [], files: [], conditions,
         summary: `Not recommended: the rule needs every kind of condition to match, and no ${unmet.map(kind => plural[kind]).join(" or ")} condition did.` };
     }
@@ -190,8 +225,39 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMa
   const first = conditions.flatMap(condition => condition.matched ? condition.evidence : []).find(item => item.file);
   const label = conditions.filter(condition => condition.matched).map(condition => condition.kind === "css" ? "css" : `${condition.kind} ${condition.value}`).join(applies.match === "all" ? " and " : ", ");
   const location = first ? ` (${first.line ? at({ file: first.file!, line: first.line }) : first.file})` : "";
+  const targetList = [...matchedTargets.values()];
   // Component and surface matches carry no file list; fall back to every changed file.
-  return { outcome: "recommended", reasons, files: files.size ? [...files] : [...change.changedFiles], conditions, summary: `Recommended: ${label} matched${location}.` };
+  return { outcome: "recommended", reasons, files: files.size ? [...files] : [...change.changedFiles], conditions,
+    ...(targetList.length ? { targets: targetList } : {}),
+    summary: `Recommended: ${label} matched${location}.${setAside.length ? " Region conditions were set aside: the change has no app map." : ""}` };
+}
+
+type RegionCondition = NonNullable<NonNullable<DesignRule["appliesTo"]>["regions"]>[number];
+
+/** "drawer saves=itself", "region saves=itself" or "drawer". */
+export function regionLabel(condition: RegionCondition): string {
+  const facts = Object.entries(condition.facts ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`);
+  return [condition.kind ?? "region", ...facts].join(" ");
+}
+
+function targetMatches(target: ReviewTarget, condition: RegionCondition): boolean {
+  if (condition.kind && condition.kind !== target.kind) return false;
+  return Object.entries(condition.facts ?? {}).every(([key, value]) => target.facts[key] === value);
+}
+
+const targetKey = (target: ReviewTarget) => `${target.region}#${target.mode?.id ?? ""}`;
+
+/** "Question editor (drawer), mode Existing question, via Question turns". */
+export function describeTarget(target: ReviewTarget): string {
+  return `${target.name} (${target.kind})${target.mode ? `, mode ${target.mode.name}` : ""}${target.via ? `, via ${target.via.name}` : ""}`;
+}
+
+/** Where the agent should look for this rule: each matched region, mode and view. */
+function targetInstructions(targets: ReviewTarget[]) {
+  return {
+    targets: targets.map(target => ({ region: target.region, name: target.name, view: target.view, ...(target.mode ? { mode: target.mode } : {}), ...(target.via ? { via: target.via } : {}) })),
+    where: `Check this rule on ${targets.map(target => `${describeTarget(target)} at ${target.view}`).join("; ")}.`
+  };
 }
 
 const manifestIdentity = (loaded: LoadedManifest) =>

@@ -11,9 +11,10 @@ import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSchema, uiReviewProject
 import { designRuleManifestSchema, ruleSelectionChangeSchema, type DesignRule, type RuleSelectionChange } from "../apps/shared/design-rules.js";
 import { ACORN_DETECTION as SHARED_ACORN_DETECTION, ACORN_LINT_PACKAGE, resolveUiChangeDetection, type UiChangeDetectionResponse } from "../apps/shared/ui-change-detection.js";
 import { selectUiRulesInputSchema } from "../apps/shared/ui-review.js";
+import { DEFAULT_SIGNIFICANT_COMPONENTS } from "../apps/shared/app-map.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
+import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs");
@@ -371,6 +372,61 @@ try {
   const mismatched = describe(acornRepo, response);
   assert.deepEqual(mismatched.change.detectionSource, { source: "project", preset: null, scope: "changed_lines" });
   assert.match(mismatched.stderr, /--detection is get_ui_change_detection's response for project acme, but \.bugspray\/ui-review\.json links project web\. Call get_ui_change_detection with project "web"\./);
+
+  assert.deepEqual(SCRIPT_SIGNIFICANT, [...DEFAULT_SIGNIFICANT_COMPONENTS], "The plugin's significant components mirror apps/shared/app-map.ts.");
+  // The app map: targets per region mode, consumers reached through a shared definition, context gaps for
+  // significant components in unmapped files, and an invalid map treated as absent with a note.
+  const appMap = {
+    version: 1,
+    regions: [
+      { id: "questions-collection", name: "Questions collection", kind: "collection", view: "/lab/evals?tab=sets", files: ["src/lab/QuestionSetDetail.vue"], facts: { columns: "question-turns" } },
+      { id: "question-editor", name: "Question editor", kind: "drawer", view: "/lab/evals?tab=sets", parent: "questions-collection", files: ["src/lab/EvaluationSetEditor.vue"], declaredIn: "src/lib/routed-views.ts",
+        modes: [{ id: "existing-question", name: "Existing question", facts: { saves: "itself" } }, { id: "set-draft", name: "Question-set draft", facts: { saves: "parent-draft" } }] },
+      { id: "attempt-results", name: "Attempt results", kind: "report", view: "/lab/evals?tab=results", files: ["src/lab/Results.vue"], facts: { columns: "question-turns" } }
+    ],
+    shared: [{ id: "question-turns", name: "Question turns", kind: "column-set", files: ["src/lib/question-columns.ts"], consumers: ["questions-collection", "attempt-results"] }]
+  };
+  const drawer = (body: string) => `<script setup lang="ts">\nimport { AcornDrawer, AcornTable } from '@esconsulting-io/acorn-ui-vue'\n</script>\n<template>\n  ${body}\n</template>\n`;
+  const mapBase = {
+    ".bugspray/app-map.json": JSON.stringify(appMap),
+    "src/lab/EvaluationSetEditor.vue": drawer("<AcornDrawer>old</AcornDrawer>"),
+    "src/lab/question-columns-user.vue": drawer("<p>x</p>"),
+    "src/lib/question-columns.ts": "export const columns = ['question'];\n",
+    "src/cost/CostOverview.vue": drawer("<p>cost</p>")
+  };
+  const mapped = describe(repo(mapBase, {
+    "src/lab/EvaluationSetEditor.vue": drawer("<AcornDrawer>new footer</AcornDrawer>"),
+    "src/lib/question-columns.ts": "export const columns = ['question', 'expected'];\n",
+    "src/cost/CostOverview.vue": drawer("<AcornTable />")
+  }));
+  assert.deepEqual(mapped.change.appMap, { path: ".bugspray/app-map.json", regions: 3 });
+  assert.deepEqual(mapped.change.targets?.map(target => [target.region, target.mode?.id ?? null, target.facts, target.via?.shared ?? null]), [
+    // Sorted by view, then region, then mode.
+    ["attempt-results", null, { columns: "question-turns" }, "question-turns"],
+    ["question-editor", "existing-question", { saves: "itself" }, null],
+    ["question-editor", "set-draft", { saves: "parent-draft" }, null],
+    ["questions-collection", null, { columns: "question-turns" }, "question-turns"]
+  ]);
+  assert.equal(mapped.change.targets?.find(target => target.region === "question-editor")?.declaredIn, "src/lib/routed-views.ts");
+  // The Table on a changed line in an unmapped file is a gap; the Drawer is in a mapped file, so it is not.
+  assert.deepEqual(mapped.change.contextGaps, [{ component: "Table", file: "src/cost/CostOverview.vue", line: 5, missing: "No region in the app map lists this file." }]);
+  // Through the engine: the save rule lands on the mode that owns the save, the hand-off rule on the other.
+  const mapRules = manifest([
+    rule("drawers/floating-save-bar", { regions: [{ kind: "drawer", facts: { saves: "itself" } }] }),
+    rule("drawers/hand-off", { regions: [{ kind: "drawer", facts: { saves: "parent-draft" } }] }),
+    rule("collections/filters", { regions: [{ kind: "collection" }] }),
+    rule("reports/axis", { regions: [{ kind: "chart" }] })
+  ]);
+  assert.deepEqual(selectedIds([mapRules], mapped.change), ["collections/filters", "drawers/floating-save-bar", "drawers/hand-off"]);
+  // The same change without the map keeps every region rule.
+  const withoutMap = { ...mapped.change, appMap: undefined, targets: undefined, contextGaps: undefined };
+  assert.deepEqual(selectedIds([mapRules], withoutMap), ["collections/filters", "drawers/floating-save-bar", "drawers/hand-off", "reports/axis"]);
+
+  const broken = describe(repo({ ...mapBase, ".bugspray/app-map.json": JSON.stringify({ ...appMap, regions: [{ ...appMap.regions[1], parent: "nowhere" }] }) },
+    { "src/lab/EvaluationSetEditor.vue": drawer("<AcornDrawer>new</AcornDrawer>") }));
+  assert.equal(broken.change.appMap, undefined);
+  assert.equal(broken.change.targets, undefined);
+  assert.match(broken.stderr, /app-map\.json: regions\[0\]\.parent names unknown region "nowhere"\. Continuing without the app map/);
 } finally {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 }

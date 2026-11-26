@@ -131,7 +131,11 @@ const knowledgeBase = trace("trace-kb", 0, "web-app", { name: "Knowledge base li
       { kind: "style", name: "style", file: "src/kb/list.css", line: 7, match: "color: #333" }
     ]
   });
-const settingsScreen = trace("trace-settings", -30, "web-app", { name: "Settings page", file: "src/settings/Settings.vue" }, ["src/settings/Settings.vue"], [{ ...verbLabels, verdict: "pass", timeline: [] }, escapeCloses]);
+const settingsScreen = trace("trace-settings", -30, "web-app", { name: "Settings page", file: "src/settings/Settings.vue" }, ["src/settings/Settings.vue"], [{ ...verbLabels, verdict: "pass", timeline: [] }, escapeCloses], {
+  appMap: { path: ".bugspray/app-map.json", regions: 3 },
+  targets: [{ region: "question-editor", name: "Question editor", kind: "drawer", view: "/settings", mode: { id: "existing-question", name: "Existing question" }, facts: { saves: "itself" }, file: "src/settings/Settings.vue" }],
+  contextGaps: [{ component: "Table", file: "src/settings/Audit.vue", line: 12, missing: "No region in the app map lists this file.", likelyOwner: "question-editor" }]
+});
 const checkout = trace("trace-checkout", -60, "store", null, ["src/checkout/Pay.vue"], [rawHex]);
 const allTraces = [knowledgeBase, settingsScreen, checkout];
 
@@ -685,8 +689,18 @@ async function detailJourney(base: string, page: Page) {
     ["Table", "import :3:18+ table surface", "1", "1 unverified"]
   ]);
   await expect(components).toContainText("1 component triggered no rules: Icon");
+  await expect(facts.getByRole("region", { name: "App map regions" })).toContainText("No app map was read");
   await capture(page, "trace-change");
   await expectNoDocumentScroll(page, "the Change tab");
+  // A trace with an app map lists the regions it touched and the components no region owns.
+  await page.goto(`${base}/next/rules/traces/trace-settings?tab=change`);
+  const regions = page.getByRole("complementary", { name: "Change facts" }).getByRole("region", { name: "App map regions" });
+  await expect(regions).toContainText("Question editor · drawer");
+  await expect(regions).toContainText("Mode: Existing question");
+  await expect(regions).toContainText("saves itself");
+  await expect(page.getByRole("region", { name: "Components detected" })).toContainText("1 component has no owner in the app map");
+  await expect(page.getByRole("region", { name: "Components detected" })).toContainText("Table at Audit.vue:12. No region in the app map lists this file. Likely owner: question-editor.");
+  await capture(page, "trace-change-app-map");
   // Leaving the Skipped tab drops ?why=; the Rules tab comes back with its default selection.
   await page.goto(detailUrl(`?tab=skipped&why=${encodeURIComponent(primaryApp.key)}`));
   await sectionTab(page, "Rules").click();

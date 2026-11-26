@@ -48,6 +48,14 @@
 // - packageManager: from package.json `packageManager`, else the lockfile.
 // - detectionSource: how components and surfaces were detected (detections says where). `source: "project"`
 //   with settings, `"default"` (plus `warning`) on the Acorn fallback.
+// - appMap, targets, contextGaps: when the repository commits an app map at `.bugspray/app-map.json` (version 1:
+//   regions with id, name, kind, view, files, optional parent, facts and modes; optional shared definitions with
+//   files and consumer region ids; optional significant component names). appMap is { path, regions }. targets lists
+//   every region a changed file belongs to, one entry per mode when the region has modes (facts merged), plus every
+//   consumer of a shared definition whose file changed (with `via`). contextGaps lists significant components
+//   (default: tables, tabs, drawers, dialogs, filter bars, forms, collections) on changed lines in files no region
+//   lists. Without a map these keys are absent and Bugspray sets region conditions aside. An invalid map is reported
+//   on stderr and treated as absent, so a broken map never blocks a review.
 //
 // Dependency-free so it runs from the installed plugin directory in any repository.
 import { execFileSync } from "node:child_process";
@@ -160,6 +168,7 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
   ];
   const lintPackages = settings.lintPackages.map(name => ({ name, ...installedVersion(root, name) }));
   const packageManager = detectPackageManager(root);
+  const context = describeContext(readAppMap(root), changedFiles, locations);
   return {
     changedFiles,
     ...(components.length ? { components } : {}),
@@ -169,7 +178,150 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     ...(detections.length ? { detections } : {}),
     ...(lintPackages.length ? { lintPackages } : {}),
     ...(packageManager ? { packageManager } : {}),
-    detectionSource: { ...settings.meta, scope: "changed_lines" }
+    detectionSource: { ...settings.meta, scope: "changed_lines" },
+    ...context
+  };
+}
+
+/** A JSON file's value, or the parse error's message as `problem`. */
+function readJson(file) {
+  try {
+    return { value: JSON.parse(readFileSync(file, "utf8")) };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export const APP_MAP_PATH = ".bugspray/app-map.json";
+/** Equal to DEFAULT_SIGNIFICANT_COMPONENTS in apps/shared/app-map.ts. */
+export const DEFAULT_SIGNIFICANT_COMPONENTS = ["Table", "DataTable", "Tabs", "Drawer", "Dialog", "FilterBar", "FilterSet", "Form", "ConfigurationForm", "Collection"];
+const MAP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAP_KIND = /^[a-z][a-z0-9-]{0,39}$/;
+const FACT_KEY = /^[a-z][a-zA-Z0-9]{0,39}$/;
+const FACT_VALUE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const MAX_TARGETS = 48;
+const MAX_GAPS = 24;
+
+/** The parsed app map at the git toplevel, null when there is none, or null with a stderr note when it is invalid. */
+export function readAppMap(root) {
+  const file = path.join(root, APP_MAP_PATH);
+  if (!existsSync(file)) return null;
+  const { value, problem: invalid } = readJson(file);
+  if (invalid) {
+    process.stderr.write(`describe-ui-change: ${APP_MAP_PATH} is not valid JSON (${invalid}); continuing without the app map.\n`);
+    return null;
+  }
+  const problem = appMapProblem(value);
+  if (problem) {
+    process.stderr.write(`describe-ui-change: ${APP_MAP_PATH}: ${problem} Continuing without the app map, so rules that attach to regions are kept as if they had no region conditions.\n`);
+    return null;
+  }
+  return value;
+}
+
+/** Why a parsed app map is invalid, or undefined. The same limits as appMapSchema in apps/shared/app-map.ts. */
+export function appMapProblem(map) {
+  if (typeof map !== "object" || map === null || Array.isArray(map)) return "The app map must be a JSON object.";
+  if (map.version !== 1) return `Set "version": 1 (found ${JSON.stringify(map.version)}).`;
+  if (!Array.isArray(map.regions) || !map.regions.length || map.regions.length > 400) return "\"regions\" must list 1 to 400 regions.";
+  const files = (list, max) => Array.isArray(list) && list.length >= 1 && list.length <= max
+    && list.every(file => typeof file === "string" && file.length && file.length <= 300 && !file.startsWith("/") && !file.split("/").includes(".."));
+  const facts = value => value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value)
+    && Object.keys(value).length <= 12 && Object.entries(value).every(([key, fact]) => FACT_KEY.test(key) && typeof fact === "string" && FACT_VALUE.test(fact)));
+  const ids = new Set();
+  for (const [index, region] of map.regions.entries()) {
+    const at = `regions[${index}]`;
+    if (typeof region !== "object" || region === null) return `${at} must be an object.`;
+    if (typeof region.id !== "string" || !MAP_ID.test(region.id)) return `${at}.id must be lowercase letters, digits and hyphens.`;
+    if (ids.has(region.id)) return `Duplicate region ${region.id}.`;
+    ids.add(region.id);
+    if (typeof region.name !== "string" || !region.name.trim() || region.name.length > 120) return `${at}.name must be 1-120 characters.`;
+    if (typeof region.kind !== "string" || !MAP_KIND.test(region.kind)) return `${at}.kind must be lowercase letters, digits and hyphens, such as drawer.`;
+    if (typeof region.view !== "string" || !region.view.trim() || region.view.length > 200) return `${at}.view must name the route or screen.`;
+    if (!files(region.files, 24)) return `${at}.files must list 1 to 24 repository-relative files.`;
+    if (!facts(region.facts)) return `${at}.facts must map camelCase names to lowercase values, at most 12.`;
+    if (region.modes !== undefined && !(Array.isArray(region.modes) && region.modes.length >= 2 && region.modes.length <= 6
+      && region.modes.every(mode => typeof mode?.id === "string" && MAP_ID.test(mode.id) && typeof mode.name === "string" && mode.name.trim() && facts(mode.facts) && mode.facts))) {
+      return `${at}.modes must list 2 to 6 modes, each with id, name and facts.`;
+    }
+  }
+  for (const [index, region] of map.regions.entries()) {
+    if (region.parent !== undefined && !ids.has(region.parent)) return `regions[${index}].parent names unknown region ${JSON.stringify(region.parent)}.`;
+  }
+  if (map.shared !== undefined) {
+    if (!Array.isArray(map.shared) || map.shared.length > 100) return "\"shared\" must list at most 100 shared definitions.";
+    for (const [index, shared] of map.shared.entries()) {
+      const at = `shared[${index}]`;
+      if (typeof shared?.id !== "string" || !MAP_ID.test(shared.id) || typeof shared.name !== "string" || !shared.name.trim() || typeof shared.kind !== "string" || !MAP_KIND.test(shared.kind)) {
+        return `${at} needs an id, name and kind.`;
+      }
+      if (!files(shared.files, 12)) return `${at}.files must list 1 to 12 repository-relative files.`;
+      if (!Array.isArray(shared.consumers) || !shared.consumers.length || shared.consumers.some(consumer => !ids.has(consumer))) {
+        return `${at}.consumers must list known region ids.`;
+      }
+    }
+  }
+  if (map.significant !== undefined && !(Array.isArray(map.significant) && map.significant.length <= 48 && map.significant.every(name => COMPONENT_NAME.test(name)))) {
+    return "\"significant\" must list PascalCase component names.";
+  }
+  return undefined;
+}
+
+/**
+ * The app map's view of a change: which regions (and modes) its files touch, which consumers a changed shared
+ * definition reaches, and which significant components on changed lines no region accounts for.
+ */
+export function describeContext(map, changedFiles, locations) {
+  if (!map) return {};
+  const changed = new Set(changedFiles);
+  const byId = new Map(map.regions.map(region => [region.id, region]));
+  const targets = new Map();
+  const add = (region, file, via) => {
+    const base = { region: region.id, name: region.name, kind: region.kind, view: region.view };
+    const modes = region.modes ?? [undefined];
+    for (const mode of modes) {
+      const key = `${region.id}#${mode?.id ?? ""}`;
+      // A region's own file wins over reaching it through a shared definition.
+      if (targets.has(key) && (via || !targets.get(key).via)) continue;
+      targets.set(key, {
+        ...base,
+        ...(mode ? { mode: { id: mode.id, name: mode.name } } : {}),
+        facts: { ...region.facts, ...mode?.facts },
+        file,
+        ...(via ? { via } : {}),
+        ...(region.declaredIn ? { declaredIn: region.declaredIn } : {})
+      });
+    }
+  };
+  for (const region of map.regions) {
+    const file = region.files.find(candidate => changed.has(candidate));
+    if (file) add(region, file);
+  }
+  for (const shared of map.shared ?? []) {
+    const file = shared.files.find(candidate => changed.has(candidate));
+    if (!file) continue;
+    for (const consumer of shared.consumers) add(byId.get(consumer), file, { shared: shared.id, name: shared.name });
+  }
+  const mapped = new Set(map.regions.flatMap(region => region.files));
+  const significant = new Set(map.significant ?? DEFAULT_SIGNIFICANT_COMPONENTS);
+  const gaps = [];
+  for (const [component, found] of [...locations].sort(([a], [b]) => compare(a, b))) {
+    if (!significant.has(component)) continue;
+    for (const location of found) {
+      if (mapped.has(location.file) || gaps.some(gap => gap.component === component && gap.file === location.file)) continue;
+      // A region rendered from the same directory is the likeliest owner; with none, say nothing rather than guess.
+      const directory = path.posix.dirname(location.file);
+      const neighbour = map.regions.find(region => region.files.some(file => path.posix.dirname(file) === directory));
+      gaps.push({ component, file: location.file, line: location.line, missing: "No region in the app map lists this file.",
+        ...(neighbour ? { likelyOwner: neighbour.id } : {}) });
+    }
+  }
+  const list = [...targets.values()].sort((a, b) => compare(a.view, b.view) || compare(a.region, b.region) || compare(a.mode?.id ?? "", b.mode?.id ?? ""));
+  if (list.length > MAX_TARGETS) process.stderr.write(`describe-ui-change: the change touches ${list.length} app map regions; keeping the first ${MAX_TARGETS}.\n`);
+  return {
+    appMap: { path: APP_MAP_PATH, regions: map.regions.length },
+    targets: list.slice(0, MAX_TARGETS),
+    ...(gaps.length ? { contextGaps: gaps.slice(0, MAX_GAPS) } : {})
   };
 }
 
@@ -414,12 +566,8 @@ export function readProjectLink(cwd = process.cwd()) {
   if (!existsSync(file)) {
     throw new Error(projectLinkHelp(`No project link: ${file} does not exist. It names the Bugspray UI review project this repository reviews against.`, file));
   }
-  let value;
-  try {
-    value = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    throw new Error(projectLinkHelp(`${PROJECT_LINK_PATH} is not valid JSON (${error instanceof Error ? error.message : String(error)}).`, file));
-  }
+  const { value, problem: invalid } = readJson(file);
+  if (invalid) throw new Error(projectLinkHelp(`${PROJECT_LINK_PATH} is not valid JSON (${invalid}).`, file));
   const problem = projectLinkProblem(value);
   if (problem) throw new Error(projectLinkHelp(problem, file));
   return { version: 1, project: value.project };
