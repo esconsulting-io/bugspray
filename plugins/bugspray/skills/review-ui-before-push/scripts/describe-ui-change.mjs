@@ -183,6 +183,15 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
   };
 }
 
+/** A JSON file's value, or the parse error's message as `problem`. */
+function readJson(file) {
+  try {
+    return { value: JSON.parse(readFileSync(file, "utf8")) };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export const APP_MAP_PATH = ".bugspray/app-map.json";
 /** Equal to DEFAULT_SIGNIFICANT_COMPONENTS in apps/shared/app-map.ts. */
 export const DEFAULT_SIGNIFICANT_COMPONENTS = ["Table", "DataTable", "Tabs", "Drawer", "Dialog", "FilterBar", "FilterSet", "Form", "ConfigurationForm", "Collection"];
@@ -197,11 +206,9 @@ const MAX_GAPS = 24;
 export function readAppMap(root) {
   const file = path.join(root, APP_MAP_PATH);
   if (!existsSync(file)) return null;
-  let value;
-  try {
-    value = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    process.stderr.write(`describe-ui-change: ${APP_MAP_PATH} is not valid JSON (${error instanceof Error ? error.message : String(error)}); continuing without the app map.\n`);
+  const { value, problem: invalid } = readJson(file);
+  if (invalid) {
+    process.stderr.write(`describe-ui-change: ${APP_MAP_PATH} is not valid JSON (${invalid}); continuing without the app map.\n`);
     return null;
   }
   const problem = appMapProblem(value);
@@ -559,12 +566,8 @@ export function readProjectLink(cwd = process.cwd()) {
   if (!existsSync(file)) {
     throw new Error(projectLinkHelp(`No project link: ${file} does not exist. It names the Bugspray UI review project this repository reviews against.`, file));
   }
-  let value;
-  try {
-    value = JSON.parse(readFileSync(file, "utf8"));
-  } catch (error) {
-    throw new Error(projectLinkHelp(`${PROJECT_LINK_PATH} is not valid JSON (${error instanceof Error ? error.message : String(error)}).`, file));
-  }
+  const { value, problem: invalid } = readJson(file);
+  if (invalid) throw new Error(projectLinkHelp(`${PROJECT_LINK_PATH} is not valid JSON (${invalid}).`, file));
   const problem = projectLinkProblem(value);
   if (problem) throw new Error(projectLinkHelp(problem, file));
   return { version: 1, project: value.project };

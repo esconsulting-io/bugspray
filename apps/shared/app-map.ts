@@ -21,12 +21,12 @@ const factValue = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "Use a lowercase
 /** What a region does that rules care about: who saves, where a row opens, what a control affects. */
 export const regionFactsSchema = z.record(factKey, factValue).refine(value => Object.keys(value).length <= 12, "At most 12 facts.");
 
+/** What every region and review target says about itself. `view` is the route or screen name, as --screen names it. */
+const regionCore = { name, kind: regionKindSchema, view: z.string().trim().min(1).max(200) };
+
 export const appMapRegionSchema = z.strictObject({
   id,
-  name,
-  kind: regionKindSchema,
-  /** The route or screen name the region appears on, as describe-ui-change's --screen would name it. */
-  view: z.string().trim().min(1).max(200),
+  ...regionCore,
   /** The region inside which this one sits, e.g. a drawer opened from a collection. */
   parent: id.optional(),
   /** Files that render this region. A changed file touches every region that lists it. */
@@ -85,9 +85,7 @@ export type AppMapRegion = z.infer<typeof appMapRegionSchema>;
  */
 export const reviewTargetSchema = z.strictObject({
   region: id,
-  name,
-  kind: regionKindSchema,
-  view: z.string().trim().min(1).max(200),
+  ...regionCore,
   mode: z.strictObject({ id, name }).optional(),
   /** The region's facts merged with the mode's. */
   facts: regionFactsSchema,
