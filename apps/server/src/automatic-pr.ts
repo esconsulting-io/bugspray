@@ -108,7 +108,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     if (selected?.request_id !== request.requestId) return { status: "superseded" as const, reason: "selected_environment_changed" };
     const record = await createSuitePlanStore(store, p.policy.scope).read(request.planId, request.pullRequestNumber);
     if (!record || !await providers.isCurrent(record.plan, request.pullRequestNumber)) return { status: "blocked" as const, blockers: ["automatic_plan_not_current"] };
-    const requiredSuiteIds = [...new Set([...record.plan.policy.smokeSuiteIds, ...record.plan.policy.dependencySuiteIds, ...(record.plan.fallback ? record.plan.policy.fallbackSuiteIds : []), ...p.policy.mandatorySuiteIds])];
+    const requiredSuiteIds = [...new Set([...record.plan.policy.smokeSuiteIds, ...record.plan.policy.dependencySuiteIds, ...(record.plan.fallback ? record.plan.policy.fallbackSuiteIds : []), ...record.plan.selectedSuites.filter(s => s.reasons.some(r => r.source === 'registered_change_match')).map(s => s.suiteId), ...p.policy.mandatorySuiteIds])];
     const value: SuiteCiCurrent = { requestId: request.requestId, planId: request.planId, identity: record.plan.identity, pullRequestNumber: request.pullRequestNumber,
       environment: request.environment, trustedAdapterRevision: p.runnerCommit, observationSuiteIds: p.policy.observationSuiteIds, requiredSuiteIds };
     return { status: "available" as const, current: value };

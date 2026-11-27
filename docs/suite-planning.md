@@ -53,3 +53,31 @@ The follow-on [immutable plan/CI bridge](suite-plan-ci-bridge.md) implements ser
 See [Local Workers AI sampling](suite-planning-local-ai.md) for the bounded local
 host, existing Wrangler authentication, raw/effective proposal output and live
 evaluation boundaries.
+
+## Registered change paths
+
+A suite may declare `changePaths`: exact repository files or directory prefixes ending
+in `/**`. After importing the immutable candidate inventory, the planner adds every
+matching suite with a `registered_change_match` reason. Modified, added, deleted and
+both sides of renamed paths participate. Directory matches require a slash boundary.
+These additions survive an empty or unavailable model response and are required by
+CI request admission. Smoke, separately trusted dependencies, fallback and existing
+uncertainties remain in force.
+
+Declarations identify relevance; they neither prove exhaustive dependency analysis nor
+authorize executable files. Syncly generates them from its pinned shared coverage
+catalog. Its reviewed standing runner independently rejects selections that omit
+mapped suites before sign-in, so changing candidate metadata cannot waive that check.
+Other consumers need their own trusted enforcement before treating mappings as gates.
+
+`pnpm exec tsx scripts/audit-shared-selection-self-check.ts` exercises actual registry
+import, provider collection and planning with the shared catalog snapshot, ten focused
+cases and four recorded historical SPA PR diffs. Synthetic empty/unavailable proposals
+prove deterministic selection boundaries, not live model recall or browser results.
+The historical commits are recorded in `scripts/fixtures/shared-selection-historical.json`;
+refresh the shared catalog fixture when the consumer's canonical mappings change.
+
+The shared catalog fixture is an exact external declaration snapshot. Its repeated
+fixture/environment/path data is excluded from code-duplication scanning; production
+code and the audit logic remain scanned. Do not normalize the snapshot independently
+of the canonical source.

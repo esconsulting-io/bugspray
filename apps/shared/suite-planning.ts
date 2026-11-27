@@ -57,7 +57,7 @@ export const suitePlanSchema = z.object({
   schemaVersion: z.literal(1), id: digest, identity: planningIdentitySchema,
   input: planningInputSchema, policy: suitePlanningPolicySchema, plannerIssues: z.array(text).max(300),
   mode: z.literal("observation"), status: z.literal("blocked"),
-  selectedSuites: z.array(z.object({ suiteId: id, reasons: z.array(z.object({ source: z.enum(["trusted_mandatory_smoke", "trusted_explicit_dependency", "trusted_conservative_fallback", "planner"]), detail: text, evidenceIds: z.array(text) }).strict()), evidenceIds: z.array(text) }).strict()).max(100),
+  selectedSuites: z.array(z.object({ suiteId: id, reasons: z.array(z.object({ source: z.enum(["trusted_mandatory_smoke", "trusted_explicit_dependency", "trusted_conservative_fallback", "registered_change_match", "planner"]), detail: text, evidenceIds: z.array(text) }).strict()), evidenceIds: z.array(text) }).strict()).max(100),
   // Observation requires the full inventory regardless of the proposed subset.
   observationSuiteIds: ids,
   fallback: z.boolean(), decisions: z.array(text), blockers: z.array(text), gaps: z.array(text),

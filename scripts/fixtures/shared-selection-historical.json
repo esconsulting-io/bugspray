@@ -1,0 +1,312 @@
+[
+  {
+    "name": "Historical SPA PR #3478",
+    "commit": "c75a69c3d80365d533103c3e71e9191c3fb3ac45",
+    "url": "https://github.com/SynclyUS/snc-spa/pull/3478",
+    "changes": [
+      {
+        "status": "modified",
+        "path": "src/router/views/records/utils/__tests__/esFilterTranslator.spec.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/router/views/records/utils/esFilterTranslator.js"
+      }
+    ],
+    "required": [
+      "records-filter",
+      "records-column-set-persistence"
+    ]
+  },
+  {
+    "name": "Historical SPA PR #3029",
+    "commit": "ff1f364e86dc888640ea5fde9ea717c8e38b5160",
+    "url": "https://github.com/SynclyUS/snc-spa/pull/3029",
+    "changes": [
+      {
+        "status": "added",
+        "path": "src/features/agentflow/composables/__tests__/useDayAtAGlanceData.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/composables/__tests__/useDayAtAGlanceMetrics.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/composables/useDayAtAGlanceData.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/composables/useDayAtAGlanceMetrics.ts"
+      },
+      {
+        "status": "added",
+        "path": "src/features/tasks/utils/__tests__/taskUserScope.spec.js"
+      },
+      {
+        "status": "added",
+        "path": "src/features/tasks/utils/taskUserScope.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/__tests__/meetings.fetchMeetings.spec.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/__tests__/records.fetchRecordTasks.spec.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/__tests__/tasks.fetchTasks.spec.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/meetings.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/records.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/tasks.js"
+      }
+    ],
+    "required": [
+      "tasks-completion-persistence"
+    ]
+  },
+  {
+    "name": "Historical SPA PR #3785",
+    "commit": "bbe5f2b7f288bf81f7816159d9b68329005fe99f",
+    "url": "https://github.com/SynclyUS/snc-spa/pull/3785",
+    "changes": [
+      {
+        "status": "modified",
+        "path": "src/features/journeys/components/campaign-builder/constants/__tests__/nodeTypes.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/journeys/config/nodeTypes.js"
+      }
+    ],
+    "required": [
+      "workflow-draft-persistence"
+    ]
+  },
+  {
+    "name": "Historical SPA PR #3790",
+    "commit": "0a3edc3de81a4fe6bf7ec9ccc19424165e74ad11",
+    "url": "https://github.com/SynclyUS/snc-spa/pull/3790",
+    "changes": [
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/components/AgentFlowDiagram.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/components/LLMApiKeySettings.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/components/MentionDetailPanel.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/components/__tests__/ExternalProviderIntegrationsTab.spec.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/components/__tests__/LLMApiKeySettings.spec.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/components/__tests__/MentionDetailPanel.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agent-configuration/utils/integrationDisplay.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/__fixtures__/modelAvailabilityContract.json"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/__fixtures__/modelAvailabilityContract.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/__tests__/AgentFlowDiagramInitialization.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/AgentFlowAgentDetails.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/AgentFlowDetailPanelContent.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/CommandPalette.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/__tests__/AgentFlowAgentDetails.main.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/__tests__/AgentFlowAgentDetails.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/agent-lab/AgentLabCandidateSettings.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/agent-lab/__tests__/AgentLabCandidateDetailsPanel.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/agent-lab/__tests__/AgentLabCandidateSettings.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/chat/ChatInterface.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/chat/ChatMessageDisplay.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/chat/MessageContainer.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/chat/__tests__/ChatInput.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/chat/__tests__/MessageContainer.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/modals/CreateKnowledgeBaseModalContent.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/shared/ImageGenerationModelPicker.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/shared/JsonSchemaResponseFormatEditor.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/shared/ReflectionEditor.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/shared/__tests__/ImageGenerationModelPicker.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/components/shared/__tests__/ReflectionEditor.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/pages/AgentEvaluationsPage.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/pages/AgentLabPage.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/pages/__tests__/AgentEvaluationsPage.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/services/__tests__/api.llm-config.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/services/api.agents.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/services/api.llm-config.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/types/models.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/types/store/agents.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/utils/__tests__/agentSettingsUpdate.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/utils/__tests__/reasoningEffort.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/utils/agentSettingsUpdate.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/agentflow/utils/reasoningEffort.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/dashboards/components/settings/ScoreCardSidebar.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/global-action-bar/components/GlobalActionBar.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/journeys/components/AgentChatConfigFields.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/journeys/components/JourneyIndexListView.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/journeys/components/__tests__/AgentChatConfigFields.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/features/journeys/components/settings/AutomationControlsSettings.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/router/views/settings/microsoft.vue"
+      },
+      {
+        "status": "modified",
+        "path": "src/state/modules/llm.js"
+      },
+      {
+        "status": "modified",
+        "path": "src/utils/__tests__/advancedAgentLlmFields.spec.ts"
+      },
+      {
+        "status": "modified",
+        "path": "src/utils/advancedAgentLlmFields.ts"
+      }
+    ],
+    "required": [
+      "dashboard-layout-persistence",
+      "workflow-draft-persistence"
+    ]
+  }
+]

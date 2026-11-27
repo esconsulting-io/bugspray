@@ -32,7 +32,7 @@ function Messages({ title, items }: { title: string; items: string[] }) {
   if (!items.length) return null;
   return <div><h4 className="font-medium text-slate-700">{title}</h4><ul className="mt-1 list-disc space-y-1 pl-5 text-slate-600">{items.map((item, i) => <li key={i}>{item}</li>)}</ul></div>;
 }
-const reasonLabels = { trusted_mandatory_smoke: "Mandatory smoke", trusted_explicit_dependency: "Dependency rule", trusted_conservative_fallback: "Conservative fallback", planner: "Agent addition" };
+const reasonLabels = { trusted_mandatory_smoke: "Mandatory smoke", trusted_explicit_dependency: "Dependency rule", trusted_conservative_fallback: "Conservative fallback", registered_change_match: "Registered change path", planner: "Agent addition" };
 function PlanDetails({ plan }: { plan: SuitePlan }) {
   return <div className="space-y-3">
     <p>Proposed subset: {plan.selectedSuites.length} suites. Full observation inventory: {plan.observationSuiteIds.length} suites. Execution evidence: <strong>Not run</strong>.</p>
