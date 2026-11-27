@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { appMapSchema, parseRegionLine, regionLine, type ReviewTarget } from "../../shared/app-map.js";
 import { designRuleManifestSchema, ruleSelectionChangeSchema, type DesignRule, type RuleSelectionChange } from "../../shared/design-rules.js";
-import { selectDesignRules, type LoadedManifest } from "./design-rule-selection.js";
+import { regionLabel, selectDesignRules, type LoadedManifest } from "./design-rule-selection.js";
 import { designContext } from "./ui-review.js";
 
 /*
@@ -65,6 +65,7 @@ const both = selectDesignRules([loaded], { changedFiles: [editorFile], component
 assert.deepEqual(ids(both), ["drawers/floating-save-bar", "drawers/footer-reachable", "drawers/hand-off-to-parent-draft"]);
 const floating = both.agent.find(item => item.id === "drawers/floating-save-bar")!;
 assert.deepEqual(floating.matchedBy, ["region:drawer saves=itself"]);
+assert.equal(regionLabel({ facts: { saves: "itself" } }), "saves=itself");
 assert.deepEqual((floating.instructions.targets as { mode: { id: string } }[]).map(item => item.mode.id), ["existing-question"]);
 assert.equal(floating.instructions.where, "Check this rule on Question editor (drawer), mode Existing question at /lab/evals?tab=sets.");
 assert.deepEqual((both.agent.find(item => item.id === "drawers/hand-off-to-parent-draft")!.instructions.targets as { mode: { id: string } }[]).map(item => item.mode.id), ["set-draft"]);

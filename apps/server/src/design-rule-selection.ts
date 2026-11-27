@@ -234,10 +234,10 @@ export function matchRule(rule: DesignRule, change: RuleSelectionChange): RuleMa
 
 type RegionCondition = NonNullable<NonNullable<DesignRule["appliesTo"]>["regions"]>[number];
 
-/** "drawer saves=itself", "region saves=itself" or "drawer". */
+/** "drawer saves=itself", "saves=itself" or "drawer", the same form as a line in the rule editor. */
 export function regionLabel(condition: RegionCondition): string {
   const facts = Object.entries(condition.facts ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`);
-  return [condition.kind ?? "region", ...facts].join(" ");
+  return [...(condition.kind ? [condition.kind] : []), ...facts].join(" ");
 }
 
 function targetMatches(target: ReviewTarget, condition: RegionCondition): boolean {
