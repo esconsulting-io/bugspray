@@ -59,7 +59,9 @@ Rules about a component apply wherever it is used. Some rules depend on what an 
 }
 ```
 
-Generate it from your route registry where you have one rather than writing it by hand. A rule then attaches with `appliesTo.regions: [{ "kind": "drawer", "facts": { "saves": "itself" } }]`. Without a map, region conditions are set aside and every rule is selected as before, so adding a map can only narrow selection where it has facts.
+Generate it from your route registry where you have one rather than writing it by hand. A rule then attaches with `appliesTo.regions: [{ "kind": "drawer", "facts": { "saves": "itself" } }]`. Without a map, region conditions are set aside and every rule is selected as before. Conditions are OR-ed, so a region condition alone widens a rule; to narrow one, put a region beside a component under `match: "all"`.
+
+Keep the map current. When you add or change a drawer, dialog, tab, table, form or collection whose behaviour differs from its siblings (it saves on its own, hands edits to a parent, opens a drawer), declare it as a region with those facts, and give it one mode per behaviour when the same file behaves two ways. Regenerate the map and commit it with the change. When `context.gaps` names a component you added, declare its region rather than leaving the gap.
 
 ## Use Bugspray with your own design system
 
