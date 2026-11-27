@@ -60,7 +60,7 @@ export async function planSuitesWithModel(options: Omit<Parameters<typeof planSu
       const inventory = await options.readInventory(input.inventory);
       // Exact saved expectations come only from the trusted, verified catalog snapshot.
       // Never send runner locators, fixture credentials or the whole manifest to the model.
-      const summaries = inventory.manifest.suites.map(({ id, name, description, workflowIds }) => ({ id, name, description, workflowIds }));
+      const summaries = inventory.manifest.suites.map(({ id, name, description, workflowIds, changePaths }) => ({ id, name, description, workflowIds, ...(changePaths ? { changePaths } : {}) }));
       const payload = JSON.stringify({ identity, input: suiteModelInputSnapshot(input), trustedPolicy: policy, suites: summaries, catalog: options.readCatalog ? input.catalog : { status: "unavailable", reason: "catalog_reader_unconfigured" } });
       const requestBytes = encoder.encode(instruction).length + encoder.encode(payload).length;
       // UTF-8 bytes are conservatively charged as input token units. No truncation or retries.

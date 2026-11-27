@@ -113,6 +113,14 @@ export async function planSuites(options: {
   }
   policy.smokeSuiteIds.forEach(id => select(id, "trusted_mandatory_smoke", "Required by trusted smoke policy; planner cannot remove it."));
   policy.dependencySuiteIds.forEach(id => select(id, "trusted_explicit_dependency", "Required by trusted explicit dependency policy; planner cannot remove it."));
+  // The immutable imported declaration can only add registered suites. Matching
+  // is deterministic even when sampling fails or proposes an empty selection.
+  // Renames retain former consumers; deleted paths still trigger their suites.
+  for (const suite of suites.values()) {
+    const matches = input.changes.flatMap(change => [change.path, ...(change.oldPath ? [change.oldPath] : [])])
+      .filter(path => suite.changePaths?.some(pattern => pattern.endsWith('/**') ? path.startsWith(pattern.slice(0, -2)) : path === pattern));
+    if (matches.length) select(suite.id, "registered_change_match", `Registered change paths matched: ${[...new Set(matches)].slice(0, 8).join(', ')}`);
+  }
   if (fallback) policy.fallbackSuiteIds.forEach(id => select(id, "trusted_conservative_fallback", "Trusted broader validation required; see recorded uncertainty and broadening decisions."));
   proposal?.selections.forEach(s => select(s.suiteId, "planner", s.reason, s.evidenceIds));
   if (!suites.size) blockers.push("empty_or_unavailable_inventory");

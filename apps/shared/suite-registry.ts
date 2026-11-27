@@ -13,6 +13,9 @@ const suiteSchema = z.object({
   id: key,
   name: text(200),
   description: text(4000),
+  // Exact repository files or directory/** prefixes. Declarative relevance only;
+  // these cannot supply executable paths or authorize a credentialed runner.
+  changePaths: z.array(registryPath.or(text(300).refine(v => v.endsWith('/**') && registryPath.safeParse(v.slice(0, -3)).success, "Use an exact file or directory/**."))).min(1).max(100).refine(unique, "Duplicate change paths.").optional(),
   workflowIds: z.array(uuid).max(50).refine(unique, "Duplicate workflow IDs."),
   runner: z.object({
     provider: z.literal("github-actions"),

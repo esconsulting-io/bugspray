@@ -1,0 +1,540 @@
+{
+  "schemaVersion": 1,
+  "repository": "SynclyUS/snc-spa",
+  "productId": "87f62a55-8d3a-4a29-bad8-bbf07da8328e",
+  "suites": [
+    {
+      "id": "syncly-smoke",
+      "name": "syncly-smoke",
+      "description": "Authenticated Accounts list renders two isolated synthetic records with expected columns and survives reload. Accounts variant only.",
+      "workflowIds": [
+        "b6d531e4-0a58-4682-92c5-a405298244b9"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "syncly-smoke"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Owned Search preview generation; normal approved reviewer sign-in; two run-owned native Accounts and private layout via real API. Existing lifecycle owns stores; no standalone seeder or Pipeline."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Explicit trusted API compatibility evidence required"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/accounts/**",
+        "src/features/column-configs/**",
+        "src/features/contact-management/**",
+        "src/features/filters/**",
+        "src/features/records-list/**",
+        "src/features/records-table/**",
+        "src/features/records/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/router/views/record/**",
+        "src/router/views/records/**",
+        "src/state/modules/accountDetail.js",
+        "src/state/modules/columnConfigs.js",
+        "src/state/modules/contacts.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "records-filter",
+      "name": "records-filter",
+      "description": "Complete Account Name contains condition alternates Alpha and Beta with positive and negative visible-row assertions. One field/operator only.",
+      "workflowIds": [
+        "d457e729-fe3f-4f9a-83b2-507907cf6a80"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "records-filter"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Owned Search preview generation; normal approved reviewer sign-in; two run-owned native Accounts and private layout via real API. Existing lifecycle owns stores; no standalone seeder or Pipeline."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Explicit trusted API compatibility evidence required"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/accounts/**",
+        "src/features/column-configs/**",
+        "src/features/contact-management/**",
+        "src/features/filters/**",
+        "src/features/records-list/**",
+        "src/features/records-table/**",
+        "src/features/records/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/router/views/record/**",
+        "src/router/views/records/**",
+        "src/state/modules/accountDetail.js",
+        "src/state/modules/columnConfigs.js",
+        "src/state/modules/contacts.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "records-private-view",
+      "name": "records-private-view",
+      "description": "Save a private filtered view through UI; read persisted API state; reopen its URL in a fresh browser context and assert columns and conditions.",
+      "workflowIds": [
+        "a6ae2805-6bf1-4930-818c-29f3401e431f"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "records-private-view"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Owned Search preview generation; normal approved reviewer sign-in; two run-owned native Accounts and private layout via real API. Existing lifecycle owns stores; no standalone seeder or Pipeline."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Explicit trusted API compatibility evidence required"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/accounts/**",
+        "src/features/column-configs/**",
+        "src/features/contact-management/**",
+        "src/features/filters/**",
+        "src/features/records-list/**",
+        "src/features/records-table/**",
+        "src/features/records/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/router/views/record/**",
+        "src/router/views/records/**",
+        "src/state/modules/accountDetail.js",
+        "src/state/modules/columnConfigs.js",
+        "src/state/modules/contacts.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "records-account-detail",
+      "name": "records-account-detail",
+      "description": "Open an Account from a private Records view, return to the same view, open a second Account, and verify its saved URL resolves to the same record in a fresh browser context.",
+      "workflowIds": [
+        "3f951806-7f83-4eba-a2ef-3e2a6303fa79"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "records-account-detail"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Two run-owned native Accounts named E2E Test <run ID>, two private layouts and a filtered private view, created and removed by the reviewed rehearsal fixture through the real API. Dev Next accepts CRM writeback."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Trusted Dev Next deployment proof, or a selected ready API PR preview, observed unchanged before and after the run"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/accounts/**",
+        "src/features/column-configs/**",
+        "src/features/contact-management/**",
+        "src/features/filters/**",
+        "src/features/records-list/**",
+        "src/features/records-table/**",
+        "src/features/records/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/router/views/record/**",
+        "src/router/views/records/**",
+        "src/state/modules/accountDetail.js",
+        "src/state/modules/columnConfigs.js",
+        "src/state/modules/contacts.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "records-opportunity-detail",
+      "name": "records-opportunity-detail",
+      "description": "Open a searchable Opportunity from its identifying Records cell and in a new tab; verify its Overview identity and linked task count after a hard reload.",
+      "workflowIds": [
+        "3f951806-7f83-4eba-a2ef-3e2a6303fa79"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "records-opportunity-detail"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "A run-owned parent Account, two Opportunities, a linked Task and a private Records view, all named E2E Test <run ID>, created and removed through the real API. Dev Next accepts CRM writeback."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Trusted Dev Next deployment proof, or a selected ready API PR preview, observed unchanged before and after the run"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/accounts/**",
+        "src/features/column-configs/**",
+        "src/features/contact-management/**",
+        "src/features/filters/**",
+        "src/features/records-list/**",
+        "src/features/records-table/**",
+        "src/features/records/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/router/views/record/**",
+        "src/router/views/records/**",
+        "src/state/modules/accountDetail.js",
+        "src/state/modules/columnConfigs.js",
+        "src/state/modules/contacts.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "tasks-completion-persistence",
+      "name": "tasks-completion-persistence",
+      "description": "Open a filtered task and return to the list, complete it in global Tasks, then reopen it from the linked Account Tasks tab and verify persisted state in fresh browser and API reads.",
+      "workflowIds": [
+        "f5ed9f8b-219a-4989-877c-4e329f553dbc",
+        "b1daebcb-26cf-42d2-aaab-42a00827f765"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "tasks-completion-persistence"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Per test, one run-owned native Account and two linked native tasks named E2E Test SYN-1468 <Account ID>; cleanup verifies task absence before Account deletion. Dev Next accepts CRM writeback."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Exact SPA candidate verified against the trusted preview publisher and served artifact."
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Trusted Dev Next deployment proof, or a selected ready API PR preview, observed unchanged before and after the run"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/components/table-cell/TableCellTasksSummary.vue",
+        "src/features/tasks/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/state/modules/tasks.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "records-column-set-persistence",
+      "name": "records-column-set-persistence",
+      "description": "Discard an unsaved column reorder, then save the reorder to the same private Accounts column set. Verify stored order, per-account Website values under the correct header, and persistence after switching sets and in a fresh browser context.",
+      "workflowIds": [
+        "1683f776-44ec-4c3b-9a8a-28847d0f43a7"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "records-column-set-persistence"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Two run-owned native Accounts named E2E Test <run ID>, two private layouts and a filtered private view, created and removed through the real API. Dev Next accepts CRM writeback."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Trusted Dev Next deployment proof, or a selected ready API PR preview, observed unchanged before and after the run"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/accounts/**",
+        "src/features/column-configs/**",
+        "src/features/contact-management/**",
+        "src/features/filters/**",
+        "src/features/records-list/**",
+        "src/features/records-table/**",
+        "src/features/records/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/router/views/record/**",
+        "src/router/views/records/**",
+        "src/state/modules/accountDetail.js",
+        "src/state/modules/columnConfigs.js",
+        "src/state/modules/contacts.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "dashboard-layout-persistence",
+      "name": "dashboard-layout-persistence",
+      "description": "Save a private dashboard with two ordered report cards, verify persisted layout and card IDs, then reopen it from Private and its saved URL.",
+      "workflowIds": [
+        "a310ebb5-82a5-4fe4-a6e6-afe3ca994e92",
+        "06d211bc-a77c-4c72-9f93-4948c51345e9"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "dashboard-layout-persistence"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Approved dashboard admin. Qualify the reviewer's Account count KPI (the preview seed, or the current count on Dev Next), then create and delete only the run-owned private E2E Test dashboard and its cards."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact SPA candidate and served publication."
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Trusted Dev Next deployment proof, or a selected ready API PR preview, observed unchanged before and after the run"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/components/Features/Dashboards/**",
+        "src/components/dashboardBuilder/**",
+        "src/features/dashboards/**",
+        "src/features/report-card/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "src/styles/dashboards.css",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    },
+    {
+      "id": "workflow-draft-persistence",
+      "name": "workflow-draft-persistence",
+      "description": "Inspect an inactive workflow step with an implicit default without writing, then save a two-hour Delay and reopen the persisted draft in a fresh browser context.",
+      "workflowIds": [
+        "71f47433-510a-4564-88c1-d5fe2c644d98"
+      ],
+      "runner": {
+        "provider": "github-actions",
+        "workflow": ".github/workflows/e2e-evals.yml",
+        "job": "registered-suites",
+        "suite": "workflow-draft-persistence"
+      },
+      "fixtures": [
+        {
+          "id": "records-preview-api-crud",
+          "version": "v1",
+          "description": "Run-owned inactive E2E Test workflow draft with an inert E2E Test trigger, Lookup Objects without a saved limit, and Delay. Read back and clean up the owned draft and trigger."
+        }
+      ],
+      "environment": [
+        {
+          "service": "web",
+          "revision": "candidate",
+          "description": "Provider-verified exact frontend candidate"
+        },
+        {
+          "service": "api",
+          "revision": "compatible-baseline",
+          "description": "Trusted Dev Next deployment proof, or a selected ready API PR preview, observed unchanged before and after the run"
+        }
+      ],
+      "changePaths": [
+        ".bugspray/**",
+        ".github/actions/shared-e2e/**",
+        "package-lock.json",
+        "package.json",
+        "scripts/shared-e2e.mjs",
+        "src/apollo/**",
+        "src/auth/**",
+        "src/components/**",
+        "src/features/journeys/**",
+        "src/layouts/**",
+        "src/main.js",
+        "src/main.ts",
+        "src/router/index.js",
+        "src/router/routes.js",
+        "vite.config.js",
+        "vite.config.ts"
+      ]
+    }
+  ]
+}
