@@ -120,6 +120,41 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
     const report=await x.flow.report(x.snapshot.number);assert.equal(report!.attempts.filter(r=>r.status==="passed").length,1);assert.equal(report!.attempts.find(r=>r.request.requestId===original)!.status,"superseded");
   }finally{x.db.close();}
 }
+for (const blocker of ["stale_candidate_input_inventory_or_policy", "current_identity_unavailable"]) {
+  const x = await fixture();
+  try {
+    const plan = x.providers.plan;
+    x.providers.plan = async (...args) => ({ ...(await plan(...args))!, blockers: [blocker] });
+    x.preview(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.equal(x.state(), "waiting_plan", "Changed planning inputs must retry without dispatch or a red check");
+    assert.equal(x.metrics().dispatched, 0); assert.ok(!x.checks.includes("failed"));
+    assert.equal(x.db.prepare("SELECT reason FROM automatic_pr_work").get()!.reason, blocker);
+    x.providers.plan = plan; x.result(); await x.flow.reconcile();
+    assert.equal(x.state(), "passed"); assert.equal(x.metrics().dispatched, 1);
+    assert.deepEqual(x.calls, [true, false], "Retry recollects a fresh plan without reserving another model call");
+  } finally { x.db.close(); }
+}
+{
+  const x = await fixture(true);
+  try {
+    x.policy.expiresAt = null;
+    x.providers.plan = async () => ({ ...x.f.plan, blockers: ["stale_candidate_input_inventory_or_policy"] });
+    x.preview(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.later(3600001); await x.flow.reconcile();
+    assert.equal(x.state(), "blocked"); assert.equal(x.published.at(-1)!.detail?.cause, "automatic_wait_timeout");
+    assert.equal(x.metrics().dispatched, 0, "Repeated edits cannot extend the planning deadline");
+  } finally { x.db.close(); }
+}
+{
+  const x = await fixture();
+  try {
+    x.providers.plan = async () => ({ ...x.f.plan, blockers: ["stale_candidate_input_inventory_or_policy", "catalog_unavailable", "Bearer private-value"], selectedSuites: [] });
+    x.preview(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.equal(x.state(), "blocked"); assert.equal(x.metrics().dispatched, 0);
+    assert.deepEqual(x.published.at(-1)!.detail?.blockers, ["stale_candidate_input_inventory_or_policy", "catalog_unavailable", "invalid_plan_blocker", "automatic_plan_missing_mandatory_suites"]);
+    assert.ok(!JSON.stringify(x.published).includes("private-value"), "Only bounded safe codes are published");
+  } finally { x.db.close(); }
+}
 for(const failed of [true,false]) {
   const x=await fixture();try{x.preview();x.providers.executionState=async()=>({state:"completed",failed});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"failed","Completed workflow without valid result must finish non-green, including cancellation/failure");assert.equal(x.checks.at(-1),"failed");
     const last=x.published.at(-1)!;assert.equal(last.reason,"ci_failed_or_missing_evidence");assert.equal(last.detail?.cause,failed?"ci_run_failed_or_untrusted":"ci_result_not_readable_after_run_completed","A red check names why it is red");assert.deepEqual(last.detail?.suites?.map(s=>s.suiteId).sort(),[...x.f.request.suiteIds].sort(),"A red check lists every registered suite");}finally{x.db.close();}

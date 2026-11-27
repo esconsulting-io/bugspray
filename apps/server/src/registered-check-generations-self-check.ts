@@ -48,6 +48,13 @@ try{
   await publish("passed",f.request);assert.equal(bound.conclusion,"success");
   await publish("pending",f.request);assert.equal(posts,before+1,"same verified immutable result is not reopened");
  }
+ for (const count of [1, 2]) {
+  seed("success");
+  const request = { ...f.request, selectedSuiteIds: f.request.suiteIds.slice(0, count) };
+  await publish("pending", request); await publish("passed", request);
+  assert.match(checks.at(-1)!.output!.summary, new RegExp(`${count} selected suite${count === 1 ? "" : "s"} passed`));
+  assert.ok(!checks.at(-1)!.output!.summary.includes("All three"));
+ }
  seed("success");checks.push({...checks[0],id:999,app:{id:999}});await publish("pending");assert.notEqual(checks.at(-1)!.app.id,999,"foreign App identity is ignored even if server-side filtering fails");
  await publish("pending",f.request);await publish("passed",f.request);await publish("pending");
  const current=checks.at(-1)!;

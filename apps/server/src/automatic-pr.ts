@@ -1,4 +1,4 @@
-import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure, isTransientFailure } from "./automatic-pr-evidence.js";
+import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure, isTransientFailure, isFailureCode } from "./automatic-pr-evidence.js";
 import { automaticPolicyReady, automaticPrActions, automaticPrPolicySchema, automaticPrSnapshotSchema, type AutomaticPrPolicy } from "../../shared/automatic-pr.js";
 import type { SuiteCiEnvironment, SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
@@ -51,6 +51,18 @@ const waitTimeoutMs = (p: AutomaticPrPolicy) => p.schemaVersion === 3 ? p.timeou
 const evidenceTimeoutMs = (p: AutomaticPrPolicy) => p.schemaVersion === 3 ? p.timeouts.evidenceMinutes * 60000 : AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
 const RUNNER_MOVED = "standing_runner_main_changed";
 const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
+const retryablePlanBlockers = new Set(["stale_candidate_input_inventory_or_policy", "current_identity_unavailable"]);
+class AutomaticPlanRejected extends Error {
+  readonly blockers: string[];
+  readonly retryable: boolean;
+  constructor(blockers: string[]) {
+    super("automatic_plan_blocked");
+    // Judge the complete set before bounding diagnostics. A permanent blocker
+    // must never become retryable merely because it fell outside the display limit.
+    this.retryable = blockers.length > 0 && blockers.every(code => retryablePlanBlockers.has(code));
+    this.blockers = [...new Set(blockers.map(code => isFailureCode(code) ? code : "invalid_plan_blocker"))].slice(0, 20);
+  }
+}
 
 /** Durable join only: existing immutable plan store and CI ledger remain authoritative. */
 export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: AutomaticPrProviders, now = Date.now) {
@@ -152,7 +164,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const plan = await providers.plan(pr, candidate, allowModel);
         if (!plan) return null;
         if (plan.identity.candidate.headCommit !== candidate || await planningDigest(plan.identity.scope) !== await planningDigest(p.policy.scope)) throw new Error("automatic_plan_binding_invalid");
-        if (plan.blockers.some(b => !allowedPlanBlockers.has(b)) || !p.policy.mandatorySuiteIds.every(id => plan.selectedSuites.some(s => s.suiteId === id)) || await planningDigest([...plan.observationSuiteIds].sort()) !== await planningDigest([...p.policy.observationSuiteIds].sort())) throw new Error("automatic_plan_blocked");
+        const blockers = plan.blockers.filter(code => !allowedPlanBlockers.has(code));
+        if (!p.policy.mandatorySuiteIds.every(id => plan.selectedSuites.some(s => s.suiteId === id))) blockers.push("automatic_plan_missing_mandatory_suites");
+        if (await planningDigest([...plan.observationSuiteIds].sort()) !== await planningDigest([...p.policy.observationSuiteIds].sort())) blockers.push("automatic_plan_inventory_mismatch");
+        if (blockers.length) throw new AutomaticPlanRejected(blockers);
         await plans.saveTrusted(pr, plan);
         await store.batch([{ sql: `UPDATE automatic_pr_work SET plan_id=? WHERE ${where} AND lease_token=?`, values: [plan.id, ...key(p, pr, candidate), token] }]);
         return plan;
@@ -213,6 +228,14 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     } catch (error) {
       // Readiness, attestation and result reads all re-check main, so a merge mid-evaluation throws.
       if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
+      if (error instanceof AutomaticPlanRejected && error.retryable) {
+        if (waitedOut(p, row)) { await timedOut(p, pr, candidate, token, "plan"); return; }
+        const cause = error.blockers[0];
+        console.warn("Automatic PR planning deferred", { pr, candidate, blockers: error.blockers });
+        await providers.publish(pr, candidate, p.digest, "pending", undefined, undefined, { cause, blockers: error.blockers });
+        await update(p, pr, candidate, token, "waiting_plan", cause);
+        return "deferred" as const;
+      }
       const pending = error instanceof AutomaticPrEvidenceError && error.code === "selection_pending";
       if (pending && waitedOut(p, row)) { await timedOut(p, pr, candidate, token, "selection"); return; }
       // A transient GitHub failure must not replace what the check shows: a wait stays pending under its
@@ -226,9 +249,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       }
       const reason: AutomaticPrFailure = error instanceof AutomaticPrEvidenceError && error.code !== "selection_pending" ? error.code : "current_evidence_unavailable_or_invalid";
       // Keep the thrown code: it is the only record of which re-verification step refused.
-      const cause = reason === "current_evidence_unavailable_or_invalid" ? failureCode(error) : undefined;
-      if (cause) console.warn("Automatic PR evaluation failed", { pr, candidate, cause });
-      await providers.publish(pr,candidate,p.digest,pending ? "pending" : "failed",undefined,pending ? undefined : reason,cause ? { cause } : undefined).catch(()=>console.warn("Automatic PR check publication unavailable",{kind:"provider_unavailable"}));
+      const blockers = error instanceof AutomaticPlanRejected ? error.blockers : undefined;
+      const cause = reason === "current_evidence_unavailable_or_invalid" ? blockers?.length === 1 ? blockers[0] : failureCode(error) : undefined;
+      if (cause) console.warn("Automatic PR evaluation failed", { pr, candidate, cause, ...(blockers ? { blockers } : {}) });
+      await providers.publish(pr,candidate,p.digest,pending ? "pending" : "failed",undefined,pending ? undefined : reason,cause ? { cause, ...(blockers ? { blockers } : {}) } : undefined).catch(()=>console.warn("Automatic PR check publication unavailable",{kind:"provider_unavailable"}));
       await update(p, pr, candidate, token, pending ? "waiting_preview" : "blocked", pending ? "selection_pending" : cause ? `${reason}:${cause}` : reason);
     } finally {
       await store.batch([{ sql: `UPDATE automatic_pr_work SET lease_expires_at=NULL,lease_token=NULL WHERE ${where} AND lease_token=?`, values: [...key(p, pr, candidate), token] }]);

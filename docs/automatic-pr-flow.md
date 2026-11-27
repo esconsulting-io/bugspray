@@ -8,6 +8,16 @@ A signed `opened`, `reopened`, `ready_for_review` or `synchronize` delivery sche
 
 ## Reviewed activation contract
 
+A PR title or description edit changes the planning identity even when the head
+commit stays the same. A stale identity or temporarily unavailable identity read
+returns the work to `waiting_plan`, retains its original waiting deadline, and
+recollects inputs on the next pass without another model reservation. It never
+dispatches the stale plan. Missing mandatory suites, inventory mismatches and
+other disallowed blockers still fail closed. Rejection reports preserve up to
+20 unique, bounded diagnostic codes; free-form provider text is redacted.
+Success summaries count the selected suites in the verified request rather than
+assuming the historical three-suite inventory.
+
 The deployment manifest's optional `suiteInventory.automaticPrEnabled` emits `BUGSPRAY_AUTOMATIC_PR_ENABLED=1`. `suiteInventory.hostedAiEnabled` emits `BUGSPRAY_SUITE_HOSTED_AI_ENABLED=1` and the `AI` binding. Both default false. The host uses the existing `@cf/meta/llama-3.3-70b-instruct-fp8-fast` adapter, one reserved call and its existing byte/token/deadline limits. Missing binding, disabled opt-in or model failure uses deterministic safe fallback. No laptop OAuth or new provider credential is involved.
 
 Server and runner independently read `.bugspray/automatic-execution-policy.json` from reviewed frontend `main`. The disabled template is [automatic-execution-policy.v1.json](examples/automatic-execution-policy.v1.json). Enabling requires a reviewed expiry, exact dispatcher Bot identity, approved Search-capable API PR allowlist/default and fixed scope/inventory/fixture identity. The runner binds its actual checkout to current main; no self-referential runner commit is embedded in the policy.

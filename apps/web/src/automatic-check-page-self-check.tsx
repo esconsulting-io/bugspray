@@ -22,6 +22,12 @@ assert.match(html, /Why the result was not accepted/); assert.match(html, /Bugsp
 
 html = render({ ...base, state: "collecting", reason: null });
 assert.match(html, /Still running/); assert.doesNotMatch(html, /Not caused by this PR|Caused by this PR/);
+html = render({ ...base, state: "waiting_plan", reason: "stale_candidate_input_inventory_or_policy" });
+assert.match(html, /Refreshing the test plan/); assert.match(html, /automatically recollects current inputs/);
+assert.doesNotMatch(html, /Bugspray configuration|>Failed</);
+html = render({ ...base, state: "passed", reason: null, attempt: { status: "passed", deliveryStatus: "delivered", runUrl: null, blockers: [],
+  suites: [{ suiteId: "syncly-smoke", status: "passed" }, { suiteId: "records-filter", status: "not_run" }] } });
+assert.match(html, /1 selected suite passed/); assert.doesNotMatch(html, /Every registered suite ran|All registered suites passed/);
 // History: every suite run for this commit with its snc-spa run, and the other commits on the PR.
 const r1 = "1".repeat(64), r2 = "2".repeat(64), older = "a".repeat(40);
 const history: NonNullable<AutomaticCheck["history"]> = { workflowUrl: "https://github.com/SynclyUS/snc-spa/actions/workflows/e2e-evals.yml", workflowName: "Evaluations browser E2E", unavailable: ["ci_report:standing_policy_disabled"],
