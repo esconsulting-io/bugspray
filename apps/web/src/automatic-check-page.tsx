@@ -26,8 +26,16 @@ const running = { label: "Running", tone: "border-amber-200 bg-amber-50 text-amb
 
 /** What the page leads with: the verdict in plain language, never a bare code. */
 export function automaticCheckHeadline(check: AutomaticCheck): AutomaticCheckExplanation | { code: null; title: string; happened: string; next: string; category: null } {
-  if (check.state === "passed") return { code: null, category: null, title: "All registered suites passed", happened: "Every registered suite ran against this exact commit's preview and passed with nothing skipped.", next: "Nothing to do." };
+  if (check.state === "passed") {
+    const count = check.attempt?.suites.filter(suite => suite.status === "passed").length;
+    return { code: null, category: null, title: count ? `${count} selected suite${count === 1 ? "" : "s"} passed` : "Selected suites passed",
+      happened: "The selected suites passed against this exact commit's preview with nothing skipped. This result covers the selected suites only.", next: "Nothing to do." };
+  }
   if (check.state === "superseded") return { code: null, category: null, title: "A newer commit replaced this one", happened: "This commit is no longer the PR head, or the policy changed, so its check stopped.", next: "Open the check on the newest commit." };
+  if (check.state === "waiting_plan" && ["stale_candidate_input_inventory_or_policy", "current_identity_unavailable"].includes(check.reason ?? "")) {
+    const explanation = explainAutomaticCheckCode(check.reason!);
+    return { code: null, category: null, title: "Refreshing the test plan", happened: explanation.happened, next: explanation.next };
+  }
   if (progress[check.state]) return { code: null, category: null, title: "Still running", happened: progress[check.state], next: "Nothing to do yet. This page and the GitHub check update when it finishes." };
   return explainAutomaticCheckCode(check.reason || (check.attempt ? `attempt_${check.attempt.status}` : "unexpected_error"));
 }

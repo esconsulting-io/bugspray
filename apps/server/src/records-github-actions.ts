@@ -7,8 +7,7 @@ import { RECORDS_MANIFEST_PATH, RECORDS_REPOSITORY, RECORDS_WORKFLOW } from "../
 import { suiteCiRequestSchema } from "../../shared/suite-ci.js";
 import { actionsId as id, githubRepositoryClient, repositoryReadOperations, publishSuiteCheck, suiteCheckOperationSchema, suiteCheckPermissions } from "./github-suite-actions.js";
 
-const PENDING = "Waiting for current plan, qualified preview and all three registered suite results. Browser exploration is advisory.";
-const PASSED = "All three registered frontend suites passed against the exact candidate and compatible API preview. Browser exploration is advisory.";
+const PENDING = "Waiting for a current plan, qualified preview and the selected suite results. Browser exploration is advisory.";
 export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   ...repositoryReadOperations,
   z.object({ kind: z.literal("selection"), pr: id }).strict(),
@@ -68,7 +67,11 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
         throw new Error("selection_history_budget_exhausted");
       }
       case "preview-runs": return json(`/actions/workflows/pr-preview-deploy.yml/runs?head_sha=${operation.headSha}&per_page=100`, runListLimit);
-      case "suite-check": return publishSuiteCheck(client, config.appId, operation, { pending: PENDING, passed: PASSED });
+      case "suite-check": {
+        const count = operation.request?.selectedSuiteIds.length;
+        return publishSuiteCheck(client, config.appId, operation, { pending: PENDING,
+          passed: `${count ?? "All"} selected suite${count === 1 ? "" : "s"} passed against the exact candidate and qualified backend. Browser exploration is advisory.` });
+      }
       case "standing-policy": return json(`/contents/${AUTOMATIC_PR_POLICY_PATH}?ref=main`);
       case "standing-manifest": return json(`/contents/${RECORDS_MANIFEST_PATH}?ref=${operation.commit}`);
       case "dispatch-standing": {
