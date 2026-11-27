@@ -1,3 +1,6 @@
 {
-  "ignore": ["**/plugins/bugspray/skills/review-ui-before-push/probes/**"]
+  "ignore": [
+    "**/plugins/bugspray/skills/review-ui-before-push/probes/**",
+    "**/scripts/fixtures/syncly-shared-catalog.json"
+  ]
 }

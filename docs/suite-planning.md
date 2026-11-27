@@ -76,3 +76,8 @@ cases and four recorded historical SPA PR diffs. Synthetic empty/unavailable pro
 prove deterministic selection boundaries, not live model recall or browser results.
 The historical commits are recorded in `scripts/fixtures/shared-selection-historical.json`;
 refresh the shared catalog fixture when the consumer's canonical mappings change.
+
+The shared catalog fixture is an exact external declaration snapshot. Its repeated
+fixture/environment/path data is excluded from code-duplication scanning; production
+code and the audit logic remain scanned. Do not normalize the snapshot independently
+of the canonical source.
