@@ -19,6 +19,7 @@ All tools below are on the authenticated hosted Bugspray MCP server.
 4. **Follow the decision.**
    - **Published match:** For a new or reshaped page, design to the chosen layout and checklist. For an existing-page review, check the current page against the same standard. Make changes only within the user's requested scope.
    - **No genuine match:** When design is in scope, design the layout around the task using the project's UI guidance. If it solves a recurring problem, call `suggest_blueprint` with the screen, why the closest alternatives do not fit, and the proposed name, kind, usage sentence, checklist and alternatives. Use a new request ID and leave examples empty. A reviewer publishes the suggestion before it can be checked. For a one-off layout, record the no-match reason for reviewer approval. In a review-only task, report the gap and continue applicable design-rule checks.
+5. **Declare new regions.** If the repository commits an app map (`.bugspray/app-map.json`), declare each drawer, dialog, tab, table, form or collection you add, with facts for what it does (such as `saves: "itself"`) and one mode per behaviour when one file behaves two ways. Regenerate the map from the route registry where there is one, and commit it with the page. See "Describe your app's regions" in the `review-ui-before-push` skill.
 
 ## Check the rendered page
 
