@@ -1,5 +1,7 @@
 import { inflateRawSync } from "node:zlib";
 
+export class ResponseReadLimitError extends RangeError {}
+
 export async function boundedBytes(response: Response, limit: number): Promise<Uint8Array> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("actions_body_missing");
@@ -8,7 +10,7 @@ export async function boundedBytes(response: Response, limit: number): Promise<U
     while (true) {
       const part = await reader.read(); if (part.done) break;
       size += part.value.byteLength;
-      if (size > limit) throw new RangeError("Response exceeds the read limit.");
+      if (size > limit) throw new ResponseReadLimitError("Response exceeds the read limit.");
       chunks.push(part.value);
     }
   } finally { await reader.cancel(); }
