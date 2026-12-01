@@ -1,4 +1,4 @@
-import { boundedBytes } from "./github-actions-artifact.js";
+import { boundedBytes, ResponseReadLimitError } from "./github-actions-artifact.js";
 import { suiteEvidenceSchema, type SuiteEvidence } from "../../shared/suite-planning-evidence.js";
 import { registryDigest } from "./suite-registry.js";
 import { REGISTRY_MAX_BYTES, registryBindingSchema, registryPath } from "../../shared/suite-registry.js";
@@ -436,7 +436,14 @@ export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installati
   const result: SuiteEvidence = { candidate: before.candidate, changes: [], patches: [], acceptanceSources: [], gaps: [], complete: true };
   const rawPages: unknown[] = [];
   for (let page = 1; page <= 4; page++) {
-    const rows = await read(`${base}/files?per_page=25&page=${page}`) as { filename?: string; previous_filename?: string; status?: string; patch?: string; additions?: number; deletions?: number }[];
+    let rows: { filename?: string; previous_filename?: string; status?: string; patch?: string; additions?: number; deletions?: number }[];
+    try { rows = await read(`${base}/files?per_page=25&page=${page}`); }
+    catch (error) {
+      if (!(error instanceof ResponseReadLimitError)) throw error;
+      result.complete = false; result.gaps!.push("changed_file_response_budget_exhausted");
+      rawPages.push({ page, gap: "changed_file_response_budget_exhausted" });
+      break;
+    }
     if (!Array.isArray(rows) || rows.length > 25) throw new Error("invalid_file_page");
     rawPages.push(rows);
     for (const row of rows) {
