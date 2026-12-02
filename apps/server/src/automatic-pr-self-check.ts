@@ -6,7 +6,8 @@ import { AUTOMATIC_SETTLED_RETRY_MS, createAutomaticPrFlow, type AutomaticPrProv
 import { recordsPilotFixture } from "./records-pilot-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
 import { standingExecutionPolicyV1Schema, standingExecutionPolicyV2Schema, standingAuthorizationSchema } from "../../shared/automatic-pr.js";
-import { planningDigest } from "./suite-planning.js";
+import { planSuites, planningDigest } from "./suite-planning.js";
+import { readPlanningCatalog } from "./suite-planning-catalog.js";
 import type { SuiteCiRequest } from "../../shared/suite-ci.js";
 import type { AutomaticPrCheckDetail } from "./automatic-pr-evidence.js";
 
@@ -154,6 +155,45 @@ for (const blocker of ["stale_candidate_input_inventory_or_policy", "current_ide
     assert.deepEqual(x.published.at(-1)!.detail?.blockers, ["stale_candidate_input_inventory_or_policy", "catalog_unavailable", "invalid_plan_blocker", "automatic_plan_missing_mandatory_suites"]);
     assert.ok(!JSON.stringify(x.published).includes("private-value"), "Only bounded safe codes are published");
   } finally { x.db.close(); }
+}
+{
+  // A manifest that maps more workflows than the bounded catalog read (120 > CATALOG_PLANNING_LIMITS.workflows):
+  // the real reader and planner broaden to the whole trusted fallback, and those catalog blockers must not stop it.
+  const ids = Array.from({ length: 120 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+  const fx = await recordsPilotFixture();
+  const suites = fx.inventory.manifest.suites.map((s, i) => ({ ...s, workflowIds: ids.slice(i * 40, i * 40 + 40) }));
+  const inventory = { ...fx.inventory, manifest: { ...fx.inventory.manifest, suites } };
+  const catalog = await readPlanningCatalog({
+    resolveCurrentWorkflows: async ({ productId, workflowIds }) => ({ productId, items: workflowIds.map(workflowId => ({ workflowId, status: "unavailable" as const })) }),
+    resolveWorkflowDefinitions: async () => { throw new Error("No definition read without a resolved summary"); }
+  }, inventory);
+  assert.equal(catalog.status, "budget_exhausted"); assert.equal(catalog.omittedWorkflowCount, 20);
+  const broadened = await planSuites({ input: { ...fx.input, catalog }, policy: fx.plan.policy, readInventory: async () => inventory, readCatalog: async () => catalog,
+    planner: { status: "unavailable", reason: "sampling_host_unavailable" } });
+  assert.ok(broadened.blockers.includes("catalog_budget_exhausted") && broadened.blockers.includes("catalog_reference_unavailable"), broadened.blockers.join());
+  assert.equal(broadened.fallback, true); assert.ok(broadened.decisions.includes("broaden:catalog_gaps"));
+  assert.deepEqual(broadened.selectedSuites.map(s => s.suiteId).sort(), [...broadened.policy.fallbackSuiteIds].sort());
+  {
+    const x = await fixture();
+    try {
+      x.providers.plan = async () => broadened;
+      x.preview(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+      assert.equal(x.metrics().dispatched, 1, "A plan running every trusted fallback suite dispatches despite catalog budget blockers");
+      assert.equal(x.state(), "collecting");
+      assert.deepEqual([...x.metrics().dispatchedRequest!.selectedSuiteIds].sort(), [...broadened.policy.fallbackSuiteIds].sort());
+    } finally { x.db.close(); }
+  }
+  const dropped = broadened.policy.fallbackSuiteIds.find(id => !broadened.policy.smokeSuiteIds.includes(id))!;
+  for (const narrowed of [{ ...broadened, fallback: false }, { ...broadened, selectedSuites: broadened.selectedSuites.filter(s => s.suiteId !== dropped) }]) {
+    const x = await fixture();
+    try {
+      x.providers.plan = async () => narrowed;
+      x.preview(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+      assert.equal(x.state(), "blocked", "Catalog gaps still block a plan that does not run the whole trusted fallback");
+      assert.equal(x.metrics().dispatched, 0);
+      assert.ok(x.published.at(-1)!.detail?.blockers?.includes("catalog_budget_exhausted"));
+    } finally { x.db.close(); }
+  }
 }
 for(const failed of [true,false]) {
   const x=await fixture();try{x.preview();x.providers.executionState=async()=>({state:"completed",failed});await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();assert.equal(x.state(),"failed","Completed workflow without valid result must finish non-green, including cancellation/failure");assert.equal(x.checks.at(-1),"failed");

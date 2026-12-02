@@ -7,7 +7,7 @@ import type { PrSuiteReport } from "../../shared/pr-suite-report.js";
 import { suiteCiDeliveryPolicySchema } from "../../shared/suite-ci-delivery.js";
 import { suiteCiRequestSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
 import { createSuitePlanStore } from "./suite-plan-store.js";
-import { planSuites, planningDigest, suitePlanningIdentity } from "./suite-planning.js";
+import { PLANNER_FALLBACK_BLOCKERS, planSuites, planningDigest, suitePlanningIdentity } from "./suite-planning.js";
 import { createSuiteCiDelivery, type SuiteCiTransport } from "./suite-ci-delivery.js";
 import { suiteCiRequestId, type SuiteCiCurrent } from "./suite-ci.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
@@ -20,7 +20,6 @@ export type SuitePlanCiAdapters = {
   attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
   transport: SuiteCiTransport;
 };
-const allowedFallbackBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
 export const CI_ADAPTER_BLOCKERS = ["ci_approval_provider_unconfigured", "ci_policy_provider_unconfigured", "ci_environment_attester_unconfigured", "ci_transport_unconfigured"];
 
 export function createSuitePlanBridge(context: {
@@ -63,7 +62,7 @@ export function createSuitePlanBridge(context: {
     if (await planningDigest(approval.identity) !== await planningDigest(plan.identity)) return blocked("ci_approval_plan_identity_mismatch");
     const freshness = await currentPlan(plan, pr);
     if (freshness.status !== "current") return freshness;
-    const planBlockers = plan.blockers.filter(b => !allowedFallbackBlockers.has(b));
+    const planBlockers = plan.blockers.filter(b => !PLANNER_FALLBACK_BLOCKERS.has(b));
     if (planBlockers.length) return blocked(planBlockers);
     const rawPolicy = await bounded(signal => context.ci!.readPolicy(signal, pr));
     if (new TextEncoder().encode(JSON.stringify(rawPolicy)).length > 64 * 1024) return blocked("ci_policy_budget_exhausted");
