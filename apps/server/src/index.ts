@@ -135,7 +135,7 @@ import {
 } from "../../repro-runner/src/index.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
 import { badRequest, enforceReproScriptPreflight, HttpError, parseAgentFeedback, parseAgentFeedbackUpdate,
-  parseFindingMetadata, parseMcpActivity, validateTags } from "./validation.js";
+  parseFindingMetadata, parseMcpActivity, parseReproValidationSteps, validateTags } from "./validation.js";
 import { convergeGitHubFindingIssue, createGitHubAppIssue, getGitHubInstallation, getGitHubPullRequestStatus,
   githubInstallationUrl, githubRepositoryTarget, hashGitHubState, linkedGitHubIssue, listGitHubRepositories,
   readGitHubAppConfig, updateGitHubIssueFromFinding } from "./github-app.js";
@@ -3227,10 +3227,8 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
       throw new HttpError(409, "Attached repro validation is unavailable because repro execution is disabled for this deployment.");
     }
     validateAuthSelection(finding.requiresAuth, finding.authProfileId);
-    if (finding.reproValidationStatus === "platform_error") {
-      if (req.body?.reproScript !== undefined) {
-        throw badRequest("A platform_error retry must reuse the existing repro script.");
-      }
+    const revisedSteps = parseReproValidationSteps(req.body?.reproSteps, req.body?.reproScript !== undefined);
+    if (finding.reproValidationStatus === "platform_error" && req.body?.reproScript === undefined) {
       const previousRun = db.prepare(`SELECT * FROM repro_runs
         WHERE finding_id = ? AND validation_purpose = 'submission' AND repro_script_artifact_id IS NOT NULL
         ORDER BY started_at DESC LIMIT 1`).get(finding.id) as Record<string, unknown> | undefined;
@@ -3253,21 +3251,20 @@ app.post("/api/findings/:id/repro-validation", (req, res, next) => {
     if (req.body?.reproScript === undefined) {
       throw badRequest("A revised repro script is required after action_required validation.");
     }
-    const candidate = storeFindingReproScript(finding.id, req.body.reproScript, finding.reproSteps.length);
+    const candidate = storeFindingReproScript(finding.id, req.body.reproScript, (revisedSteps ?? finding.reproSteps).length);
     try {
       const row = db.prepare(
         `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
          WHERE finding_id = ? AND validation_purpose = 'submission'`
       ).get(finding.id) as { attempt: number };
       const attempt = Number(row.attempt);
-      const reproRunId = queueLocalValidationRun(
-        finding.id,
-        candidate.artifactId,
-        attempt,
-        "submission",
-        "reproduced",
-        0
-      );
+      const reproRunId = inImmediateTransaction(() => {
+        if (revisedSteps) {
+          db.prepare("UPDATE findings SET repro_steps = ? WHERE id = ?")
+            .run(JSON.stringify(revisedSteps), finding.id);
+        }
+        return queueLocalValidationRun(finding.id, candidate.artifactId, attempt, "submission", "reproduced", 0);
+      });
       res.status(202).json({
         id: finding.id,
         reproValidationStatus: "pending",
@@ -4136,6 +4133,10 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
   const findingId = String(run.finding_id);
   const validationPurpose = String(run.validation_purpose) as "submission" | "replacement";
   const expectedOutcome = String(run.validation_expected_outcome) as "reproduced" | "not_reproduced";
+  const queueFollowUpValidation = (platformRetry: 0 | 1) => queueLocalValidationRun(
+    findingId, String(run.repro_script_artifact_id), Number(run.validation_attempt),
+    validationPurpose, expectedOutcome, platformRetry
+  );
   const acceptedOutcome = validationPurpose === "replacement"
     ? outcome === "reproduced" || outcome === "not_reproduced"
     : outcome === expectedOutcome;
@@ -4156,33 +4157,27 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
       }
       return;
     }
+    const prior = db.prepare(`SELECT outcome FROM repro_runs
+      WHERE id != ? AND finding_id = ? AND repro_script_artifact_id = ?
+        AND validation_attempt = ? AND validation_purpose = ?
+        AND validation_expected_outcome = ?
+        AND outcome IN ('reproduced', 'not_reproduced')
+        AND EXISTS (SELECT 1 FROM artifacts
+          WHERE repro_run_id = repro_runs.id AND kind = 'video' AND size_bytes > 0)
+      LIMIT 1`).get(
+        reproRunId,
+        findingId,
+        String(run.repro_script_artifact_id),
+        Number(run.validation_attempt),
+        validationPurpose,
+        expectedOutcome
+      ) as { outcome: ReproOutcome } | undefined;
+    if (!prior) {
+      queueFollowUpValidation(0);
+      return;
+    }
+    if (prior.outcome !== outcome) return;
     if (validationPurpose === "replacement") {
-      const prior = db.prepare(`SELECT outcome FROM repro_runs
-        WHERE id != ? AND finding_id = ? AND repro_script_artifact_id = ?
-          AND validation_attempt = ? AND validation_purpose = 'replacement'
-          AND validation_expected_outcome = ?
-          AND outcome IN ('reproduced', 'not_reproduced')
-          AND EXISTS (SELECT 1 FROM artifacts
-            WHERE repro_run_id = repro_runs.id AND kind = 'video' AND size_bytes > 0)
-        LIMIT 1`).get(
-          reproRunId,
-          findingId,
-          String(run.repro_script_artifact_id),
-          Number(run.validation_attempt),
-          expectedOutcome
-        ) as { outcome: ReproOutcome } | undefined;
-      if (!prior) {
-        queueLocalValidationRun(
-          findingId,
-          String(run.repro_script_artifact_id),
-          Number(run.validation_attempt),
-          "replacement",
-          expectedOutcome,
-          0
-        );
-        return;
-      }
-      if (prior.outcome !== outcome) return;
       db.prepare(`UPDATE findings
         SET active_repro_script_artifact_id = ?, last_repro_run_id = ?, updated_at = ?
         WHERE id = ? AND status NOT IN ('dismissed', 'duplicate')`)
@@ -4228,14 +4223,7 @@ function completeLocalReproValidation(reproRunId: string, outcome: ReproOutcome,
     return;
   }
   if (outcome === "failed_to_run" && Number(run.platform_retry || 0) === 0) {
-    queueLocalValidationRun(
-      findingId,
-      String(run.repro_script_artifact_id),
-      Number(run.validation_attempt),
-      validationPurpose,
-      expectedOutcome,
-      1
-    );
+    queueFollowUpValidation(1);
     return;
   }
   if (validationPurpose === "replacement") return;

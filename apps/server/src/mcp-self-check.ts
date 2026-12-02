@@ -139,6 +139,7 @@ const apiServer = createServer((request, response) => {
     searchedSorts.push(url.searchParams.get("sort"));
     response.end(JSON.stringify({ findings: [
       { id: "finding_1", title: "Existing modal bug", reproValidationStatus: "action_required" },
+      { id: "finding_platform", title: "Broken stored replay", reproValidationStatus: "platform_error" },
       { id: "finding_published", title: "Published bug", reproValidationStatus: "passed" }
     ] }));
     return;
@@ -888,6 +889,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /Never suppress Slack merely because the user did not request a notification/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
+  assert.match(JSON.stringify(reportingGuide.content), /finding_platform/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
   failReportingGuideRequests = true;
   const fallbackGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
@@ -1104,6 +1106,30 @@ try {
   });
   assert.match(JSON.stringify(platformValidationRetry.content), /repro_platform_retry/);
   assert.deepEqual(JSON.parse(platformRetriedBodies[0]), {});
+
+  const repairedSteps = ["Open Settings", "Click Save", "Observe the empty modal"];
+  const repairedPlatformRetry = await client.callTool({
+    name: "retry_repro_validation",
+    arguments: { findingId: "finding_platform", reproScriptPath, reproSteps: repairedSteps }
+  });
+  assert.notEqual(repairedPlatformRetry.isError, true);
+  assert.deepEqual(JSON.parse(platformRetriedBodies.at(-1)!), {
+    reproScript: { filename: "repro.spec.ts", dataBase64: Buffer.from(validReproScript).toString("base64") },
+    reproSteps: repairedSteps
+  });
+  const retriedBeforeMismatchedSteps = platformRetriedBodies.length;
+  const mismatchedRepair = await client.callTool({
+    name: "retry_repro_validation",
+    arguments: { findingId: "finding_platform", reproScriptPath, reproSteps: ["Observe the empty modal"] }
+  });
+  assert.equal(mismatchedRepair.isError, true);
+  assert.equal(platformRetriedBodies.length, retriedBeforeMismatchedSteps);
+  const stepsWithoutScript = await client.callTool({
+    name: "retry_repro_validation",
+    arguments: { findingId: "finding_platform", reproSteps: repairedSteps }
+  });
+  assert.equal(stepsWithoutScript.isError, true);
+  assert.equal(platformRetriedBodies.length, retriedBeforeMismatchedSteps);
 
   const replacement = await client.callTool({
     name: "replace_repro_script",

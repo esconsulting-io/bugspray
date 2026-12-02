@@ -136,7 +136,7 @@ ${includeCoverage ? "Use get_surface_coverage for the selected profile and exact
 
 Use this sequence:
 
-1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. Retry platform_error with retry_repro_validation without supplying a script so Bugspray reuses the submitted script. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. A validation draft is not a submitted finding.
+1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. For platform_error caused by a broken script, validate a repaired script and pass it to retry_repro_validation; optionally revise reproSteps with it while preserving the original claim. Omit the script only when retrying unchanged after infrastructure recovers. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. A validation draft is not a submitted finding.
 2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
@@ -150,7 +150,7 @@ Use this sequence:
 
 ${slackNotificationGuidance}
 
-The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, report the infrastructure failure without changing the script, or withdraw an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
+The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, repair a broken script through retry_repro_validation, or retry the existing script unchanged after infrastructure recovers. Revised scripts must pass preflight and both recorded validation runs; withdraw only an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
 Descriptions must contain these labeled sections: What happened, Expected behavior, Actual behavior, User impact, and Evidence. ${findingAnalysisGuidance} Set analysisConfidence to low, medium, or high for the explanation, independently of confidence that the visible behavior reproduced. ${runtimeIdentityGuidance} In descriptions and repro steps, use single backticks around exact UI labels, routes, field values, keyboard keys, and technical identifiers when it improves scanning. Use an absolute http(s) bug-page URL, severity from 1.0 to 10.0, and non-empty repro steps. Never include secrets or unrelated tokens in metadata or artifacts.
 
@@ -438,7 +438,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }).strict();
   };
   const retrySchema = reproOperationSchema(reproReplacementContract, false);
-  const validationRetrySchema = reproOperationSchema(reproRetryContract, true);
+  const validationRetrySchema = reproOperationSchema(reproRetryContract, true).extend({
+    reproSteps: reproStepsSchema.optional().describe(
+      "Optional revised ordered steps, supplied with a repaired script. Preserve the original finding claim and map every step to its matching Repro N block."
+    )
+  }).refine((input) => input.reproSteps === undefined ||
+    ("reproScript" in input ? input.reproScript : input.reproScriptPath) !== undefined, {
+    message: "reproSteps requires a revised repro script."
+  });
   const reproPreflightSchema = artifactMode === "inline"
     ? z.object({
         reproScript: inlineReproScriptSchema.describe(reproPreflightContract),
@@ -1373,7 +1380,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        'Retry an unpublished validation draft. For action_required, supply a repaired Playwright script after running validate_repro_script. For platform_error, omit the script to reuse the existing script after infrastructure recovers. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
+        'Retry an unpublished validation draft. Supply a repaired Playwright script for action_required or platform_error after running validate_repro_script; optionally revise its ordered reproSteps in the same call while preserving the original claim. For a platform_error infrastructure retry, omit the script to reuse the existing script. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
       inputSchema: validationRetrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },
@@ -1383,7 +1390,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const preflight = hasScript
         ? await preflightMcpReproScript({
             ...input,
-            reproSteps: await findingReproSteps(findingId)
+            reproSteps: input.reproSteps ?? await findingReproSteps(findingId)
           }, artifactMode)
         : null;
       if (preflight && !preflight.accepted) return preflightToolResult(preflight);
@@ -1395,7 +1402,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       const result = decorateValidationState(await api(`/findings/${encodeURIComponent(findingId)}/repro-validation`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(reproScript === undefined ? {} : { reproScript })
+        body: JSON.stringify(reproScript === undefined ? {} : {
+          reproScript,
+          ...(input.reproSteps === undefined ? {} : { reproSteps: input.reproSteps })
+        })
       }));
       return toolResult(preflight ? withReproPreflight(result, preflight) : result);
     }
@@ -1676,7 +1686,7 @@ function decorateValidationState(data: unknown) {
     : finding.reproValidationStatus === "action_required"
       ? "Unresolved validation draft, not a submitted finding. Inspect the repro history, then call retry_repro_validation for a valid claim or withdraw_validation_draft if evidence shows the bug is invalid."
       : finding.reproValidationStatus === "platform_error"
-        ? "Unpublished validation draft. Call retry_repro_validation without a script to reuse the submitted script, or call withdraw_validation_draft if the claimed bug is invalid."
+        ? "Unpublished validation draft. Call retry_repro_validation with a preflight-checked repaired script, or omit the script to retry unchanged after infrastructure recovers. Revise reproSteps only with a matching repaired script and preserve the original claim; withdraw only an invalid claim."
         : null;
   if (validationAction) {
     return { ...finding, publicationStatus: "validation_draft", requiredAction: validationAction };
@@ -1756,7 +1766,7 @@ function unresolvedValidationDrafts(data: unknown) {
   const findings = (result as Record<string, unknown>).findings;
   return Array.isArray(findings)
     ? findings.filter((finding) => finding && typeof finding === "object" &&
-      ["pending", "action_required"].includes(String((finding as Record<string, unknown>).reproValidationStatus)))
+      ["pending", "action_required", "platform_error"].includes(String((finding as Record<string, unknown>).reproValidationStatus)))
     : [];
 }
 
