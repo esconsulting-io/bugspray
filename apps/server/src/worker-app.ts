@@ -5326,8 +5326,8 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
     }
     return { id: finding.id, reproValidationStatus: "pending", reproRunId, validationAttempt: attempt };
   } catch (error) {
-    if (!persisted && uploadedObjectKeys.length) await env.ARTIFACTS.delete(uploadedObjectKeys).catch(() => {});
     if (!persisted) {
+      if (uploadedObjectKeys.length) await env.ARTIFACTS.delete(uploadedObjectKeys).catch(() => {});
       await run(
         env.DB,
         "UPDATE findings SET repro_validation_status = ?, updated_at = ? WHERE id = ? AND repro_validation_status = 'pending'",
