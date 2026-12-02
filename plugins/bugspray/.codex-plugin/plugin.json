@@ -1,6 +1,6 @@
 {
   "name": "bugspray",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Build and review UI against your team's Bugspray blueprints and design rules, and verify and submit reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
