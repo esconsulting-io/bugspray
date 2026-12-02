@@ -8,6 +8,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import {
   RUNNER_ACTIVE_LIMIT,
+  type FindingDetail,
   type FindingAnalysisConfidence
 } from "../../shared/types.js";
 import {
@@ -3558,5 +3559,117 @@ database.prepare("DELETE FROM tenant_memberships WHERE email = ?").run(member.em
 assert.equal(await requestHasReadAccess(playback, "", bindings.QA_SUITE_TOKEN, currentMembership), false);
 // Issued capabilities deliberately remain usable until their five-minute expiry.
 assert.equal((await createWorkerArtifactResponse(new Request(workflowDownload.downloadUrl), bindings)).status, 200);
+// A broken legacy script can be repaired without losing the draft or bypassing publication.
+database.prepare("UPDATE settings SET auto_create_linear_issues = 0, auto_create_github_issues = 0 WHERE id = 1").run();
+const repairDraft = await api("/findings", {
+  method: "POST",
+  body: JSON.stringify({ metadata: { ...validationMetadata, title: "Legacy script repair", notifySlack: false }, inlineFiles: validationFiles })
+}) as { id: string; reproRunId: string };
+const legacyRepairRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(repairDraft.reproRunId) as Record<string, unknown>;
+database.prepare("UPDATE findings SET repro_validation_status = 'platform_error' WHERE id = ?").run(repairDraft.id);
+database.prepare("UPDATE repro_runs SET runner_status = 'finished', outcome = 'failed_to_run' WHERE id = ?").run(repairDraft.reproRunId);
+const repairedSteps = ["Open Settings", "Select the control", "Observe the disabled control"];
+const repairedSource = validValidationScript.replace('await test.step("Repro 2",',
+  'await test.step("Repro 2", async () => { await page.getByText("Bug").click(); });\n  await test.step("Repro 3",');
+const repairInput = {
+  reproSteps: repairedSteps,
+  reproScript: { filename: "repaired.spec.ts", dataBase64: Buffer.from(repairedSource).toString("base64") }
+};
+const repairPath = `/findings/${repairDraft.id}/repro-validation`;
+for (const invalidInput of [
+  { reproSteps: repairedSteps },
+  { ...repairInput, reproSteps: [] },
+  { ...repairInput, reproSteps: ["Only one marker"] }
+]) {
+  await assert.rejects(() => api(repairPath, { method: "POST", body: JSON.stringify(invalidInput) }), /reproSteps|preflight/);
+  assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(repairDraft.id)?.repro_validation_status, "platform_error");
+}
+const originalRepairPut = artifacts.put;
+for (const status of ["platform_error", "action_required"]) {
+  database.prepare("UPDATE findings SET repro_validation_status = ? WHERE id = ?").run(status, repairDraft.id);
+  artifacts.put = async () => { throw new Error("Repair storage unavailable"); };
+  try {
+    await assert.rejects(() => api(repairPath, { method: "POST", body: JSON.stringify(repairInput) }), /Repair storage unavailable/);
+    assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(repairDraft.id)?.repro_validation_status, status);
+  } finally {
+    artifacts.put = originalRepairPut;
+  }
+  failNextBatch = true;
+  await assert.rejects(() => api(repairPath, { method: "POST", body: JSON.stringify(repairInput) }), /Injected finding batch failure/);
+  const rolledBackDraft = database.prepare("SELECT repro_validation_status, repro_steps FROM findings WHERE id = ?").get(repairDraft.id)!;
+  assert.equal(rolledBackDraft.repro_validation_status, status);
+  assert.deepEqual(JSON.parse(String(rolledBackDraft.repro_steps)), metadata.reproSteps);
+}
+database.prepare("UPDATE findings SET repro_validation_status = 'platform_error' WHERE id = ?").run(repairDraft.id);
+let repairUploadEntered!: () => void;
+let releaseRepairUpload!: () => void;
+const repairUploadStarted = new Promise<void>((resolve) => { repairUploadEntered = resolve; });
+const repairUploadRelease = new Promise<void>((resolve) => { releaseRepairUpload = resolve; });
+artifacts.put = async (key, value) => {
+  repairUploadEntered();
+  await repairUploadRelease;
+  return originalRepairPut(key, value);
+};
+let repairedRunId: string;
+try {
+  const repairRequest = api(repairPath, { method: "POST", body: JSON.stringify(repairInput) });
+  await repairUploadStarted;
+  await api(`/findings/${repairDraft.id}`, { method: "PATCH", body: JSON.stringify({ severity: 6.2 }) });
+  await assert.rejects(() => api(repairPath, { method: "POST", body: JSON.stringify(repairInput) }), /Only an action_required or platform_error/);
+  releaseRepairUpload();
+  repairedRunId = (await repairRequest as { reproRunId: string }).reproRunId;
+} finally {
+  releaseRepairUpload();
+  artifacts.put = originalRepairPut;
+}
+const repairedRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(repairedRunId) as Record<string, unknown>;
+assert.equal(repairedRun.validation_attempt, 2);
+assert.equal(repairedRun.platform_retry, 0);
+assert.notEqual(repairedRun.repro_script_artifact_id, legacyRepairRun.repro_script_artifact_id);
+assert.ok(database.prepare("SELECT id FROM artifacts WHERE id = ?").get(String(legacyRepairRun.repro_script_artifact_id)));
+const repairedFinding = await api(`/findings/${repairDraft.id}`) as FindingDetail;
+assert.deepEqual(repairedFinding.reproSteps, repairedSteps);
+assert.equal(repairedFinding.severity, 6.2);
+assert.equal(repairedFinding.notifySlack, false);
+await artifacts.put("runs/repaired/video.webm", Uint8Array.of(1));
+database.prepare(`INSERT INTO artifacts (id, repro_run_id, kind, filename, mime_type, size_bytes, object_key, created_at)
+  VALUES ('artifact_repaired_video', ?, 'video', 'video.webm', 'video/webm', 1, 'runs/repaired/video.webm', ?)`)
+  .run(repairedRunId, new Date().toISOString());
+database.prepare("UPDATE repro_runs SET outcome = 'reproduced' WHERE id = ?").run(repairedRunId);
+await completeWorkerReproValidation(bindings, repairedRun, "reproduced");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(repairDraft.id)?.repro_validation_status, "pending");
+await completeValidationConfirmation(repairedRun, "reproduced");
+assert.equal(database.prepare("SELECT repro_validation_status FROM findings WHERE id = ?").get(repairDraft.id)?.repro_validation_status, "passed");
+assert.equal(database.prepare("SELECT active_repro_script_artifact_id FROM findings WHERE id = ?").get(repairDraft.id)?.active_repro_script_artifact_id, repairedRun.repro_script_artifact_id);
+assert.ok(database.prepare("SELECT id FROM repro_runs WHERE id = ?").get(repairDraft.reproRunId));
+database.prepare("UPDATE findings SET repro_validation_status = 'platform_error' WHERE id = ?").run(repairDraft.id);
+queueSendFailure = true;
+let failedRepairQueue: { reproRunId: string; reproValidationStatus: string };
+try {
+  failedRepairQueue = await api(repairPath, { method: "POST", body: JSON.stringify(repairInput) }) as typeof failedRepairQueue;
+} finally {
+  queueSendFailure = false;
+}
+assert.equal(failedRepairQueue.reproValidationStatus, "platform_error");
+const failedQueueRun = database.prepare("SELECT * FROM repro_runs WHERE id = ?").get(failedRepairQueue.reproRunId) as Record<string, unknown>;
+assert.equal(failedQueueRun.outcome, "failed_to_run");
+assert.equal(failedQueueRun.validation_attempt, 3);
+assert.ok(database.prepare("SELECT id FROM artifacts WHERE id = ?").get(String(failedQueueRun.repro_script_artifact_id)));
+assert.deepEqual(JSON.parse(String(database.prepare("SELECT repro_steps FROM findings WHERE id = ?").get(repairDraft.id)?.repro_steps)), repairedSteps);
+const originalRepairQueueSend = bindings.REPRO_QUEUE.send;
+bindings.REPRO_QUEUE.send = async () => {
+  failNextBatch = true;
+  throw new Error("Queue failed after persistence");
+};
+try {
+  await assert.rejects(() => api(repairPath, { method: "POST", body: JSON.stringify(repairInput) }), /Injected finding batch failure/);
+  const persistedRepair = database.prepare(`SELECT a.object_key FROM artifacts a
+    JOIN findings f ON f.id = a.finding_id
+    JOIN repro_runs r ON r.id = f.last_repro_run_id AND r.repro_script_artifact_id = a.id
+    WHERE f.id = ?`).get(repairDraft.id)!;
+  assert.ok(objects.has(String(persistedRepair.object_key)), "Committed repair artifacts survive a queue-status write failure");
+} finally {
+  bindings.REPRO_QUEUE.send = originalRepairQueueSend;
+}
 database.close();
 console.log("Worker MCP adapter self-check passed");

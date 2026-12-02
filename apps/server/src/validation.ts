@@ -142,6 +142,18 @@ export function enforceReproScriptPreflight(source: string, expectedReproStepCou
   return result;
 }
 
+/** Validate optional revised draft steps; the matching script must be supplied with them. */
+export function parseReproValidationSteps(value: unknown, hasScript: boolean): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!hasScript) throw badRequest("reproSteps requires a revised reproScript.");
+  const details: string[] = [];
+  const steps = requiredSteps({ reproSteps: value }, details);
+  if (details.length) {
+    throw badRequest("reproSteps must be a non-empty array of non-empty strings.", details);
+  }
+  return steps;
+}
+
 export function parseAgentFeedback(raw: unknown) {
   const result = agentFeedbackSchema.safeParse(raw);
   if (result.success) return result.data;

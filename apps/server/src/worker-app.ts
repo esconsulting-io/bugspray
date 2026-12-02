@@ -134,6 +134,7 @@ import {
   parseAgentFeedbackUpdate,
   parseFindingMetadata,
   parseMcpActivity,
+  parseReproValidationSteps,
   validateTags
 } from "./validation.js";
 import {
@@ -2537,7 +2538,7 @@ export function createWorkerMcpApiRequest(
     const validationMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/repro-validation$/);
     if (method === "POST" && validationMatch) {
       const body = parseMcpJsonBody(init?.body);
-      return retryWorkerReproValidation(env, decodeRouteSegment(validationMatch[1]), body.reproScript);
+      return retryWorkerReproValidation(env, decodeRouteSegment(validationMatch[1]), body.reproScript, body.reproSteps);
     }
     throw new HttpError(404, `The hosted MCP API does not support ${method} ${url.pathname}.`);
   };
@@ -4844,7 +4845,7 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
   }));
 
   app.post("/api/findings/:id/repro-validation", asyncRoute(async (req, res) => {
-    res.status(202).json(await retryWorkerReproValidation(env, routeParam(req.params.id), req.body.reproScript));
+    res.status(202).json(await retryWorkerReproValidation(env, routeParam(req.params.id), req.body.reproScript, req.body.reproSteps));
   }));
 
   app.delete("/api/repro-runs/:id", asyncRoute(async (req, res) => {
@@ -5189,27 +5190,11 @@ async function replaceWorkerReproScript(env: BugsprayBindings, findingId: string
         VALUES (?, ?, ?, '[]', 'queued', ?, ?, 'replacement', ?, 0)`, [
         reproRunId, finding.id, timestamp, artifactId, attempt, expectedOutcome
       ]),
-      statement(env.DB, `INSERT INTO runner_jobs
-        (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
-        VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [
-        job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp
-      ]),
+      queuedReproJobStatement(env, { job, reproRunId, timestamp }),
       statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [timestamp, finding.id])
     ]);
     persisted = true;
-    try {
-      await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      await env.DB.batch([
-        statement(env.DB, `UPDATE repro_runs SET runner_status = 'finished', finished_at = ?,
-          outcome = 'failed_to_run', summary = ?, error = ? WHERE id = ?`, [
-          nowIso(), "The repro script replacement could not be queued.", detail, reproRunId
-        ]),
-        statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [
-          nowIso(), detail, job.jobId
-        ])
-      ]);
+    if (!await queueStoredValidationJob(env, { job, reproRunId, findingId: finding.id, purpose: "replacement" })) {
       return {
         id: finding.id,
         reproRunId,
@@ -5249,17 +5234,15 @@ async function withdrawWorkerValidationDraft(env: BugsprayBindings, findingId: s
   return { id: finding.id, withdrawn: true };
 }
 
-async function retryWorkerReproValidation(env: BugsprayBindings, findingId: string, reproScript: unknown) {
+async function retryWorkerReproValidation(env: BugsprayBindings, findingId: string, reproScript: unknown, reproSteps: unknown) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
   if (!["action_required", "platform_error"].includes(finding.reproValidationStatus)) {
     throw new HttpError(409, "Only an action_required or platform_error validation draft can be retried.");
   }
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
-  if (finding.reproValidationStatus === "platform_error") {
-    if (reproScript !== undefined) {
-      throw badRequest("A platform_error retry must reuse the existing repro script.");
-    }
+  const revisedSteps = parseReproValidationSteps(reproSteps, reproScript !== undefined);
+  if (finding.reproValidationStatus === "platform_error" && reproScript === undefined) {
     const previousRun = await first(env.DB, `SELECT * FROM repro_runs
       WHERE finding_id = ? AND validation_purpose = 'submission' AND repro_script_artifact_id IS NOT NULL
       ORDER BY started_at DESC LIMIT 1`, [finding.id]);
@@ -5297,8 +5280,8 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
   if (reproScript === undefined) throw badRequest("A revised repro script is required after action_required validation.");
   const claimed = await run(
     env.DB,
-    "UPDATE findings SET repro_validation_status = 'pending', updated_at = ? WHERE id = ? AND repro_validation_status = 'action_required'",
-    [nowIso(), finding.id]
+    "UPDATE findings SET repro_validation_status = 'pending', updated_at = ? WHERE id = ? AND repro_validation_status = ?",
+    [nowIso(), finding.id, finding.reproValidationStatus]
   );
   if (!Number(claimed.meta.changes || 0)) {
     throw new HttpError(409, "Another revised validation attempt has already been queued.");
@@ -5307,7 +5290,7 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
   let persisted = false;
   try {
     const [upload] = await putInlineUploads(env, [{ field: "reproScript", ...(reproScript as object) }], uploadedObjectKeys);
-    await enforceStoredReproScriptPreflight(env, upload, finding.reproSteps.length);
+    await enforceStoredReproScriptPreflight(env, upload, (revisedSteps ?? finding.reproSteps).length);
     const attemptRow = await first<{ attempt: number }>(
       env.DB,
       `SELECT COALESCE(MAX(validation_attempt), 0) + 1 AS attempt FROM repro_runs
@@ -5331,37 +5314,24 @@ async function retryWorkerReproValidation(env: BugsprayBindings, findingId: stri
         VALUES (?, ?, ?, '[]', 'queued', ?, ?, 0, 'submission', 'reproduced')`, [
         reproRunId, finding.id, timestamp, artifactId, attempt
       ]),
-      statement(env.DB, `INSERT INTO runner_jobs
-        (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
-        VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [
-        job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp
-      ]),
+      queuedReproJobStatement(env, { job, reproRunId, timestamp }),
       statement(env.DB, `UPDATE findings
-        SET last_repro_run_id = ?, updated_at = ? WHERE id = ?`, [
-        reproRunId, timestamp, finding.id
+        SET last_repro_run_id = ?, updated_at = ?, repro_steps = ? WHERE id = ?`, [
+        reproRunId, timestamp, JSON.stringify(revisedSteps ?? finding.reproSteps), finding.id
       ])
     ]);
     persisted = true;
-    try {
-      await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      await env.DB.batch([
-        statement(env.DB, "UPDATE findings SET repro_validation_status = 'platform_error', updated_at = ? WHERE id = ?", [nowIso(), finding.id]),
-        statement(env.DB, `UPDATE repro_runs SET runner_status = 'finished', finished_at = ?, outcome = 'failed_to_run',
-          summary = ?, error = ? WHERE id = ?`, [nowIso(), "The validation job could not be queued.", detail, reproRunId]),
-        statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [nowIso(), detail, job.jobId])
-      ]);
+    if (!await queueStoredValidationJob(env, { job, reproRunId, findingId: finding.id, purpose: "submission" })) {
       return { id: finding.id, reproValidationStatus: "platform_error", reproRunId, validationAttempt: attempt };
     }
     return { id: finding.id, reproValidationStatus: "pending", reproRunId, validationAttempt: attempt };
   } catch (error) {
-    if (uploadedObjectKeys.length) await env.ARTIFACTS.delete(uploadedObjectKeys).catch(() => {});
+    if (!persisted && uploadedObjectKeys.length) await env.ARTIFACTS.delete(uploadedObjectKeys).catch(() => {});
     if (!persisted) {
       await run(
         env.DB,
-        "UPDATE findings SET repro_validation_status = 'action_required', updated_at = ? WHERE id = ? AND repro_validation_status = 'pending'",
-        [nowIso(), finding.id]
+        "UPDATE findings SET repro_validation_status = ?, updated_at = ? WHERE id = ? AND repro_validation_status = 'pending'",
+        [finding.reproValidationStatus, nowIso(), finding.id]
       ).catch(() => {});
     }
     throw error;
@@ -5700,6 +5670,48 @@ async function createRunnerJob(
     );
   }
   return { jobId, token, tokenHash, expiresAt };
+}
+
+/** Keep repro job creation in the same atomic batch as its run and script artifact. */
+function queuedReproJobStatement(env: BugsprayBindings, input: {
+  job: Awaited<ReturnType<typeof createRunnerJob>>;
+  reproRunId: string;
+  timestamp: string;
+}) {
+  const { job, reproRunId, timestamp } = input;
+  return statement(env.DB, `INSERT INTO runner_jobs
+    (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
+    VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`,
+  [job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp]);
+}
+
+/** Queue a persisted validation, recording queue failures without publishing or replacing its script. */
+async function queueStoredValidationJob(env: BugsprayBindings, input: {
+  job: Awaited<ReturnType<typeof createRunnerJob>>;
+  reproRunId: string;
+  findingId: string;
+  purpose: "submission" | "replacement";
+}): Promise<boolean> {
+  const { job, reproRunId, findingId, purpose } = input;
+  try {
+    await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
+    return true;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const timestamp = nowIso();
+    const updates = [
+      statement(env.DB, `UPDATE repro_runs SET runner_status = 'finished', finished_at = ?,
+        outcome = 'failed_to_run', summary = ?, error = ? WHERE id = ?`, [
+        timestamp, purpose === "submission" ? "The validation job could not be queued." : "The repro script replacement could not be queued.", detail, reproRunId
+      ]),
+      statement(env.DB, "UPDATE runner_jobs SET status = 'finished', finished_at = ?, error = ? WHERE id = ?", [timestamp, detail, job.jobId])
+    ];
+    if (purpose === "submission") {
+      updates.push(statement(env.DB, "UPDATE findings SET repro_validation_status = 'platform_error', updated_at = ? WHERE id = ?", [timestamp, findingId]));
+    }
+    await env.DB.batch(updates);
+    return false;
+  }
 }
 
 function runnerQueueMessage(

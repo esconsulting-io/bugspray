@@ -2219,6 +2219,62 @@ test("verify proposed fix", async ({ page }) => {
   slackDb.close();
   assert.equal(disconnectedToken?.slack_access_token, null);
 
+  // Repair a legacy platform-error draft atomically with revised ordered steps.
+  const repairForm = new FormData();
+  repairForm.set("metadata", JSON.stringify({
+    title: "Local legacy replay repair",
+    description: validDescription,
+    ...validAnalysisMetadata,
+    url: `${baseUrl}/settings`,
+    severity: 5,
+    reproSteps: ["Old combined step"],
+    notifySlack: false
+  }));
+  const localRepairDraft = await json<{ id: string }>(`${baseUrl}/api/findings`, { method: "POST", body: repairForm }, 201);
+  const localRepairDb = new DatabaseSync(path.join(dataDir, "qa.sqlite"));
+  localRepairDb.prepare("UPDATE findings SET repro_validation_status = 'platform_error', status = 'needs_review', active_repro_script_artifact_id = NULL WHERE id = ?")
+    .run(localRepairDraft.id);
+  const localRepairSteps = ["Open Settings", "Observe the disabled control"];
+  const localRepairInput = {
+    reproSteps: localRepairSteps,
+    reproScript: { filename: "repaired.spec.ts", dataBase64: Buffer.from(replacementScript("reproduced")).toString("base64") }
+  };
+  const localRepairUrl = `${baseUrl}/api/findings/${localRepairDraft.id}/repro-validation`;
+  for (const rejectedRepair of [
+    { reproSteps: localRepairSteps },
+    { ...localRepairInput, reproSteps: [] },
+    { ...localRepairInput, reproSteps: ["Only one marker"] }
+  ]) {
+    await json(localRepairUrl, jsonRequest("POST", rejectedRepair), 400);
+    const row = localRepairDb.prepare("SELECT repro_steps, repro_validation_status FROM findings WHERE id = ?").get(localRepairDraft.id)!;
+    assert.equal(row.repro_validation_status, "platform_error");
+    assert.deepEqual(JSON.parse(String(row.repro_steps)), ["Old combined step"]);
+  }
+  const repairArtifactsBeforeFailure = localRepairDb.prepare("SELECT COUNT(*) AS count FROM artifacts WHERE finding_id = ?").get(localRepairDraft.id)?.count;
+  localRepairDb.exec(`CREATE TABLE failed_repair_fixture (finding_id TEXT PRIMARY KEY);
+    CREATE TRIGGER fail_local_repair BEFORE INSERT ON repro_runs
+    WHEN EXISTS (SELECT 1 FROM failed_repair_fixture WHERE finding_id = NEW.finding_id)
+    BEGIN SELECT RAISE(ABORT, 'Injected repair persistence failure'); END;`);
+  localRepairDb.prepare("INSERT INTO failed_repair_fixture VALUES (?)").run(localRepairDraft.id);
+  await json(localRepairUrl, jsonRequest("POST", localRepairInput), 500);
+  const rejectedRepairRow = localRepairDb.prepare("SELECT repro_steps, repro_validation_status FROM findings WHERE id = ?").get(localRepairDraft.id)!;
+  assert.equal(rejectedRepairRow.repro_validation_status, "platform_error");
+  assert.deepEqual(JSON.parse(String(rejectedRepairRow.repro_steps)), ["Old combined step"]);
+  assert.equal(localRepairDb.prepare("SELECT COUNT(*) AS count FROM artifacts WHERE finding_id = ?").get(localRepairDraft.id)?.count, repairArtifactsBeforeFailure);
+  localRepairDb.exec("DROP TRIGGER fail_local_repair; DROP TABLE failed_repair_fixture;");
+  const localRepairResult = await json<{ reproRunId: string; validationAttempt: number }>(localRepairUrl, jsonRequest("POST", localRepairInput), 202);
+  assert.equal(localRepairResult.validationAttempt, 1);
+  assert.deepEqual(JSON.parse(String(localRepairDb.prepare("SELECT repro_steps FROM findings WHERE id = ?").get(localRepairDraft.id)?.repro_steps)), localRepairSteps);
+  let localRepairStatus = await json<FindingDetail>(`${baseUrl}/api/findings/${localRepairDraft.id}`);
+  for (let attempt = 0; attempt < 200 && localRepairStatus.reproValidationStatus === "pending"; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    localRepairStatus = await json<FindingDetail>(`${baseUrl}/api/findings/${localRepairDraft.id}`);
+  }
+  assert.equal(localRepairStatus.reproValidationStatus, "passed");
+  assert.equal(localRepairStatus.notifySlack, false);
+  assert.equal(localRepairDb.prepare("SELECT COUNT(*) AS count FROM repro_runs WHERE finding_id = ? AND outcome = 'reproduced'").get(localRepairDraft.id)?.count, 2);
+  await json(localRepairUrl, jsonRequest("POST", localRepairInput), 409);
+  localRepairDb.close();
   console.log("api self-check passed");
 } finally {
   if (server.exitCode === null && server.signalCode === null) {

@@ -10,6 +10,10 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 
 Only a *canonical* repro run moves remediation status. A canonical run is the finding's own latest run against the deployment the finding was filed on, and its outcome is an observation about the product.
 
+## Validation draft repair
+
+A **validation draft** is an unpublished finding awaiting two successful, video-backed reproduction runs. A repaired script starts a new validation attempt from either `action_required` or `platform_error`; its ordered steps may be revised with the script while preserving the original claim. The revised steps and attempt are saved together, and earlier scripts and runs remain retained evidence. A platform infrastructure retry without a new script instead reuses the prior script and attempt.
+
 A **hypothetical replay** runs the same script against a candidate build to answer a different question: what would this change do to this bug. The pull request quality gate's regression replays are hypothetical. They never become the finding's latest run and never move its status, so the gate reads state it does not write — which is what makes re-running a gate check reach the same verdict, and what keeps one pull request's replay from being reported against the next.
 
 ## Project link vs. rule set repository file
