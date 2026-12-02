@@ -11,7 +11,9 @@ description: Start with an overview of a page's regions, app-map graph, and patt
 
 Do this first for every named page or region, even when the user already reports a problem or asks for a scan. Identify the route and inspect its app-map graph, usually `.bugspray/app-map.json`, the owning registry and source, and an available render. Follow region ownership, parent and child relationships, modes, and links to shared definitions. Check what is implemented against what the graph declares. Match each region against the app's shared patterns, design-system guidance, and relevant published Bugspray blueprints or rules. Call `get_reporting_guide` before using Bugspray MCP.
 
-Show the initial map before asking a scope question or starting a deeper review. Group by task or parent and list every region in scope. Use **Region**, **Kind**, and **Pattern coverage** columns, or label each region with those same details in a diagram. Show the region's exact declared `kind`. Label inferred kinds and identify implemented regions missing from the graph. If the app map is absent, show the inventory you can verify from the app and flag the missing map.
+Show the initial map before asking a scope question or starting a deeper review. Group by task or parent and list every region in scope. Use **Region**, **Kind**, **Surface and mode**, and **Pattern coverage and behavior** columns, or label each region with those same details in a diagram. Show the region's exact declared `kind` and identify its containing surface, such as a page body, drawer, companion panel, or dialog. Label inferred kinds and identify implemented regions missing from the graph. If the app map is absent, show the inventory you can verify from the app and flag the missing map.
+
+Use the same pattern name across its supported variations. For each surface and mode, state what differs in layout, action placement, or workflow when it affects the user task or rule selection. For settings, identify where Save lives, which fields it commits, when it runs, and where validation or recovery appears. Show modes separately when their behavior or coverage differs, even when they share one region. For example, **Settings sections** might use a page footer for several forms, a floating save bar for a drawer-owned draft, and inline pending feedback for a drawer mode that saves on change.
 
 Name each applicable pattern and its status at the relevant region or mode.
 
@@ -20,7 +22,7 @@ Name each applicable pattern and its status at the relevant region or mode.
 - **Pattern needed.** Use when the relevant guidance contains no suitable pattern.
 - **Unverified.** Say what evidence is unavailable.
 
-Show multiple patterns separately when their statuses differ. Keep page-level blueprint coverage at the page level. A shared component can establish that a pattern is used in code, and the graph or a review rule establishes its mapping. Include missing parent links and behavior modes alongside the affected region.
+Show multiple patterns separately when their statuses differ. Keep blueprint coverage at the surface checked and identify any mode-specific rule whose mapping is missing. A shared component can establish that a pattern is used in code, and the graph or a review rule establishes its mapping. Include missing parent links and behavior modes alongside the affected region.
 
 ## Choose the deeper review scope
 
