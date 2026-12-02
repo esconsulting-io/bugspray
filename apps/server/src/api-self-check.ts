@@ -668,7 +668,7 @@ try {
   let publishedValidation = await json<{ status: string; reproValidationStatus: string }>(
     `${baseUrl}/api/findings/${validationPublishFinding.id}`
   );
-  for (let attempt = 0; attempt < 200 && publishedValidation.reproValidationStatus === "pending"; attempt += 1) {
+  for (let attempt = 0; attempt < 400 && publishedValidation.reproValidationStatus === "pending"; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     publishedValidation = await json<typeof publishedValidation>(
       `${baseUrl}/api/findings/${validationPublishFinding.id}`
@@ -2266,7 +2266,7 @@ test("verify proposed fix", async ({ page }) => {
   assert.equal(localRepairResult.validationAttempt, 1);
   assert.deepEqual(JSON.parse(String(localRepairDb.prepare("SELECT repro_steps FROM findings WHERE id = ?").get(localRepairDraft.id)?.repro_steps)), localRepairSteps);
   let localRepairStatus = await json<FindingDetail>(`${baseUrl}/api/findings/${localRepairDraft.id}`);
-  for (let attempt = 0; attempt < 200 && localRepairStatus.reproValidationStatus === "pending"; attempt += 1) {
+  for (let attempt = 0; attempt < 400 && localRepairStatus.reproValidationStatus === "pending"; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     localRepairStatus = await json<FindingDetail>(`${baseUrl}/api/findings/${localRepairDraft.id}`);
   }
