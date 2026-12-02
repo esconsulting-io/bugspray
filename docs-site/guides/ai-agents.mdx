@@ -74,7 +74,7 @@ Only `version` (always `1`) and `project` are allowed. Never copy rule text into
 
 That is all. The UI review skill's `describe-ui-change.mjs` script reads the project link and the `origin` remote and prints the `project` and `repository` your agent passes to `select_ui_rules` and `review_ui`. If the file is missing or invalid, the script stops and explains how to create it; `list_ui_review_projects` lists the available keys. Settings → UI review shows each project's recently seen repositories.
 
-For page design and review, use [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) and [`review-ui-before-push`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/review-ui-before-push). Use [`create-ui-consistency`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/create-ui-consistency) to see which page regions are mapped to patterns and investigate gaps before proposing changes. The Bugspray plugin installs all three and connects the hosted MCP server.
+For page design and review, use [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) and [`review-ui-before-push`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/review-ui-before-push). Use [`create-ui-consistency`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/create-ui-consistency) to see each page region's kind, which patterns are mapped or missing, and proposals for addressing gaps. The Bugspray plugin installs all three and connects the hosted MCP server.
 
 <Tabs>
 <Tab title="Claude Code">
