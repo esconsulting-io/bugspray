@@ -48,6 +48,7 @@ Repository access is currently required. Public release preparation is underway;
 
 | I want to… | Start here |
 | --- | --- |
+| Give my agent the Bugspray skills and MCP server | Install the [Bugspray plugin](plugins/bugspray/README.md) in Claude Code or Codex: `/plugin marketplace add esconsulting-io/bugspray`, then `/plugin install bugspray@bugspray`. |
 | Have an agent explore my app and report bugs | [Connect an AI agent](docs-site/guides/ai-agents.mdx). Local Streamable HTTP MCP is at `http://127.0.0.1:3737/mcp`; a stdio bridge is also available. Use live tool discovery for the running deployment's browser and reporting capabilities. |
 | Record reproductions and verify fixes | [Findings and replay](docs-site/guides/findings-and-replay.mdx). Read the [trust model](docs/trust-model.md), install Chromium with `pnpm exec playwright install chromium`, then explicitly enable trusted repro execution. Recording/transcoding paths also need `ffmpeg`; Linux native capture needs Xvfb. |
 | Test a pull request preview | [GitHub setup below](#test-pull-requests-with-github) and the [PR validation guide](docs-site/guides/pr-validation.mdx). |

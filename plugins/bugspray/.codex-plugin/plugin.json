@@ -1,7 +1,7 @@
 {
   "name": "bugspray",
-  "version": "0.1.0+codex.20260827181542",
-  "description": "Investigate, verify, and submit reproducible bugs with Bugspray.",
+  "version": "0.2.0",
+  "description": "Build and review UI against your team's Bugspray blueprints and design rules, and verify and submit reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
     "url": "https://bugspray.io"
@@ -12,13 +12,16 @@
     "qa",
     "testing",
     "bugs",
+    "ui-review",
+    "design-rules",
+    "blueprints",
     "playwright"
   ],
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Bugspray",
-    "shortDescription": "Verify and submit reproducible bugs.",
-    "longDescription": "Use Bugspray's hosted tools to explore applications, prevent duplicate reports, validate Playwright repros, and submit findings with recorded evidence.",
+    "shortDescription": "Review UI and verify reproducible bugs.",
+    "longDescription": "Build pages against published blueprints, review UI changes against your design rules before pushing, and use Bugspray's hosted tools to explore applications, prevent duplicate reports, validate Playwright repros, and submit findings with recorded evidence.",
     "developerName": "Bugspray engineering",
     "category": "Developer Tools",
     "capabilities": [
@@ -26,9 +29,9 @@
       "Write"
     ],
     "defaultPrompt": [
-      "Use Bugspray to test this app for reproducible bugs.",
-      "Check Bugspray for duplicates before reporting this bug.",
-      "Review unresolved Bugspray validation drafts."
+      "Review this UI change with Bugspray before I push.",
+      "Find the Bugspray blueprint for this page and check it.",
+      "Use Bugspray to test this app for reproducible bugs."
     ]
   }
 }
