@@ -1,6 +1,7 @@
 {
   "mcpServers": {
     "bugspray": {
+      "type": "http",
       "url": "https://mcp.bugspray.io/mcp"
     }
   }

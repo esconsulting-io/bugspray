@@ -1,0 +1,19 @@
+{
+  "name": "bugspray",
+  "owner": {
+    "name": "Bugspray engineering",
+    "url": "https://bugspray.io"
+  },
+  "metadata": {
+    "description": "The Bugspray plugin: UI review and blueprint skills plus the hosted Bugspray MCP server."
+  },
+  "plugins": [
+    {
+      "name": "bugspray",
+      "source": "./plugins/bugspray",
+      "description": "Build and review UI against your team's Bugspray blueprints and design rules, and verify and submit reproducible bugs.",
+      "category": "development",
+      "homepage": "https://bugspray.io"
+    }
+  ]
+}

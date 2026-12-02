@@ -1,7 +1,7 @@
 {
-  "name": "personal",
+  "name": "bugspray",
   "interface": {
-    "displayName": "Personal"
+    "displayName": "Bugspray"
   },
   "plugins": [
     {

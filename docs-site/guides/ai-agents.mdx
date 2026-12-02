@@ -74,7 +74,24 @@ Only `version` (always `1`) and `project` are allowed. Never copy rule text into
 
 That is all. The UI review skill's `describe-ui-change.mjs` script reads the project link and the `origin` remote and prints the `project` and `repository` your agent passes to `select_ui_rules` and `review_ui`. If the file is missing or invalid, the script stops and explains how to create it; `list_ui_review_projects` lists the available keys. Settings → UI review shows each project's recently seen repositories.
 
-For page design and review, use both Bugspray skills, [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) and [`review-ui-before-push`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/review-ui-before-push). If you use the MCP server without the plugin, copy both directories together into your agent's skills directory, such as `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. Connect the hosted MCP server using the setup instructions at the top of this page, and recopy both directories when the skills change.
+For page design and review, use both Bugspray skills, [`build-with-blueprints`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints) and [`review-ui-before-push`](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/review-ui-before-push). Install them with the Bugspray plugin, which also connects the hosted MCP server:
+
+<Tabs>
+<Tab title="Claude Code">
+```text
+/plugin marketplace add esconsulting-io/bugspray
+/plugin install bugspray@bugspray
+```
+</Tab>
+<Tab title="Codex">
+```bash
+codex plugin marketplace add esconsulting-io/bugspray --sparse .agents --sparse plugins/bugspray
+codex plugin add bugspray@bugspray
+```
+</Tab>
+</Tabs>
+
+The marketplace is in this repository, so installing needs read access to it for now. Without the plugin, copy both skill directories together into your agent's skills directory, such as `.agents/skills/` for Codex or `.claude/skills/` for Claude Code, connect the hosted MCP server using the setup instructions at the top of this page, and recopy both directories when the skills change. The [plugin README](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray) covers updates.
 
 Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` and enable its preset as described in the package's README. See [Review an uncommitted UI change](/reference/mcp#review-an-uncommitted-ui-change) for the full sequence.
 
