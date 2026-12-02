@@ -1,22 +1,23 @@
 {
   "name": "bugspray",
   "version": "0.3.0",
-  "description": "Build and review UI against your team's Bugspray blueprints and design rules, and verify and submit reproducible bugs.",
+  "description": "Build UI from blueprints, turn recurring UI issues into reliable checks, review changes, and report reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
     "url": "https://bugspray.io"
   },
   "homepage": "https://bugspray.io",
-  "repository": "https://github.com/esconsulting-io/bugspray",
   "keywords": [
     "qa",
     "testing",
     "bugs",
     "ui-review",
+    "ui-consistency",
     "design-rules",
     "blueprints",
     "playwright"
   ],
+  "repository": "https://github.com/esconsulting-io/bugspray",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Bugspray",
