@@ -1,17 +1,23 @@
 ---
 name: create-ui-consistency
-description: Investigate a specific UI concern or scan a page for inconsistencies, then return proposals for shared patterns, implementation safeguards, or Bugspray checks.
+description: Start with an overview of a page's regions, app-map graph, and pattern coverage, then investigate UI concerns and return proposals.
 ---
 
 # Create UI consistency
 
 **Every invocation is proposal-only.** Inspect the app, compare examples, and return recommendations with evidence and an owner. Leave application and design-system code, tests, app maps, live Bugspray rules and blueprints, and shared data unchanged. Use read-only inspection and disposable browser fixtures or local prototypes outside tracked files for evidence. Keep findings, grades, and proposed tickets in the response. Using the skill or agreeing with a proposal during review does not authorize implementation or publication. Handle an explicit request to implement or publish as separate work after delivering the proposal.
 
-## Choose the review scope
+## Start with the region graph
 
-When the user names a page or region without a specific concern or a request to scan, ask “What feels off about this page, or would you like me to scan it for inconsistencies?” Use the host's question control when available. Offer **Describe what feels off** (accept a free-text description) and **Scan the page**. Otherwise, ask in chat. Wait for their answer before inspecting the page.
+Do this first for every named page or region, even when the user already reports a problem or asks for a scan. Identify the route and inspect its app-map graph, usually `.bugspray/app-map.json`, the owning registry and source, and an available render. Follow region ownership, parent and child relationships, modes, and links to shared definitions. Check what is implemented against what the graph declares. Match the major regions against the app's shared patterns, design-system guidance, and relevant published Bugspray blueprints or rules. Call `get_reporting_guide` before using Bugspray MCP.
 
-When the user provides a concern or asks for a scan, start directly. A focused review follows the reported concern. A scan checks the named page's principal workflows against published guidance and comparable screens, then proposes changes for evidence-backed inconsistencies.
+Share a compact overview before asking a scope question or starting a deeper review. Group the major regions by task. For each group, show what exists, the established pattern and evidence of a mapping where present, and any missing region, relationship, mode, or pattern link. If a matching pattern exists but the graph lacks a link, name the pattern and the missing link. Treat a region kind, shared component use in source, or a page-level blueprint as evidence at its own scope. Flag **Pattern needed** only after checking the relevant guidance for a match. Mark uncertain coverage as **Unverified** and say what evidence is unavailable. When there is no app map, give the inventory you can infer from the app and identify the missing map.
+
+## Choose the deeper review scope
+
+After sharing the overview, follow a specific concern or scan request the user already provided. Otherwise ask “What feels off about this page, or would you like me to scan it for inconsistencies?” Use the host's question control when available. Offer **Describe what feels off** (accept a free-text description) and **Scan the page**. Otherwise, ask in chat. Wait for the answer before starting the deeper review.
+
+A focused review follows the reported concern. A scan checks the named page's principal workflows against published guidance and comparable screens, then proposes changes for evidence-backed inconsistencies.
 
 ## Establish the expectation
 
@@ -19,10 +25,10 @@ When the user provides a concern or asks for a scan, start directly. A focused r
 2. Trace the task from entry to outcome. Inspect how users find an action, edit or cancel, save or recover, and return. Identify which fields are saved together and whether a change commits immediately or updates a draft for a later save.
 3. Check for an existing rule before suggesting a new one. Call `get_reporting_guide` before using Bugspray MCP. Resolve the project from `.bugspray/ui-review.json` or `list_ui_review_projects`. Use `list_design_rules` to read the effective rule, its scope, revision, precedence, and any executable check. For layout, use the published blueprint discovery steps in [build-with-blueprints](../build-with-blueprints/SKILL.md). Keep the review advisory.
 
-## Compare similar UI and check the app map
+## Compare similar UI and explain map gaps
 
 - Compare representative screens, regions, and modes at the same workflow state. Use the app map and source to find siblings, shared-component consumers, and different implementations of the same task. Use rendered comparisons when appearance or interaction matters. Capture comparable viewports with shareable fixture data and label any simulated change.
-- Check the affected route, region files, parents, shared definitions, and behavior-specific facts in `.bugspray/app-map.json`. When it is stale or incomplete, propose the specific change in the app's owning registry and describe how the regenerated map should affect rule selection. Include neighboring modes that must stay outside the rule. Report gaps in evidence or ownership.
+- For relevant gaps from the initial overview, propose the specific change in the app's owning registry and describe how the regenerated map should affect rule selection. Include neighboring modes that must stay outside the rule. Report gaps in evidence or ownership.
 - Reuse an established layout or component where it fits. If a workflow or layout recurs and guidance is missing, flag **Pattern needed**. Propose the recurring user task, shared behavior or composition, examples, intentional exceptions, and the owner. Keep one-off defects with the owning route or component.
 
 ## Propose the smallest lasting mechanism

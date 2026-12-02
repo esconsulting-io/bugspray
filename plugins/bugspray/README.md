@@ -4,7 +4,7 @@ One install for Claude Code and Codex gives your agent three UI skills and conne
 
 - `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it.
 - `review-ui-before-push`: review a UI change against your project's design rules before pushing.
-- `create-ui-consistency`: investigate a specific UI concern or scan a page, then propose shared patterns, safeguards, or checks.
+- `create-ui-consistency`: show the page's regions and pattern coverage first, then investigate concerns and propose changes or checks.
 
 ## Install
 
