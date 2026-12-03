@@ -261,7 +261,7 @@ try {
     const capture = createUiReviewCapture(page, "Edit settings", "settings-action-gap");
     await createUiReviewProbes(capture, 0).run("settings-action-gap", {
       field: page.getByRole("textbox", { name: "Failure message" }),
-      action: page.getByRole("button", { name: "Reset to default" })
+      action: page.getByRole("button", { name: "Reset to default" }).describe("Settings action label ".repeat(12))
     });
     assert.deepEqual(page.viewportSize(), original, "settings action probe restores the caller's viewport");
     const evidence = await capture.evidence();

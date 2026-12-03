@@ -428,7 +428,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           await capture.record({
             id: probeObservationId(probeId, observation),
             action: `Measure edge-to-edge spacing at ${width}px`,
-            target: `${describe(field)} and ${describe(action)}`,
+            target: describe(action),
             state: "present", before: false, after, probe: { id: probeId, version, facts }
           });
         }
