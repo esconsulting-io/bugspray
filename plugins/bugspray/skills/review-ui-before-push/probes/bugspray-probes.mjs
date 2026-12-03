@@ -83,6 +83,17 @@ export const canonicalProbes = {
         targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
         expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
     },
+    "settings-action-gap": {
+        version: 1,
+        targets: {
+            field: "The rendered input, textarea or picker closest to the standalone settings action. Use one visible control.",
+            action: "The nearest visible button in the standalone settings action group. Exclude integrated control buttons."
+        },
+        expect: [
+            { observation: "desktop-clearance", state: "present", before: false, after: true },
+            { observation: "mobile-clearance", state: "present", before: false, after: true }
+        ]
+    },
     "drawer-header-scroll-fade": {
         version: 2,
         targets: {
@@ -458,6 +469,53 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             finally {
                 if (original)
                     await page.setViewportSize(original);
+            }
+        },
+        async "settings-action-gap"({ field, action }) {
+            const probeId = "settings-action-gap";
+            const { version } = canonicalProbes[probeId];
+            const original = page.viewportSize();
+            const { width: originalWidth, height } = original ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+            try {
+                for (const [observation, width] of [["desktop-clearance", 1440], ["mobile-clearance", 390]]) {
+                    await page.setViewportSize({ width, height });
+                    await settle();
+                    const boxes = await Promise.all([field.boundingBox({ timeout: 1000 }), action.boundingBox({ timeout: 1000 })])
+                        .catch(() => null);
+                    const minimum = await action.evaluate(node => {
+                        const win = node.ownerDocument.defaultView;
+                        const token = win.getComputedStyle(node).getPropertyValue("--acorn-space-sm").trim();
+                        if (!token || !win.CSS.supports("width", token))
+                            return null;
+                        const ruler = node.ownerDocument.createElement("span");
+                        ruler.style.cssText = "position:absolute;display:block;visibility:hidden;box-sizing:content-box;padding:0;border:0";
+                        ruler.style.width = token;
+                        node.appendChild(ruler);
+                        try {
+                            return ruler.getBoundingClientRect().width;
+                        }
+                        finally {
+                            ruler.remove();
+                        }
+                    }, undefined, { timeout: 1000 }).catch(() => null);
+                    let after = null;
+                    let facts = { width, reason: "The field, action or spacing token could not be measured." };
+                    const [input, button] = boxes ?? [];
+                    if (input && button && minimum !== null && minimum > 0) {
+                        const gap = Math.max(input.x - button.x - button.width, button.x - input.x - input.width, input.y - button.y - button.height, button.y - input.y - input.height);
+                        after = gap + 0.01 >= minimum;
+                        facts = { width, gapPx: gap, minimumPx: minimum };
+                    }
+                    await capture.record({
+                        id: probeObservationId(probeId, observation),
+                        action: `Measure edge-to-edge spacing at ${width}px`,
+                        target: `${describe(field)} and ${describe(action)}`,
+                        state: "present", before: false, after, probe: { id: probeId, version, facts }
+                    });
+                }
+            }
+            finally {
+                await page.setViewportSize({ width: originalWidth, height });
             }
         },
         async "drawer-header-scroll-fade"({ header, scroller }) {

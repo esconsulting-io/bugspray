@@ -177,6 +177,7 @@ type Targets = {
   };
   "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
+  "settings-action-gap": { field: Locator; action: Locator };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
 };
@@ -386,6 +387,53 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]);
       } finally {
         if (original) await page.setViewportSize(original);
+      }
+    },
+    async "settings-action-gap"({ field, action }) {
+      const probeId = "settings-action-gap";
+      const { version } = canonicalProbes[probeId];
+      const original = page.viewportSize();
+      const { width: originalWidth, height } = original ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+      try {
+        for (const [observation, width] of [["desktop-clearance", 1440], ["mobile-clearance", 390]] as const) {
+          await page.setViewportSize({ width, height });
+          await settle();
+
+          const boxes = await Promise.all([field.boundingBox({ timeout: 1000 }), action.boundingBox({ timeout: 1000 })])
+            .catch(() => null);
+          const minimum = await action.evaluate(node => {
+            const win = node.ownerDocument.defaultView!;
+            const token = win.getComputedStyle(node).getPropertyValue("--acorn-space-sm").trim();
+            if (!token || !win.CSS.supports("width", token)) return null;
+            const ruler = node.ownerDocument.createElement("span");
+            ruler.style.cssText = "position:absolute;display:block;visibility:hidden;box-sizing:content-box;padding:0;border:0";
+            ruler.style.width = token;
+            node.appendChild(ruler);
+            try {
+              return ruler.getBoundingClientRect().width;
+            } finally {
+              ruler.remove();
+            }
+          }, undefined, { timeout: 1000 }).catch(() => null);
+
+          let after: boolean | null = null;
+          let facts: Facts = { width, reason: "The field, action or spacing token could not be measured." };
+          const [input, button] = boxes ?? [];
+          if (input && button && minimum !== null && minimum > 0) {
+            const gap = Math.max(input.x - button.x - button.width, button.x - input.x - input.width,
+              input.y - button.y - button.height, button.y - input.y - input.height);
+            after = gap + 0.01 >= minimum;
+            facts = { width, gapPx: gap, minimumPx: minimum };
+          }
+          await capture.record({
+            id: probeObservationId(probeId, observation),
+            action: `Measure edge-to-edge spacing at ${width}px`,
+            target: `${describe(field)} and ${describe(action)}`,
+            state: "present", before: false, after, probe: { id: probeId, version, facts }
+          });
+        }
+      } finally {
+        await page.setViewportSize({ width: originalWidth, height });
       }
     },
     async "drawer-header-scroll-fade"({ header, scroller }) {
