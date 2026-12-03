@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { registryScopeSchema, suiteIdsSchema, suiteManifestSchema } from "./suite-registry.js";
-import { suiteCiEnvironmentSchema, suiteCiRequestSchema } from "./suite-ci.js";
+import { suiteCiEnvironmentSchema, suiteCiRequestSchema, type SuiteCiFailure } from "./suite-ci.js";
 
 const service = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -21,9 +21,9 @@ export type SuiteCiDeliveryPolicy = z.infer<typeof suiteCiDeliveryPolicySchema>;
 export type SuiteCiAttestation = z.infer<typeof suiteCiAttestationSchema>;
 export type SuiteCiReceipt = {
   status: "passed" | "failed" | "blocked" | "partial" | "superseded" | "invalidated";
-  reason: string | null; artifactUrl: string; runId: string; runAttempt: number;
+  reason: string | null; artifactUrl: string; jobUrl?: string; runId: string; runAttempt: number;
   // CI artifacts remain authoritative; this is a bounded reporting projection, not raw logs/traces.
-  suites: { suiteId: string; reportedStatus: "passed" | "failed" | "blocked" | "not_run"; tests: number; skipped: number; durationMs: number }[];
+  suites: { suiteId: string; reportedStatus: "passed" | "failed" | "blocked" | "not_run"; tests: number; skipped: number; durationMs: number; failures?: SuiteCiFailure[] }[];
 };
 
 export type SuiteCiReport = {

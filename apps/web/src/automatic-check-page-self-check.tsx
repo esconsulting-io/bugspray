@@ -9,7 +9,7 @@ const base: AutomaticCheck = { pullRequestNumber: 3731, candidate: "caee438b8beb
 const render = (check: AutomaticCheck) => renderToStaticMarkup(<MemoryRouter><AutomaticCheckReport check={check} /></MemoryRouter>);
 
 let html = render(base);
-assert.match(html, /snc-spa main changed while the suites were running/, "leads with what happened");
+assert.match(html, /main changed while the suites were running/, "leads with what happened");
 assert.match(html, /Not caused by this PR/); assert.match(html, /What to do:/);
 assert.match(html, /href="https:\/\/github.com\/synclyus\/snc-spa\/pull\/3731"/);
 assert.match(html, /standing_runner_main_changed/, "the raw code stays available under technical details");

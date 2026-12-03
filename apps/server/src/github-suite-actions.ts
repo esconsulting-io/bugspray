@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes, readActionsJsonZip } from "./github-actions-artifact.js";
 import { suiteCiRequestSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
-import { automaticCheckCategoryLabels, explainAutomaticCheckCode } from "../../shared/automatic-check-explanations.js";
+import { renderSuiteCheck, repositoryJobUrlPattern, repositoryRunUrlPattern, suiteCheckAnnotations, suiteCheckDetailSchema, type SuiteCheckDetail } from "./suite-check-output.js";
 import type { AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { planningDigest } from "./suite-planning.js";
 
@@ -12,35 +12,15 @@ import { planningDigest } from "./suite-planning.js";
 // requests, bounded reads, artifact downloads and check publication. Which repository and
 // workflow may be touched is decided by the caller, never here.
 export const actionsId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-const code = z.string().regex(/^[a-z0-9_:.-]{1,120}$/);
-// Only codes, the exact run URL of the approved repository and a tenant report page: this text is public on the pull request.
-export function suiteCheckDetailSchema(runUrl: RegExp) {
-  return z.object({ cause: code.optional(), blockers: z.array(code).max(20).optional(),
-    suites: z.array(z.object({ suiteId: code, status: code }).strict()).max(10).optional(),
-    runUrl: z.string().regex(runUrl).optional(),
-    reportUrl: z.string().regex(/^https:\/\/[a-z0-9-]{1,63}\.bugspray\.io\/automatic-checks\/[0-9]{1,10}\/[a-f0-9]{40}$/).optional() }).strict();
-}
-export const repositoryRunUrlPattern = (repository: string) =>
-  new RegExp(`^https:\\/\\/github\\.com\\/${repository.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")}\\/actions\\/runs\\/[0-9]+(?:\\/attempts\\/[0-9]+)?$`, "i");
+export { repositoryRunUrlPattern } from "./suite-check-output.js";
 export const suiteCheckReasons = ["candidate_inventory_missing_or_invalid","baseline_missing_or_failed","current_evidence_unavailable_or_invalid","ci_failed_or_missing_evidence"] as const;
-export function suiteCheckOperationSchema(runUrl: RegExp) {
+/** The check publication; run and job links must belong to `repository`, the one approved for this tenant. */
+export function suiteCheckOperationSchema(repository: string) {
   return z.object({ kind: z.literal("suite-check"), pr: actionsId, candidate: z.string().regex(/^[a-f0-9]{40}$/), policyDigest: z.string().regex(/^[a-f0-9]{64}$/),
-    state: z.enum(["pending","passed","failed"]), reason: z.enum(suiteCheckReasons).optional(), detail: suiteCheckDetailSchema(runUrl).optional(), request: suiteCiRequestSchema.optional() }).strict();
+    state: z.enum(["pending","passed","failed"]), reason: z.enum(suiteCheckReasons).optional(),
+    detail: suiteCheckDetailSchema(repositoryRunUrlPattern(repository), repositoryJobUrlPattern(repository)).optional(), request: suiteCiRequestSchema.optional() }).strict();
 }
 type SuiteCheckOperation = z.infer<ReturnType<typeof suiteCheckOperationSchema>>;
-type CheckDetail = NonNullable<SuiteCheckOperation["detail"]>;
-
-// GitHub shows the title and summary first: lead with what happened and whose problem it is.
-function failedOutput(reason: AutomaticPrFailure | undefined, detail: CheckDetail | undefined) {
-  const primary = explainAutomaticCheckCode(detail?.cause ?? reason ?? "ci_failed_or_missing_evidence");
-  const summary = [`**${automaticCheckCategoryLabels[primary.category]}.** ${primary.happened}`, "", `**What to do:** ${primary.next}`,
-    ...(detail?.reportUrl ? ["", `[Full explanation, timeline and suite results on Bugspray](${detail.reportUrl})`] : [])].join("\n");
-  const lines = [`**Cause code:** \`${primary.code}\`${reason && reason !== primary.code ? ` (${reason})` : ""}`];
-  if (detail?.blockers?.length) lines.push("", "**Blockers:**", ...detail.blockers.map(b => `- \`${b}\`: ${explainAutomaticCheckCode(b).title}`));
-  if (detail?.suites?.length) lines.push("", "| Suite | Result |", "| --- | --- |", ...detail.suites.map(s => `| \`${s.suiteId}\` | ${s.status.replaceAll("_", " ")} |`));
-  if (detail?.runUrl) lines.push("", `**Suite run:** ${detail.runUrl}`);
-  return { title: primary.title, summary, text: lines.join("\n") };
-}
 
 export type GitHubRepositoryClient = Awaited<ReturnType<typeof githubRepositoryClient>>;
 /** One scoped installation token per operation; App permissions must already be granted. */
@@ -150,11 +130,15 @@ export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: s
   const create = !latest || operation.state === "pending" && (latest.status === "completed" || !operation.request && latest.external_id !== externalId || Boolean(requestExternalId && latest.external_id !== externalId && latest.external_id !== requestExternalId));
   const boundExternalId = requestExternalId ?? (create ? externalId : latest?.external_id) ?? externalId;
   const completed = operation.state !== "pending";
+  // GitHub appends annotations on every update, so they go only on the write that completes this run.
+  const annotations = operation.state === "failed" && !(latest && !create && latest.status === "completed") ? suiteCheckAnnotations(operation.detail) : [];
+  const rendered = renderSuiteCheck({ state: operation.state, candidate: operation.candidate, reason: operation.reason, detail: operation.detail, copy });
   const body = JSON.stringify({ name: AUTOMATIC_PR_CHECK, head_sha: operation.candidate, external_id: boundExternalId,
     status: completed ? "completed" : "in_progress", ...(completed ? { conclusion: operation.state === "passed" ? "success" : "failure" } : {}),
-    ...(operation.detail?.reportUrl || (completed && operation.detail?.runUrl) ? { details_url: operation.detail?.reportUrl ?? operation.detail?.runUrl } : {}),
-    output: operation.state === "failed" ? failedOutput(operation.reason, operation.detail)
-      : { title: "Registered suite validation", summary: operation.state === "passed" ? copy.passed : copy.pending } });
+    // "Details" opens the public Actions job or run; the Bugspray report needs an account, so it is only a fallback.
+    ...(completed && (operation.detail?.jobUrl || operation.detail?.runUrl) ? { details_url: operation.detail.jobUrl ?? operation.detail.runUrl }
+      : operation.detail?.reportUrl ? { details_url: operation.detail.reportUrl } : {}),
+    output: { ...rendered, ...(annotations.length ? { annotations } : {}) } });
   const observed = await writeCheckRun(client, create ? undefined : latest!.id, body,
     async () => (await listChecks()).find(r=>r.id > (latest?.id ?? 0) && r.external_id === boundExternalId), "automatic_check_create_unknown");
   if (observed.external_id !== boundExternalId || (completed ? observed.status !== "completed" || observed.conclusion !== (operation.state === "passed" ? "success" : "failure") : observed.status !== "in_progress" || observed.conclusion !== null)) throw new Error("automatic_check_state_not_applied");
@@ -163,7 +147,7 @@ export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: s
 
 /** The check publication a provider asks for. The tenant links its own report page; the broker re-publishes the detail it is given. */
 export function suiteCheckRequest(input: { pr: number; candidate: string; policyDigest: string; state: "pending" | "passed" | "failed"; request?: SuiteCiRequest; reason?: AutomaticPrFailure;
-  detail?: { cause?: string; blockers?: string[]; suites?: { suiteId: string; status: string }[]; runUrl?: string; reportUrl?: string }; reportUrl?: string }) {
+  detail?: SuiteCheckDetail; reportUrl?: string }) {
   const { pr, candidate, policyDigest, state, request, reason, detail } = input, reportUrl = detail?.reportUrl ?? input.reportUrl;
   const linked = detail || reportUrl ? { ...detail, ...(reportUrl ? { reportUrl } : {}) } : undefined;
   return { kind: "suite-check" as const, pr, candidate, policyDigest, state, ...(reason ? { reason } : {}), ...(linked ? { detail: linked } : {}), ...(request ? { request } : {}) };

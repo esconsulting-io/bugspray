@@ -7,6 +7,7 @@ import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registr
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import { PLANNER_FALLBACK_BLOCKERS, planningDigest } from "./suite-planning.js";
 import { createSuitePlanStore } from "./suite-plan-store.js";
+import { plannerDetail, receiptSuites } from "./suite-check-output.js";
 import { createSuiteCiDelivery, type SuiteCiTransport } from "./suite-ci-delivery.js";
 import { suiteCiRequestId, type SuiteCiCurrent } from "./suite-ci.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
@@ -202,7 +203,9 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       }
       // A duplicate selection event can create an unbound pending check for an
       // existing request. Bind it again without restarting its immutable execution.
-      await providers.publish(pr,candidate,p.digest,"pending",request);
+      // The check says, while the suites run and after, which suites the plan chose and which it left out.
+      const planner = plannerDetail(plan, [...p.policy.observationSuiteIds]);
+      await providers.publish(pr,candidate,p.digest,"pending",request,undefined,{ planner });
       // New authenticated publication/backend/source => new immutable request; identical wakeups
       // reuse the same request ID and CI claim. Historical requests remain linked and immutable.
       await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching',waiting_since=NULL WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] },
@@ -222,14 +225,20 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
         const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
         if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
-        const detail: AutomaticPrCheckDetail = { cause: execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
+        // A workflow whose tests failed also concludes "failure": a trusted result that reports failed suites is a
+        // test failure, not a run Bugspray could not use.
+        const testsFailed = status === "failed" && Boolean(attempt?.receipt?.suites.some(s => s.reportedStatus === "failed"));
+        const statuses = attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status }));
+        const detail: AutomaticPrCheckDetail = { cause: testsFailed ? "attempt_failed" : execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
           blockers: [...new Set([...(attempt?.blockers ?? []), ...(collected.status === "blocked" ? collected.blockers : [])])],
-          suites: attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status })), runUrl: attempt?.receipt?.artifactUrl };
-        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : undefined);
+          suites: statuses && (attempt?.receipt ? receiptSuites(attempt.receipt, statuses) : statuses), planner,
+          ...(attempt?.receipt?.artifactUrl ? { runUrl: attempt.receipt.artifactUrl } : {}), ...(attempt?.receipt?.jobUrl ? { jobUrl: attempt.receipt.jobUrl } : {}) };
+        const passedDetail: AutomaticPrCheckDetail = { suites: detail.suites, planner, ...(detail.runUrl ? { runUrl: detail.runUrl } : {}), ...(detail.jobUrl ? { jobUrl: detail.jobUrl } : {}) };
+        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : passedDetail);
         await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
       } else {
         if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
-        if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request, "ci_failed_or_missing_evidence", { cause: `ci_dispatch_${dispatched.status}`, blockers: "blockers" in dispatched ? dispatched.blockers : undefined });
+        if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request, "ci_failed_or_missing_evidence", { cause: `ci_dispatch_${dispatched.status}`, blockers: "blockers" in dispatched ? dispatched.blockers : undefined, planner });
         await update(p, pr, candidate, token, dispatched.status === "superseded" ? "superseded" : "blocked", "ci_dispatch_blocked");
       }
     } catch (error) {

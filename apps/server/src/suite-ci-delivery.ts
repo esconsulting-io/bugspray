@@ -153,10 +153,11 @@ export function createSuiteCiDelivery(context: {
       const status = correlated.status === "superseded" ? "superseded" : blockers.length ? "invalidated" as const : correlated.status;
       const receipt: SuiteCiReceipt = {
         status, reason: blockers.length ? blockers.join(",") : "reason" in correlated ? correlated.reason ?? null : null,
-        artifactUrl: result.artifactUrl, runId: result.runId, runAttempt: result.runAttempt,
+        artifactUrl: result.artifactUrl, ...(result.jobUrl ? { jobUrl: result.jobUrl } : {}), runId: result.runId, runAttempt: result.runAttempt,
         suites: request.suiteIds.map(suiteId => {
           const outcome = result.outcomes.find(s => s.suiteId === suiteId);
-          return { suiteId, reportedStatus: outcome?.status ?? "not_run", tests: outcome?.tests ?? 0, skipped: outcome?.skipped ?? 0, durationMs: outcome?.durationMs ?? 0 };
+          return { suiteId, reportedStatus: outcome?.status ?? "not_run", tests: outcome?.tests ?? 0, skipped: outcome?.skipped ?? 0, durationMs: outcome?.durationMs ?? 0,
+            ...(outcome?.failures?.length ? { failures: outcome.failures } : {}) };
         })
       };
       const digest = await suiteCiValueDigest(result), token = crypto.randomUUID();
