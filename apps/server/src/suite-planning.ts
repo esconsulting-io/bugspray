@@ -24,6 +24,9 @@ export function freezePlanningSnapshot<T>(value: T): T {
 
 // Registry is a scope-bound trusted reader, normally createSuiteRegistry(...).read.
 // No model, source commands, locators, routes or dispatch are executed here.
+// Plan blockers that only mean the planner fell back to trusted policy; a fallback plan with these alone may run.
+export const PLANNER_FALLBACK_BLOCKERS: ReadonlySet<string> = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
+
 export async function planSuites(options: {
   input: unknown; policy: unknown;
   readInventory: (binding: RegistryBinding) => Promise<SuiteInventory>;

@@ -5,7 +5,7 @@ import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
 import type { SuitePlan } from "../../shared/suite-planning.js";
 import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registry.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
-import { planningDigest } from "./suite-planning.js";
+import { PLANNER_FALLBACK_BLOCKERS, planningDigest } from "./suite-planning.js";
 import { createSuitePlanStore } from "./suite-plan-store.js";
 import { createSuiteCiDelivery, type SuiteCiTransport } from "./suite-ci-delivery.js";
 import { suiteCiRequestId, type SuiteCiCurrent } from "./suite-ci.js";
@@ -50,7 +50,13 @@ const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: Aut
 const waitTimeoutMs = (p: AutomaticPrPolicy) => p.schemaVersion === 3 ? p.timeouts.waitMinutes * 60000 : AUTOMATIC_WAIT_TIMEOUT_MS;
 const evidenceTimeoutMs = (p: AutomaticPrPolicy) => p.schemaVersion === 3 ? p.timeouts.evidenceMinutes * 60000 : AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS;
 const RUNNER_MOVED = "standing_runner_main_changed";
-const allowedPlanBlockers = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
+// Catalog context the planner could not read in full: a manifest that maps more workflows than the bounded
+// catalog read allows (suite-planning-catalog.ts), or references it could not resolve. The planner broadens on
+// these (broaden:catalog_gaps). Once the plan runs every trusted fallback suite, the missing context cannot
+// narrow what executes, so it must not block dispatch. Archived references and an unreachable catalog still do.
+const catalogContextBlockers = new Set(["catalog_budget_exhausted", "catalog_reference_unavailable", "catalog_reference_budget_exhausted"]);
+const runsTrustedFallback = (plan: SuitePlan) =>
+  plan.fallback && plan.policy.fallbackSuiteIds.every(id => plan.selectedSuites.some(s => s.suiteId === id));
 const retryablePlanBlockers = new Set(["stale_candidate_input_inventory_or_policy", "current_identity_unavailable"]);
 class AutomaticPlanRejected extends Error {
   readonly blockers: string[];
@@ -164,7 +170,8 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const plan = await providers.plan(pr, candidate, allowModel);
         if (!plan) return null;
         if (plan.identity.candidate.headCommit !== candidate || await planningDigest(plan.identity.scope) !== await planningDigest(p.policy.scope)) throw new Error("automatic_plan_binding_invalid");
-        const blockers = plan.blockers.filter(code => !allowedPlanBlockers.has(code));
+        const fallbackCoversCatalogGaps = runsTrustedFallback(plan);
+        const blockers = plan.blockers.filter(code => !PLANNER_FALLBACK_BLOCKERS.has(code) && !(fallbackCoversCatalogGaps && catalogContextBlockers.has(code)));
         if (!p.policy.mandatorySuiteIds.every(id => plan.selectedSuites.some(s => s.suiteId === id))) blockers.push("automatic_plan_missing_mandatory_suites");
         if (await planningDigest([...plan.observationSuiteIds].sort()) !== await planningDigest([...p.policy.observationSuiteIds].sort())) blockers.push("automatic_plan_inventory_mismatch");
         if (blockers.length) throw new AutomaticPlanRejected(blockers);
