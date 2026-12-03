@@ -893,6 +893,7 @@ try {
   assert.match(JSON.stringify(reportingGuide.content), /Unless the current user explicitly requests a Slack override/i);
   assert.match(JSON.stringify(reportingGuide.content), /Never suppress Slack merely because the user did not request a notification/i);
   assert.match(JSON.stringify(reportingGuide.content), /validationDrafts/);
+  assert.equal((reportingGuide.structuredContent as Record<string, unknown>).draftRecoveryBlocksDiscovery, true);
   assert.match(JSON.stringify(reportingGuide.content), /finding_1/);
   assert.match(JSON.stringify(reportingGuide.content), /finding_platform/);
   assert.doesNotMatch(JSON.stringify(reportingGuide.content), /finding_published/);
@@ -903,6 +904,7 @@ try {
   assert.match(fallbackContent, /Reporting findings with bugspray/);
   assert.match(String(fallbackStructured.connectionError), /503/);
   assert.equal(fallbackStructured.validationDrafts, undefined);
+  assert.equal(fallbackStructured.draftRecoveryBlocksDiscovery, true);
   failReportingGuideRequests = false;
   reportMissingFeatures = true;
   const featureGapGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
@@ -1367,6 +1369,62 @@ try {
 } finally {
   await remoteTokenlessClient.close();
   await remoteTokenlessServer.close();
+}
+
+// A blocked inherited draft stays visible without becoming a prerequisite for unrelated QA.
+const [draftClientTransport, draftServerTransport] = linkedTransports();
+let draftSettingsUnavailable = false;
+const draftPolicyServer = createBugsprayMcpServer({ artifactMode: "inline", authenticatedDiscovery: true,
+  surfaceCoverageEnabled: false, draftRecoveryBlocksDiscovery: false, apiToken: "",
+  apiRequest: async (pathname) => {
+    if (pathname === "/settings") {
+      if (draftSettingsUnavailable) throw new Error("Fixture settings unavailable");
+      return { reportMissingFeatures: false };
+    }
+    if (pathname.startsWith("/findings?")) return { findings: [
+      { id: "blocked-draft", reproValidationStatus: "action_required" },
+      { id: "published-finding", reproValidationStatus: "passed" }
+    ] };
+    return {};
+  }
+});
+const draftPolicyClient = new Client({ name: "draft-policy-check", version: "1" });
+await draftPolicyServer.connect(draftServerTransport);
+try {
+  await draftPolicyClient.connect(draftClientTransport);
+  const tools = (await draftPolicyClient.listTools()).tools;
+  for (const name of ["start_authenticated_discovery", "submit_finding", "retry_repro_validation", "withdraw_validation_draft"]) {
+    assert.ok(tools.some(tool => tool.name === name));
+  }
+  for (const name of ["get_reporting_guide", "retry_repro_validation"]) {
+    assert.doesNotMatch(tools.find(tool => tool.name === name)?.description || "", /resolve action_required drafts first|Keep repairing.*before new discovery/);
+  }
+  for (const args of [{}, { profileId: "fixture-profile" }]) {
+    const result = await draftPolicyClient.callTool({ name: "get_reporting_guide", arguments: args });
+    const policy = result.structuredContent as { guide: string; draftRecoveryBlocksDiscovery: boolean; validationDrafts: Array<{ id: string }> };
+    assert.equal(policy.draftRecoveryBlocksDiscovery, false);
+    assert.deepEqual(policy.validationDrafts.map(draft => draft.id), ["blocked-draft"]);
+    assert.match(policy.guide, /Unresolved validation drafts do not block unrelated discovery/);
+    assert.match(policy.guide, /Repair a matching draft instead of submitting a duplicate/);
+    assert.match(policy.guide, /Only passed findings are published/);
+    assert.match(policy.guide, /runs the exact uploaded script twice sequentially/);
+    assert.match(policy.guide, /Do not publish findings attributable only to model quality/);
+    assert.doesNotMatch(policy.guide, /Before new discovery, handle validation drafts/);
+  }
+  const resource = await draftPolicyClient.readResource({ uri: "bugspray://reporting-guide" });
+  assert.match(JSON.stringify(resource.contents), /Unresolved validation drafts do not block unrelated discovery/);
+  const prompt = await draftPolicyClient.getPrompt({ name: "report_verified_bug", arguments: { candidate: "A saved setting reverted after reload." } });
+  assert.match(JSON.stringify(prompt.messages), /Unresolved validation drafts do not block unrelated discovery/);
+  assert.doesNotMatch(JSON.stringify(prompt.messages), /Before new discovery, handle validation drafts/);
+  draftSettingsUnavailable = true;
+  const fallback = (await draftPolicyClient.callTool({ name: "get_reporting_guide", arguments: {} })).structuredContent as Record<string, unknown>;
+  assert.equal(fallback.draftRecoveryBlocksDiscovery, false);
+  assert.match(String(fallback.guide), /Unresolved validation drafts do not block unrelated discovery/);
+  assert.doesNotMatch(String(fallback.guide), /Before new discovery, handle validation drafts/);
+  assert.match(String(fallback.connectionError), /Fixture settings unavailable/);
+} finally {
+  await draftPolicyClient.close();
+  await draftPolicyServer.close();
 }
 
 console.log("mcp self-check passed");

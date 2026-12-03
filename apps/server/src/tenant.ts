@@ -8,6 +8,7 @@ export type TenantBindings = {
   BUGSPRAY_ACCESS_AUD?: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
   BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string;
+  BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY?: string;
   QA_SUITE_PUBLIC_URL: string;
 };
 
@@ -24,12 +25,21 @@ export type TenantDeployment = {
 const tenantIdPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
 const PRIMARY_BUGSPRAY_ORIGIN = "https://syncly.bugspray.io";
 
-/** Keep coverage on by default; explicit operator configuration must be unambiguous. */
-export function isSurfaceCoverageEnabled(env: { BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string }) {
-  const value = env.BUGSPRAY_ENABLE_SURFACE_COVERAGE?.trim();
+function defaultEnabledFlag(raw: string | undefined, name: string) {
+  const value = raw?.trim();
   if (value === undefined) return true;
-  if (value !== "0" && value !== "1") throw new Error("BUGSPRAY_ENABLE_SURFACE_COVERAGE must be 0 or 1.");
+  if (value !== "0" && value !== "1") throw new Error(`${name} must be 0 or 1.`);
   return value === "1";
+}
+
+/** Keep existing tenant behavior unless an operator explicitly disables it. */
+export function isSurfaceCoverageEnabled(env: { BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string }) {
+  return defaultEnabledFlag(env.BUGSPRAY_ENABLE_SURFACE_COVERAGE, "BUGSPRAY_ENABLE_SURFACE_COVERAGE");
+}
+
+/** Control inherited draft prioritization independently of the publication validation gate. */
+export function shouldBlockDiscoveryOnDrafts(env: { BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY?: string }) {
+  return defaultEnabledFlag(env.BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY, "BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY");
 }
 
 export function isMcpActivityDeployment(publicOrigin: string | null | undefined) {

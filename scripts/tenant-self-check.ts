@@ -53,11 +53,19 @@ try {
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.equal(config.vars.BUGSPRAY_ENABLE_SURFACE_COVERAGE, "1", "existing tenants keep coverage enabled");
+  assert.equal(config.vars.BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY, "1", "existing tenant draft policy is retained");
   save({ ...primary, surfaceCoverageEnabled: false });
   assert.equal(run("config", primaryId).status, 0);
   assert.equal(readConfig(generated(primaryId)).vars.BUGSPRAY_ENABLE_SURFACE_COVERAGE, "0");
   save({ ...primary, surfaceCoverageEnabled: "false" });
   assert.match(run("config", primaryId).stderr, /surfaceCoverageEnabled/);
+  save({ ...primary, draftRecoveryBlocksDiscovery: false });
+  assert.equal(run("config", primaryId).status, 0);
+  const draftPolicyConfig = readConfig(generated(primaryId));
+  assert.equal(draftPolicyConfig.vars.BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY, "0");
+  assert.equal(draftPolicyConfig.vars.BUGSPRAY_ENABLE_SURFACE_COVERAGE, "1");
+  save({ ...primary, draftRecoveryBlocksDiscovery: "false" });
+  assert.match(run("config", primaryId).stderr, /draftRecoveryBlocksDiscovery/);
   save(primary);
   assert.deepEqual(config.observability, {
     enabled: true, logs: { enabled: true, head_sampling_rate: 1, invocation_logs: false }, traces: { enabled: false }
@@ -116,6 +124,7 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
     BUGSPRAY_ACCESS_TEAM_DOMAIN: primary.humanAccess.teamDomain, BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
     BUGSPRAY_HUMAN_AUTH_MODE: "cloudflare-access", BUGSPRAY_RELEASE_SHA: releaseSha,
     BUGSPRAY_ENABLE_SURFACE_COVERAGE: "1",
+    BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY: "1",
     BUGSPRAY_TENANT_ID: primaryId, BUGSPRAY_TENANT_NAME: primary.name, QA_SUITE_PUBLIC_URL: primary.publicUrl,
     BUGSPRAY_BROKER_PUBLIC_JWK: publicJwk, BUGSPRAY_BROKER_PUBLIC_URL: primary.integrationBroker.publicUrl
   });

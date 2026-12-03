@@ -56,6 +56,7 @@ export type BugsprayMcpServerOptions = {
   localAuthentication?: boolean;
   authenticatedDiscovery?: boolean;
   surfaceCoverageEnabled?: boolean;
+  draftRecoveryBlocksDiscovery?: boolean;
   publicBaseUrl?: string;
   reviewUi?: (input: UiReviewInput) => Promise<Record<string, unknown>>;
   selectUiRules?: (input: SelectUiRulesInput) => Promise<Record<string, unknown>>;
@@ -131,7 +132,11 @@ const reproStepGuidance =
 const slackNotificationGuidance =
   "Unless the current user explicitly requests a Slack override, omit suppressSlackNotification and follow Bugspray's configured Slack setting. Never suppress Slack merely because the user did not request a notification.";
 
-const reportingGuide = (reportMissingFeatures = false, includeCoverage = false) => `# Reporting findings with bugspray
+const draftDiscoveryPolicy = (blocksDiscovery: boolean) => blocksDiscovery
+  ? "Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid."
+  : "Unresolved validation drafts do not block unrelated discovery. Continue assigned QA when a draft cannot be advanced safely; retain its ID, blocker and next action in the handoff. Repair a matching draft instead of submitting a duplicate. Historical run notes do not reinstate a blanket draft prerequisite.";
+
+const reportingGuide = (reportMissingFeatures = false, includeCoverage = false, draftRecoveryBlocksDiscovery = true) => `# Reporting findings with bugspray
 
 ${findingBar(reportMissingFeatures)}
 
@@ -139,7 +144,7 @@ ${includeCoverage ? "Use get_surface_coverage for the selected profile and exact
 
 Use this sequence:
 
-1. Before new discovery, handle validation drafts returned by get_reporting_guide. Inspect every action_required draft with get_finding, then either repair its script with retry_repro_validation or withdraw it when evidence shows the bug is invalid. For platform_error caused by a broken script, validate a repaired script and pass it to retry_repro_validation; optionally revise reproSteps with it while preserving the original claim. Omit the script only when retrying unchanged after infrastructure recovers. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. A validation draft is not a submitted finding.
+1. ${draftDiscoveryPolicy(draftRecoveryBlocksDiscovery)} For platform_error caused by a broken script, validate a repaired script and pass it to retry_repro_validation; optionally revise reproSteps with it while preserving the original claim. Omit the script only when retrying unchanged after infrastructure recovers. Pass pending draft IDs to wait_for_findings; if one outlives the practical run budget, report its ID as unresolved so the next agent inherits it. A validation draft is not a submitted finding.
 2. Observe the application until its real final state. Wait for app-specific ready markers, relevant responses, and loading indicators to settle.
 3. Do not report spinners, skeletons, intermediate renders, or still-pending responses as bugs. For a failure-to-load finding, wait through the normal timeout and reproduce it after a fresh reload.
 4. Do not report browser-tool state as product behavior. If tab switching, tab closure, reconnection, or another automation action leaves the browser at about:blank or loses the target page, explicitly navigate back to the target URL and start the repro again. Treat an unverified tool state as inconclusive.
@@ -487,6 +492,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
   const surfaceCoverageEnabled = authenticatedDiscovery && options.surfaceCoverageEnabled !== false;
+  const draftRecoveryBlocksDiscovery = options.draftRecoveryBlocksDiscovery !== false;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const activityActor = options.activityActor || { name: "Local MCP client" };
   const apiToken = options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "";
@@ -506,7 +512,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const currentReportingPolicy = async () => {
     const settings = await api("/settings") as Partial<Settings>;
     const reportMissingFeatures = settings.reportMissingFeatures === true;
-    return { guide: reportingGuide(reportMissingFeatures, surfaceCoverageEnabled), reportMissingFeatures };
+    return { guide: reportingGuide(reportMissingFeatures, surfaceCoverageEnabled, draftRecoveryBlocksDiscovery),
+      reportMissingFeatures, draftRecoveryBlocksDiscovery };
   };
   const getCoverage = (input: { profileId: string; applicationUrl?: string; routePrefix?: string; query?: string; followUpOwner?: string; limit?: number }) => {
     const params = new URLSearchParams(Object.entries(input)
@@ -579,7 +586,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Get bugspray reporting guide",
       description:
-        "Return the complete bugspray workflow, unresolved validation drafts, deterministic Playwright guidance, and live ingestion schema. Call this before new discovery and resolve action_required drafts first.",
+        `Return the complete bugspray workflow, unresolved validation drafts, deterministic Playwright guidance, and live ingestion schema. Call this before new discovery${draftRecoveryBlocksDiscovery ? " and resolve action_required drafts first." : "; unresolved drafts do not block unrelated testing."}`,
       inputSchema: surfaceScopeSchema.partial({ profileId: true }).refine((input) =>
         !input.applicationUrl || Boolean(input.profileId), { message: "applicationUrl requires profileId." }),
       annotations: readOnlyAnnotations
@@ -604,8 +611,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         });
       } catch (error) {
         return toolResult({
-          guide: reportingGuide(false, surfaceCoverageEnabled),
+          guide: reportingGuide(false, surfaceCoverageEnabled, draftRecoveryBlocksDiscovery),
           reportMissingFeatures: false,
+          draftRecoveryBlocksDiscovery,
           reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
           connectionError: error instanceof Error ? error.message : String(error)
@@ -1386,7 +1394,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     {
       title: "Retry a bugspray repro validation",
       description:
-        'Retry an unpublished validation draft. Supply a repaired Playwright script for action_required or platform_error after running validate_repro_script; optionally revise its ordered reproSteps in the same call while preserving the original claim. For a platform_error infrastructure retry, omit the script to reuse the existing script. Then call wait_for_findings until passed or another terminal result. Keep repairing action_required drafts before new discovery.',
+        `Retry an unpublished validation draft. Supply a repaired Playwright script for action_required or platform_error after running validate_repro_script; optionally revise its ordered reproSteps in the same call while preserving the original claim. For a platform_error infrastructure retry, omit the script to reuse the existing script. Then call wait_for_findings until passed or another terminal result. ${draftRecoveryBlocksDiscovery ? "Keep repairing action_required drafts before new discovery." : "Unrelated discovery may continue while this draft is blocked."}`,
       inputSchema: validationRetrySchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
     },

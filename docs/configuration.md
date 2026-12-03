@@ -85,6 +85,18 @@ Suite discovery can use `BUGSPRAY_TENANT_ID` (local default `local`), `BUGSPRAY_
 
 ## Operator-only configuration
 
+### Draft recovery before discovery
+
+The optional tenant manifest boolean `draftRecoveryBlocksDiscovery` defaults to `true` and renders
+`BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY` as `1` or `0`. Set it to `false` through the reviewed
+canary-first release path to allow unrelated discovery while an inherited validation draft is blocked.
+The live reporting guide exposes the policy and continues returning unresolved drafts. Retain blocked
+draft IDs, blockers and next actions; repair matching drafts instead of submitting duplicates.
+This setting never changes validation before publication, retained-video requirements or the finding bar.
+Normal and fallback guides, MCP resources/prompts and tool descriptions follow the same policy.
+
+### Credentials and private operations
+
 Hosted deployments also require explicit tenant bindings, Access issuer/audience and owner identity, encryption keys, broker signing/trust configuration and runner credentials. Keep these in reviewed private manifests and managed secret storage; do not copy a tenant's values from tracked examples. `BUGSPRAY_OPERATIONS_DIR` is required by normal tenant/broker commands and selects an existing absolute private directory outside the repository with `tenants/<id>.json` and `broker/manifest.json`. An explicitly selected store must not fall back to repository manifests. See [deployment](deployment.md) for the workflow.
 
 `pnpm broker:secrets` writes the broker's signing key and prompts for each broker provider/Access secret. When an external secret manager is the single writer for some of those Worker secrets, pass them as externally managed so the command never prompts for or writes them: `pnpm broker:secrets -- --externally-managed BUGSPRAY_SLACK_CLIENT_ID,BUGSPRAY_SLACK_CLIENT_SECRET`. The list accepts only names the command writes; an unknown, empty or repeated name fails before anything is written. Without the option every name is written as before. The command never deletes a Worker secret, so dropping the option later returns those names to manual setup.

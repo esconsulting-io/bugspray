@@ -33,6 +33,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_DATA_KEY: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
   BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string;
+  BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY?: string;
   BUGSPRAY_HUMAN_AUTH_MODE?: string;
   BUGSPRAY_RELEASE_SHA?: string;
   BUGSPRAY_SUSPENDED?: string;
