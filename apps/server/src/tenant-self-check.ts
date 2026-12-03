@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   isMcpActivityDeployment,
+  isSurfaceCoverageEnabled,
   readTenantDeployment,
   requestHasTenantHeader,
   requestMatchesTenantOrigin
@@ -45,5 +46,12 @@ assert.throws(() => readTenantDeployment({
   BUGSPRAY_TENANT_NAME: "ABC Corp",
   QA_SUITE_PUBLIC_URL: "https://abc-corp.bugspray.io:8443"
 }), /HTTPS origin/);
+
+assert.equal(isSurfaceCoverageEnabled({}), true);
+assert.equal(isSurfaceCoverageEnabled({ BUGSPRAY_ENABLE_SURFACE_COVERAGE: "1" }), true);
+assert.equal(isSurfaceCoverageEnabled({ BUGSPRAY_ENABLE_SURFACE_COVERAGE: " 0 " }), false);
+for (const invalid of ["", "false", "true", "2"]) {
+  assert.throws(() => isSurfaceCoverageEnabled({ BUGSPRAY_ENABLE_SURFACE_COVERAGE: invalid }), /must be 0 or 1/);
+}
 
 console.log("tenant self-check passed");

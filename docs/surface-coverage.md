@@ -8,6 +8,17 @@ Use `routePrefix` or a short literal `query` over workflow labels/keys to locate
 outside the default recommendation window. Filtered counts describe that view; the 5,000-surface cap
 always applies to the entire profile/origin.
 
+## Operator switch
+
+Set a tenant manifest's optional `surfaceCoverageEnabled` to `false` to disable the map on that
+deployment. It defaults to `true` and renders `BUGSPRAY_ENABLE_SURFACE_COVERAGE` as `0` or `1`.
+The hosted server then omits the three coverage tools, map guidance and automatic coverage fetches
+from reporting-guide responses, including scoped requests and fallback guides. Coverage API reads,
+writes and deletes return `404` while disabled, so stale clients cannot keep using the map.
+Browser discovery, findings and validation remain available. No stored coverage or follow-ups are
+deleted; re-enabling restores the existing map. Use the reviewed tenant release path to change the
+setting; never edit the database or hide coverage through prompt instructions as a substitute.
+
 ## Outstanding follow-ups
 
 Each read also returns `followUps` and `followUpCount` for the entire profile/origin, independently of

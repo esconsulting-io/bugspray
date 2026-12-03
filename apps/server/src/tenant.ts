@@ -7,6 +7,7 @@ export type TenantBindings = {
   BUGSPRAY_ACCESS_TEAM_DOMAIN?: string;
   BUGSPRAY_ACCESS_AUD?: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
+  BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string;
   QA_SUITE_PUBLIC_URL: string;
 };
 
@@ -22,6 +23,14 @@ export type TenantDeployment = {
 
 const tenantIdPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
 const PRIMARY_BUGSPRAY_ORIGIN = "https://syncly.bugspray.io";
+
+/** Keep coverage on by default; explicit operator configuration must be unambiguous. */
+export function isSurfaceCoverageEnabled(env: { BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string }) {
+  const value = env.BUGSPRAY_ENABLE_SURFACE_COVERAGE?.trim();
+  if (value === undefined) return true;
+  if (value !== "0" && value !== "1") throw new Error("BUGSPRAY_ENABLE_SURFACE_COVERAGE must be 0 or 1.");
+  return value === "1";
+}
 
 export function isMcpActivityDeployment(publicOrigin: string | null | undefined) {
   return publicOrigin === PRIMARY_BUGSPRAY_ORIGIN;
