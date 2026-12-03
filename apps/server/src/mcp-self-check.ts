@@ -555,6 +555,11 @@ try {
     /observed behavior contradicts intended behavior/,
     /Reproduction proves occurrence, not defect/,
     /If intent remains unclear or evidence conflicts, investigate further or do not submit/,
+    /Do not publish findings attributable only to model quality/,
+    /Require evidence of an application-owned failure/,
+    /Repetition alone is insufficient/,
+    /Security and privacy failures remain reportable under the existing rules/,
+    /A stronger model avoiding the symptom does not establish that the application is correct/,
     /every required precondition must be reachable/,
     /raw internal GraphQL or API calls/,
     /plausible user goal/,
@@ -903,6 +908,7 @@ try {
   const featureGapGuide = await client.callTool({ name: "get_reporting_guide", arguments: {} });
   assert.equal((featureGapGuide.structuredContent as { reportMissingFeatures?: boolean }).reportMissingFeatures, true);
   assert.match(JSON.stringify(featureGapGuide.content), /Prefix the title with `\[Feature gap\]`/);
+  assert.match(JSON.stringify(featureGapGuide.content), /Do not publish findings attributable only to model quality/);
   assert.doesNotMatch(JSON.stringify(featureGapGuide.content), /product ideas, not bugs/);
   assert.match(JSON.stringify((await client.readResource({ uri: "bugspray://reporting-guide" })).contents), /\[Feature gap\]/);
   assert.match(JSON.stringify((await client.getPrompt({
