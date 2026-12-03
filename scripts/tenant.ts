@@ -65,6 +65,7 @@ const manifestSchema = z.object({
   }).strict(),
   acceptLegacyRunnerCallbacks: z.boolean().default(false),
   surfaceCoverageEnabled: z.boolean().default(true),
+  draftRecoveryBlocksDiscovery: z.boolean().default(true),
   fixAgent: z.object({ provider: z.literal("cursor"), repository: z.string().url().refine(value => {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash && url.pathname !== "/";
@@ -548,6 +549,7 @@ function renderConfig(manifest: TenantManifest) {
     vars: {
       BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
       BUGSPRAY_ENABLE_SURFACE_COVERAGE: manifest.surfaceCoverageEnabled ? "1" : "0",
+      BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY: manifest.draftRecoveryBlocksDiscovery ? "1" : "0",
       BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
       ...(manifest.uiReviewProjects ? { BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(manifest.uiReviewProjects) } : {}),

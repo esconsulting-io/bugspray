@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   isMcpActivityDeployment,
   isSurfaceCoverageEnabled,
+  shouldBlockDiscoveryOnDrafts,
   readTenantDeployment,
   requestHasTenantHeader,
   requestMatchesTenantOrigin
@@ -52,6 +53,13 @@ assert.equal(isSurfaceCoverageEnabled({ BUGSPRAY_ENABLE_SURFACE_COVERAGE: "1" })
 assert.equal(isSurfaceCoverageEnabled({ BUGSPRAY_ENABLE_SURFACE_COVERAGE: " 0 " }), false);
 for (const invalid of ["", "false", "true", "2"]) {
   assert.throws(() => isSurfaceCoverageEnabled({ BUGSPRAY_ENABLE_SURFACE_COVERAGE: invalid }), /must be 0 or 1/);
+}
+
+assert.equal(shouldBlockDiscoveryOnDrafts({}), true);
+assert.equal(shouldBlockDiscoveryOnDrafts({ BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY: "1" }), true);
+assert.equal(shouldBlockDiscoveryOnDrafts({ BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY: " 0 " }), false);
+for (const invalid of ["", "false", "true", "2"]) {
+  assert.throws(() => shouldBlockDiscoveryOnDrafts({ BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY: invalid }), /must be 0 or 1/);
 }
 
 console.log("tenant self-check passed");

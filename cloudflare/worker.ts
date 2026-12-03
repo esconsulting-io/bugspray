@@ -66,7 +66,7 @@ import {
   type BugsprayBindings,
   type ReproQueueMessage
 } from "../apps/server/src/cloudflare-storage.js";
-import { isSurfaceCoverageEnabled, readTenantDeployment, requestMatchesTenantOrigin } from "../apps/server/src/tenant.js";
+import { isSurfaceCoverageEnabled, readTenantDeployment, requestMatchesTenantOrigin, shouldBlockDiscoveryOnDrafts } from "../apps/server/src/tenant.js";
 import { authenticateManagedServiceToken } from "../apps/server/src/service-tokens.js";
 import {
   emitOperationalHealth,
@@ -543,6 +543,7 @@ async function handleMcpRequest(
       : managedToken ? `service:${managedToken.id}` : "service:bootstrap-service-token"),
     authenticatedDiscovery: true,
     surfaceCoverageEnabled: isSurfaceCoverageEnabled(requestBindings),
+    draftRecoveryBlocksDiscovery: shouldBlockDiscoveryOnDrafts(requestBindings),
     localAuthentication: false,
     publicBaseUrl: requestBindings.QA_SUITE_PUBLIC_URL,
     activityActor: interactiveIdentity ? { name: interactiveIdentity.name } :

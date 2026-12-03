@@ -8,9 +8,11 @@ Do not modify application code, create commits, or open pull requests.
 
 Before discovery, call Bugspray's `get_reporting_guide` tool and follow its live workflow and policies.
 If the tool returns `connectionError` or the guide cannot be loaded, treat that as a tooling blocker,
-submit no finding, and report it in the run summary. Handle validation drafts as the guide directs before
-new discovery. If a pending draft outlives the practical preflight budget, record its ID as unresolved for
-the next run instead of waiting indefinitely. Review Memories and any available prior run summaries.
+submit no finding, and report it in the run summary. Follow the guide's draft-recovery policy. When
+`draftRecoveryBlocksDiscovery` is `false`, retain blocked drafts and continue unrelated assigned QA;
+historical run notes do not reinstate the old prerequisite. If a pending draft outlives the practical
+preflight budget, record its ID as unresolved for the next run instead of waiting indefinitely.
+Review Memories and any available prior run summaries.
 
 Call `list_auth_profiles`, select “Syncly next test user” when it is ready or automatic reauthentication
 is configured, then call `get_surface_coverage` for that profile ID and exact application origin to
