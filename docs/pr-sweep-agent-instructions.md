@@ -191,6 +191,11 @@ Establish intended behavior with authoritative product evidence, reproduce from 
 user-reachable known state, and verify after fresh navigation or reload. A direct route may be setup, but
 direct navigation alone cannot be the reported defect.
 
+For model-related observations, follow the live guide's model-quality policy. Publish only with
+evidence of an application-owned failure; repeated reasoning mistakes alone do not establish one. Keep
+unclear cases as investigation notes, preserve security/privacy findings under the existing rules,
+and do not treat a stronger model avoiding the symptom as proof that the application is correct.
+
 For each candidate, follow the live guide through authenticated discovery, duplicate checking,
 deterministic repro validation, submission, validation waiting, and retained-video review. Treat
 discovery screenshots and recordings as inspection aids only. Do not describe a finding as submitted or
