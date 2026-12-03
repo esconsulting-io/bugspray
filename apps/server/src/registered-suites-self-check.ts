@@ -83,7 +83,9 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
 }
 // A failing suite, a cancelled run, a report that disagrees with a failed run, or a missing report never turns green.
 for (const [conclusion, outcomes, cause] of [
-  ["failure", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "failed", tests: 1 }], "ci_run_failed_or_untrusted"],
+  // A trusted result that reports a failed suite is a test failure, whatever the workflow's own conclusion.
+  ["failure", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "failed", tests: 1,
+    failures: [{ nodeId: "tests/e2e/test_chat.py::test_reply", message: "AssertionError: no reply", file: "tests/e2e/test_chat.py", line: 12, durationMs: 900 }] }], "attempt_failed"],
   ["cancelled", undefined, "ci_run_failed_or_untrusted"],
   ["failure", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }], "ci_run_failed_or_untrusted"],
   ["success", undefined, "attempt_not_run"]
@@ -95,6 +97,13 @@ for (const [conclusion, outcomes, cause] of [
     assert.equal(x.state(), "failed", `${conclusion} ${JSON.stringify(outcomes)}`);
     assert.deepEqual(x.checks(), ["completed:failure"]);
     assert.equal(String(x.db.prepare("SELECT reason FROM automatic_pr_work").get()?.reason), cause);
+    const output = x.github.state.checks.at(-1)!.output as { title: string; summary: string; text?: string; annotations?: { path: string; start_line: number }[] };
+    assert.match(output.summary, new RegExp(`Commit tested:\\*\\* \`${x.f.candidate}\``), "names the tested commit");
+    if (cause === "attempt_failed") {
+      assert.equal(output.title, "1 test failed in 1 suite");
+      assert.match(output.text ?? "", /tests\/e2e\/test_chat\.py::test_reply[\s\S]*AssertionError: no reply/);
+      assert.deepEqual(output.annotations?.map(a => [a.path, a.start_line]), [["tests/e2e/test_chat.py", 12]]);
+    } else assert.match(output.title, /^Bugspray couldn't run the tests: /, "an unusable run is not a test failure");
   } finally { x.close(); }
 }
 // The runner reports the commit its running app served; anything but the candidate invalidates the evidence.

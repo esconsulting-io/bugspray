@@ -66,13 +66,13 @@ try{
  const runUrl=`https://github.com/SynclyUS/snc-spa/actions/runs/42623011231/attempts/1`;
  await actions({...base,state:"failed",reason:"current_evidence_unavailable_or_invalid",detail:{cause:"standing_binding_changed",blockers:["ci_readiness_unavailable"],suites:[{suiteId:"syncly-smoke",status:"passed"}],runUrl},request:nextRequest},new AbortController().signal);
  const explained=checks.at(-1)!;assert.equal((explained.output as {title?:string}).title,"The preview or API changed while the suites were running","Title says what happened, not a code");
- assert.match(explained.output!.summary,/^\*\*Not caused by this PR: something changed while the suites were running\.\*\*/,"Summary leads with whose problem it is");assert.match(explained.output!.summary,/\*\*What to do:\*\*/);
- assert.match(explained.output!.text!,/`standing_binding_changed`/);assert.match(explained.output!.text!,/`ci_readiness_unavailable`/);assert.match(explained.output!.text!,/\| `syncly-smoke` \| passed \|/);
+ assert.match(explained.output!.summary,/^### No usable test result for this commit\n\nThis is \*\*not a test failure\*\*\. Not caused by this PR: something changed while the suites were running\./,"Summary leads with whose problem it is");assert.match(explained.output!.summary,/\*\*Next step:\*\*/);
+ assert.match(explained.output!.summary,/`standing_binding_changed`/);assert.match(explained.output!.summary,/`ci_readiness_unavailable`/);assert.match(explained.output!.summary,/\| `syncly-smoke` \| ✅ passed \|/);
  assert.equal(explained.details_url,runUrl,"Details link opens the exact suite run, not the Bugspray homepage");
  const reportUrl=`https://syncly.bugspray.io/automatic-checks/${base.pr}/${base.candidate}`;
  await actions({...base,state:"failed",reason:"current_evidence_unavailable_or_invalid",detail:{cause:"standing_runner_main_changed",runUrl,reportUrl},request:nextRequest},new AbortController().signal);
- const linked=checks.at(-1)!;assert.equal(linked.details_url,reportUrl,"Details opens the Bugspray report page when the tenant has one");
- assert.match(linked.output!.summary,/Your PR's tests did not fail/);assert.ok(linked.output!.summary.includes(`](${reportUrl})`),"Summary links the full explanation");
+ const linked=checks.at(-1)!;assert.equal(linked.details_url,runUrl,"Details opens the public run even when the tenant has a report page");
+ assert.match(linked.output!.summary,/Your PR's tests did not fail/);assert.ok(linked.output!.summary.includes(`_Optional, for Bugspray account holders:_ [timeline and history on Bugspray](${reportUrl})`),"The Bugspray report is an optional extra");
  await actions({...base,state:"failed",reason:"baseline_missing_or_failed"},new AbortController().signal);
  assert.equal((checks.at(-1)!.output as {title?:string}).title,"PR Build Check failed for this commit");assert.match(checks.at(-1)!.output!.summary,/^\*\*Caused by this PR\.\*\*/);
  assert.throws(()=>recordsActionsOperationSchema.parse({...base,state:"failed",detail:{reportUrl:"https://evil.example/automatic-checks/1/"+"a".repeat(40)}}),"Only bugspray.io report pages are linked");

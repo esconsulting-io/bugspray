@@ -14,7 +14,7 @@ export const automaticCheckCategoryLabels: Record<AutomaticCheckCategory, string
   bugspray_error: "Not caused by this PR: Bugspray error"
 };
 
-const RERUN = "Re-run it by pushing a commit or commenting `/preview api=default` on the PR.";
+const RERUN = "Push a new commit to re-run it (on PRs with a Bugspray preview, commenting `/preview api=default` also works).";
 const ESCALATE = "If it repeats, send this page to whoever operates Bugspray.";
 type Entry = Omit<AutomaticCheckExplanation, "code">;
 const e = (category: AutomaticCheckCategory, title: string, happened: string, next: string): Entry => ({ category, title, happened, next });
@@ -35,7 +35,7 @@ const exact: Record<string, Entry> = {
   ci_run_failed_or_untrusted: e("environment", "The suite workflow failed, was cancelled or was not trusted",
     "The GitHub Actions run that executes the suites ended without success, or was not started the way Bugspray requires.",
     `Open the suite run. A test failure there is yours to fix; a runner or setup error is not. ${RERUN}`),
-  standing_runner_main_changed: e("moved_on", "snc-spa main changed while the suites were running",
+  standing_runner_main_changed: e("moved_on", "main changed while the suites were running",
     "Suites run with the test runner from the current main branch. Another PR merged to main mid-run, so Bugspray could no longer prove which runner produced the result and discarded it. Your PR's tests did not fail.",
     RERUN),
   standing_pr_not_current_or_eligible: e("moved_on", "The PR changed while the suites were running",
@@ -48,7 +48,7 @@ const exact: Record<string, Entry> = {
   automatic_plan_not_current: e("moved_on", "The test plan went out of date",
     "The saved suite plan no longer matches this commit's files or the suite registry.", RERUN),
   standing_policy_changed: e("moved_on", "Bugspray's execution policy changed mid-run",
-    "The standing policy on snc-spa main changed after the suites were dispatched, so the old authorization no longer applies.", RERUN),
+    "The standing policy on main changed after the suites were dispatched, so the old authorization no longer applies.", RERUN),
   standing_authorization_changed: e("moved_on", "Bugspray's execution policy changed mid-run",
     "The authorization the run was started under no longer matches current policy.", RERUN),
   standing_policy_or_selection_changed: e("moved_on", "The suite selection or policy changed mid-run",
@@ -109,6 +109,18 @@ const exact: Record<string, Entry> = {
   automatic_plan_missing_mandatory_suites: e("configuration", "The plan omitted required suites", "The selected suite list did not include every mandatory suite in the reviewed execution policy.", ESCALATE),
   automatic_plan_inventory_mismatch: e("configuration", "The plan's inventory did not match the execution policy", "The observation suite IDs differed from the reviewed execution policy.", ESCALATE),
   invalid_plan_blocker: e("bugspray_error", "The plan contained an invalid diagnostic", "A blocker was not a bounded diagnostic code and was redacted from the report.", ESCALATE),
+  catalog_budget_exhausted: e("environment", "The suite planner ran out of budget",
+    "Bugspray could not read the whole workflow catalog within its time and size budget, so it could not decide which suites this change needs. No tests ran.",
+    `Nothing in your PR needs to change. ${RERUN} ${ESCALATE}`),
+  catalog_reference_unavailable: e("environment", "The suite planner could not resolve a workflow reference",
+    "A workflow the suite manifest refers to could not be read, so Bugspray could not decide which suites this change needs. No tests ran.", `${RERUN} ${ESCALATE}`),
+  catalog_reference_budget_exhausted: e("environment", "The suite planner ran out of budget",
+    "Resolving the suite manifest's workflow references took longer than Bugspray allows. No tests ran.", `${RERUN} ${ESCALATE}`),
+  registered_result_missing: e("environment", "The suite run left no result",
+    "The workflow run finished without uploading the `bugspray-ci-<request>` result artifact, so there is nothing to show test by test.",
+    `Open the GitHub Actions run: if a setup step failed before the tests ran, fix or re-run it. ${RERUN}`),
+  registered_request_already_dispatched: e("environment", "The suite run was already started", "A run for this exact request already exists, so Bugspray did not start a second one.", "Follow the existing run on this commit."),
+  ci_evidence_unavailable: e("environment", "The suite result could not be read", "The run finished, but its result could not be read or did not validate.", `Open the GitHub Actions run. ${RERUN} ${ESCALATE}`),
   catalog_unavailable: e("environment", "The workflow catalog was unavailable", "Bugspray could not verify the workflow catalog required for this plan.", RERUN),
   ci_dispatch_delivery_unknown: e("environment", "Bugspray could not confirm the suite run started",
     "The dispatch request may or may not have reached GitHub Actions, so Bugspray will not send it again.", `Check the Records workflow runs. ${RERUN}`),
@@ -128,7 +140,10 @@ const families: [RegExp, Entry][] = [
   [/^(?:records_artifact_|actions_archive_|actions_body_missing|standing_artifact_missing)/, e("environment", "The suite result artifact could not be downloaded", "The result artifact was missing, expired, too large or malformed.", `${RERUN} ${ESCALATE}`)],
   [/^shared_fixture_/, e("evidence_rejected", "Test data cleanup could not be proven", "Suites must prove they only touched and then removed their own private test data. That proof was missing or incomplete, so the pass cannot be trusted.", `Open the suite run's cleanup step. ${ESCALATE}`)],
   [/^standing_publication_/, e("environment", "The preview deployment record looks wrong", "The preview deployment run was not the kind Bugspray accepts as proof.", ESCALATE)],
+  [/^records_dispatch_(?:not_accepted|budget_exhausted)$/, e("environment", "GitHub refused to start the suite workflow", "Bugspray asked GitHub Actions to start the suites and the request was refused. No tests ran.", `${RERUN} ${ESCALATE}`)],
   [/^(?:standing_|records_dispatch_|records_standing_|automatic_runner_)/, e("configuration", "Bugspray refused to trust this run", "A safety check on the run's identity or policy failed.", ESCALATE)],
+  [/^ci_dispatch_[a-z_]+$/, e("environment", "Bugspray could not start the suites", "The suite run was refused or timed out before it started. No tests ran.", `${RERUN} ${ESCALATE}`)],
+  [/^registered_[a-z_]+$/, e("configuration", "Bugspray refused to start or trust this run", "A safety check on the request, repository or run did not pass. No test result was used.", ESCALATE)],
   [/^suite_ci_provider_(?:deadline|unavailable)$/, e("environment", "GitHub did not answer in time", "Reading or starting the suite run timed out or failed.", RERUN)],
   [/^suite_ci_(?:scope_mismatch|corrupt_receipt)$/, e("bugspray_error", "Bugspray's stored result is inconsistent", "A stored suite result failed Bugspray's integrity checks.", ESCALATE)],
   [/^(?:automatic_check_|automatic_discovery_|selection_)/, e("bugspray_error", "Bugspray could not update this check", "Publishing or tracking this check failed.", `${RERUN} ${ESCALATE}`)],

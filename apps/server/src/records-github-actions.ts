@@ -16,7 +16,7 @@ export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   // The suite manifest at the exact runner commit: it names the standing job the runner verifies.
   z.object({ kind: z.literal("standing-manifest"), commit: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   // Only the exact Records run URL is linked from this public check.
-  suiteCheckOperationSchema(/^https:\/\/github\.com\/SynclyUS\/snc-spa\/actions\/runs\/[0-9]+(?:\/attempts\/[0-9]+)?$/i),
+  suiteCheckOperationSchema("SynclyUS/snc-spa"),
   z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
   z.object({ kind: z.literal("runs") }).strict(),
   z.object({ kind: z.literal("baseline"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),

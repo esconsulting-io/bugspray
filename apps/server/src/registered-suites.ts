@@ -6,7 +6,7 @@ import type { SuiteInventory } from "../../shared/suite-registry.js";
 import type { AutomaticCheckRequest } from "../../shared/automatic-check.js";
 import type { GitHubAppConfig } from "./github-app.js";
 import type { AutomaticPrCheckDetail, AutomaticPrFailure } from "./automatic-pr-evidence.js";
-import { actionsId as id, equal, githubRepositoryClient, latestRunsByTitle, publishSuiteCheck, repositoryReadOperations, suiteCheckRequest, verifiedAttestation, repositoryRunUrlPattern, suiteCheckOperationSchema, suiteCheckPermissions } from "./github-suite-actions.js";
+import { actionsId as id, equal, githubRepositoryClient, latestRunsByTitle, publishSuiteCheck, repositoryReadOperations, suiteCheckRequest, verifiedAttestation, suiteCheckOperationSchema, suiteCheckPermissions } from "./github-suite-actions.js";
 import { recordsBrokerOperationMs } from "./records-ci-timing.js";
 import { planningDigest } from "./suite-planning.js";
 import { suiteCiRequestId } from "./suite-ci.js";
@@ -22,7 +22,7 @@ export function registeredSuiteOperationSchema(target: RegisteredSuiteTarget) {
     z.object({ kind: z.literal("artifacts"), runId: id }).strict(),
     z.object({ kind: z.literal("artifact"), runId: id, artifactId: id, file: z.literal("result.json") }).strict(),
     z.object({ kind: z.literal("dispatch-registered"), request: suiteCiRequestSchema, authorization: z.object({ kind: z.literal("registered-suites"), policyId: z.string().max(120), policyDigest: z.string().regex(/^[a-f0-9]{64}$/) }).strict() }).strict(),
-    suiteCheckOperationSchema(repositoryRunUrlPattern(target.repository))
+    suiteCheckOperationSchema(target.repository)
   ]);
 }
 export type RegisteredSuiteOperation = z.infer<ReturnType<typeof registeredSuiteOperationSchema>>;
@@ -88,6 +88,7 @@ async function readUploadedResult(actions: RegisteredSuiteActions, run: Run, req
   const result = suiteCiResultSchema.parse(JSON.parse(text));
   if (result.requestId !== request.requestId || result.attempt !== request.attempt || result.runId !== String(run.id) || result.runAttempt !== run.run_attempt ||
       result.artifactUrl.toLowerCase() !== registeredSuiteRunUrl(target.repository, run.id, run.run_attempt).toLowerCase() ||
+      (result.jobUrl !== undefined && !result.jobUrl.toLowerCase().startsWith(`${registeredSuiteRunUrl(target.repository, run.id).toLowerCase()}/job/`)) ||
       (run.conclusion !== "success" && result.outcomes.every(o => o.status === "passed"))) throw new Error("standing_result_binding");
   return result;
 }

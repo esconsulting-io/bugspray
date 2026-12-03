@@ -3,8 +3,11 @@ export class AutomaticPrEvidenceError extends Error {
   constructor(public readonly code: AutomaticPrFailure | "selection_pending") { super(code); }
 }
 
-/** What the published check shows a PR author. Codes only: never messages, URLs or tokens. */
-export type AutomaticPrCheckDetail = { cause?: string; blockers?: string[]; suites?: { suiteId: string; status: string }[]; runUrl?: string; reportUrl?: string };
+/**
+ * What the published check shows a PR author: codes, the repository's own run/job links, the plan's choice and
+ * bounded, redacted failure text from the repository's CI result (suite-check-output.ts). Never Bugspray internals.
+ */
+export type { SuiteCheckDetail as AutomaticPrCheckDetail } from "./suite-check-output.js";
 
 const CODE = /^[a-z0-9_:.-]{1,120}$/;
 export const isFailureCode = (value: string) => CODE.test(value);
