@@ -13,6 +13,7 @@ import type { readSurfaceCoverage, recordSurfaceCoverage } from "./surface-cover
 const migrations = new URL("../../../migrations/", import.meta.url);
 type Coverage = Awaited<ReturnType<typeof readSurfaceCoverage>>;
 type Saved = Awaited<ReturnType<typeof recordSurfaceCoverage>>;
+const coverageTools = ["get_surface_coverage", "record_surface_coverage", "forget_surface_coverage"];
 
 async function fixture(t: TestContext, beforeFollowUps = false) {
   const database = new DatabaseSync(":memory:");
@@ -40,18 +41,19 @@ async function fixture(t: TestContext, beforeFollowUps = false) {
       VALUES (?,?,'finished','fixture','2027-01-01','2026-01-01','2026-01-01',?,
         '2027-01-01','2027-01-01',?,?)`).run(id, profile, time, time, origin);
   }
-  const api = createWorkerMcpApiRequest({ DB: createSqliteD1(database), BUGSPRAY_ADMIN_PASSWORD: "fixture-only-password",
+  const bindings = { DB: createSqliteD1(database), BUGSPRAY_ADMIN_PASSWORD: "fixture-only-password",
     BUGSPRAY_TENANT_ID: "follow-up-fixture", BUGSPRAY_TENANT_NAME: "Follow-up check",
     BUGSPRAY_DATA_KEY: Buffer.alloc(32).toString("base64url"),
     QA_SUITE_TOKEN: "fixture-only-token-at-least-32-characters", QA_SUITE_PUBLIC_URL: "https://coverage.example.com"
-  } as unknown as BugsprayBindings);
+  } as unknown as BugsprayBindings;
+  const api = createWorkerMcpApiRequest(bindings);
   const record = (entries: unknown[], sessionId = "first") => api("/surface-coverage", {
     method: "POST", body: JSON.stringify({ sessionId, entries })
   }) as Promise<Saved>;
   const read = (parameters: Record<string, string> = {}) => api(`/surface-coverage?${new URLSearchParams({
     profileId: "primary", ...parameters
   })}`) as Promise<Coverage>;
-  return { database, api, record, read };
+  return { database, api, record, read, bindings };
 }
 
 const followUp = (overrides = {}) => ({ expectedVersion: 0, kind: "restoration", status: "open",
@@ -210,4 +212,56 @@ await test("the migration preserves existing coverage and exposes follow-ups thr
   assert.equal((saved.structuredContent as Saved).recorded, 1);
   const result = await client.callTool({ name: "get_surface_coverage", arguments: { profileId: "primary", followUpOwner: "accounts-sweep" } });
   assert.equal((result.structuredContent as Coverage).followUpCount, 1);
+});
+
+await test("server map-off omits tools, guidance and automatic fetches while discovery remains available", async (t) => {
+  const f = await fixture(t);
+  let failSettings = false;
+  const requests: string[] = [];
+  const server = createBugsprayMcpServer({ authenticatedDiscovery: true, surfaceCoverageEnabled: false,
+    artifactMode: "inline", apiToken: "", apiRequest: async (pathname, init) => {
+      requests.push(pathname);
+      if (failSettings && pathname === "/settings") throw new Error("Fixture settings unavailable");
+      return f.api(pathname, init);
+    } });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "map-off-check", version: "1" });
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  const names = (await client.listTools()).tools.map(tool => tool.name);
+  for (const name of coverageTools) assert.ok(!names.includes(name), name);
+  for (const name of ["start_authenticated_discovery", "browser_click", "stop_discovery_session",
+    "submit_finding", "retry_repro_validation"]) assert.ok(names.includes(name), name);
+  for (const arguments_ of [{}, { profileId: "primary" }]) {
+    const guide = await client.callTool({ name: "get_reporting_guide", arguments: arguments_ });
+    assert.equal(guide.isError, undefined);
+    assert.equal((guide.structuredContent as Record<string, unknown>).surfaceCoverage, undefined);
+    assert.doesNotMatch(JSON.stringify(guide.structuredContent), /get_surface_coverage|record_surface_coverage|followUpOwner/);
+    assert.match(JSON.stringify(guide.structuredContent), /validation drafts/);
+  }
+  const profiles = await client.callTool({ name: "list_auth_profiles", arguments: {} });
+  assert.equal((profiles.structuredContent as { authProfiles: unknown[] }).authProfiles.length, 2);
+  failSettings = true;
+  const fallback = await client.callTool({ name: "get_reporting_guide", arguments: { profileId: "primary" } });
+  assert.doesNotMatch(JSON.stringify(fallback.structuredContent), /surfaceCoverage|get_surface_coverage|followUpOwner/);
+  assert.match(JSON.stringify(fallback.structuredContent), /Fixture settings unavailable/);
+  assert.ok(!requests.some(pathname => pathname.startsWith("/surface-coverage")));
+});
+
+await test("disabled coverage API rejects stale reads and writes; re-enabling retains the exact map", async (t) => {
+  const f = await fixture(t);
+  await f.record([entry("restore-owner", { followUp: followUp() })]);
+  const before = await f.read();
+  const disabled = createWorkerMcpApiRequest({ ...f.bindings, BUGSPRAY_ENABLE_SURFACE_COVERAGE: "0" });
+  for (const [path, init] of [
+    ["/surface-coverage?profileId=primary", undefined],
+    ["/surface-coverage", { method: "POST", body: JSON.stringify({ sessionId: "later", entries: [entry("new-check")] }) }],
+    ["/surface-coverage", { method: "DELETE", body: JSON.stringify({ profileId: "primary", ids: [before.recent[0].id] }) }]
+  ] as const) {
+    await assert.rejects(() => disabled(path, init), (error: unknown) =>
+      (error as { status: number }).status === 404 && /Surface coverage is disabled/.test(String(error)));
+  }
+  const enabled = createWorkerMcpApiRequest({ ...f.bindings, BUGSPRAY_ENABLE_SURFACE_COVERAGE: "1" });
+  assert.deepEqual(await enabled("/surface-coverage?profileId=primary"), before);
 });

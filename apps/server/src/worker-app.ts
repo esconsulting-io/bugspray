@@ -204,7 +204,7 @@ import { exchangeLinearCode, linearAuthorizationUrl } from "./linear.js";
 import { listLinearTeams, revokeLinearTokens } from "./linear.js";
 import { linearAccessToken, linearApiUrl, linearConfig, workerLinearAuthorization } from "./worker-linear.js";
 import type { LinearOAuthTokens } from "./linear.js";
-import { isMcpActivityDeployment, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import { isMcpActivityDeployment, isSurfaceCoverageEnabled, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
@@ -2301,6 +2301,7 @@ export function createWorkerMcpApiRequest(
       return profile;
     }
     if (url.pathname === "/api/surface-coverage") {
+      if (!isSurfaceCoverageEnabled(env)) throw new HttpError(404, "Surface coverage is disabled for this deployment.");
       if (method === "GET") {
         const input = parseSurfaceInput(surfaceReadSchema, { ...Object.fromEntries(url.searchParams),
           ...(url.searchParams.has("limit") ? { limit: Number(url.searchParams.get("limit")) } : {}) });

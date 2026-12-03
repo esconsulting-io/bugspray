@@ -55,6 +55,7 @@ export type BugsprayMcpServerOptions = {
   artifactMode?: ArtifactMode;
   localAuthentication?: boolean;
   authenticatedDiscovery?: boolean;
+  surfaceCoverageEnabled?: boolean;
   publicBaseUrl?: string;
   reviewUi?: (input: UiReviewInput) => Promise<Record<string, unknown>>;
   selectUiRules?: (input: SelectUiRulesInput) => Promise<Record<string, unknown>>;
@@ -485,6 +486,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }).strict();
   const localAuthentication = options.localAuthentication ?? artifactMode === "path";
   const authenticatedDiscovery = options.authenticatedDiscovery === true;
+  const surfaceCoverageEnabled = authenticatedDiscovery && options.surfaceCoverageEnabled !== false;
   const publicBugsprayUrl = parseMcpBaseUrl(options.publicBaseUrl || bugsprayUrl.href, "publicBaseUrl");
   const activityActor = options.activityActor || { name: "Local MCP client" };
   const apiToken = options.apiToken ?? process.env.QA_SUITE_TOKEN ?? "";
@@ -504,7 +506,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   const currentReportingPolicy = async () => {
     const settings = await api("/settings") as Partial<Settings>;
     const reportMissingFeatures = settings.reportMissingFeatures === true;
-    return { guide: reportingGuide(reportMissingFeatures, authenticatedDiscovery), reportMissingFeatures };
+    return { guide: reportingGuide(reportMissingFeatures, surfaceCoverageEnabled), reportMissingFeatures };
   };
   const getCoverage = (input: { profileId: string; applicationUrl?: string; routePrefix?: string; query?: string; followUpOwner?: string; limit?: number }) => {
     const params = new URLSearchParams(Object.entries(input)
@@ -588,9 +590,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           currentReportingPolicy(),
           api("/findings/schema"),
           api("/findings?includeValidationDrafts=true&sort=createdAt&direction=asc"),
-          authenticatedDiscovery && profileId
+          surfaceCoverageEnabled && profileId
             ? getCoverage({ profileId, applicationUrl }).catch((error) => ({ unavailable: String(error instanceof Error ? error.message : error) }))
-            : Promise.resolve(authenticatedDiscovery ? { scopeRequired: true } : undefined)
+            : Promise.resolve(surfaceCoverageEnabled ? { scopeRequired: true } : undefined)
         ]);
         return toolResult({
           ...policy,
@@ -602,7 +604,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         });
       } catch (error) {
         return toolResult({
-          guide: reportingGuide(false, authenticatedDiscovery),
+          guide: reportingGuide(false, surfaceCoverageEnabled),
           reportMissingFeatures: false,
           reproStepStyle,
           bugsprayUrl: publicBugsprayUrl.href,
@@ -929,8 +931,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     }
   );
 
-  if (authenticatedDiscovery) {
-    const sessionSchema = { sessionId: z.string().trim().min(1) };
+  if (surfaceCoverageEnabled) {
     const changeCoverage = (method: "POST" | "DELETE", input: Record<string, unknown>) => api("/surface-coverage", {
       method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(input)
     });
@@ -948,6 +949,9 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
       description: "Forget explicitly selected obsolete coverage IDs in one profile/application origin. Changes only QA metadata. Require explicit operator intent; do not erase useful coverage to make room."
     }, async (input) => toolResult(await changeCoverage("DELETE", input)));
+  }
+  if (authenticatedDiscovery) {
+    const sessionSchema = { sessionId: z.string().trim().min(1) };
     const action = (sessionId: string, body: Record<string, unknown>) => api(
       `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
