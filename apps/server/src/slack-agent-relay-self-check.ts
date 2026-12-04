@@ -36,6 +36,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
   let slackUser = { deleted: false, is_bot: false, profile: { email: "alex@example.com" } };
   let downstreamStatus = 200;
   let acknowledgement: Response | undefined;
+  let holdAgent = false;
   let pauseLookup: (() => Promise<void>) | undefined;
   globalThis.fetch = async (input, init) => {
     const url = String(input);
@@ -48,6 +49,11 @@ for (const adapter of ["sqlite", "d1"] as const) {
     }
     if (url.startsWith("https://slack.test/"))
       return Response.json({ ok: true });
+    if (holdAgent) return new Promise<Response>((_resolve, reject) => {
+      const missingDeadline = setTimeout(() => reject(new Error("Agent callback deadline was not enforced")), 3000);
+      const aborted = () => { clearTimeout(missingDeadline); reject(init!.signal!.reason); };
+      if (init!.signal!.aborted) aborted(); else init!.signal!.addEventListener("abort", aborted, { once: true });
+    });
     if (acknowledgement)
       return acknowledgement;
     const body = String(init?.body).startsWith("payload=") ? {} : JSON.parse(String(init?.body));
@@ -72,7 +78,9 @@ for (const adapter of ["sqlite", "d1"] as const) {
     await relay.accept(signed({ ...payload, event: { ...payload.event, type: "message" } }));
     assert.equal(calls.length, before, "Ignore bot messages and events outside the supported mention surface");
     await assert.rejects(relay.accept(signed({ ...payload, team_id: "TOTHER" })), /workspace/i);
-    await assert.rejects(relay.accept(signed({ ...payload, event: { ...payload.event, channel: "COTHER" } })), /channel/i);
+    const beforeWrongChannel = calls.length;
+    assert.deepEqual(await relay.accept(signed({ ...payload, event: { ...payload.event, channel: "COTHER" } })), { ok: true });
+    assert.equal(calls.length, beforeWrongChannel, "An out-of-scope channel is acknowledged without agent work or Slack retries");
     slackUser.profile.email = "outsider@example.com";
     await relay.accept(signed());
     assert.equal(calls.at(-1)!.url, "https://slack.test/chat.postEphemeral");
@@ -90,8 +98,9 @@ for (const adapter of ["sqlite", "d1"] as const) {
     assert.equal(calls.at(-1)!.url, "https://slack.test/chat.postEphemeral");
     slackUser.is_bot = false;
     const challenge = { type: "url_verification", challenge: "slack-challenge" };
-    await relay.accept(signed(challenge));
-    assert.equal(calls.at(-1)!.body, signed(challenge).body);
+    const beforeChallenge = calls.length;
+    assert.deepEqual(await relay.accept(signed(challenge)), { challenge: challenge.challenge });
+    assert.equal(calls.length, beforeChallenge, "Verify the request URL locally without starting an agent turn");
     const interaction = { type: "block_actions", team: { id: "TACME" }, user: { id: "UALEX" }, channel: { id: "CISSUES" }, actions: [{ action_id: "slack_regenerate" }] };
     await relay.accept({ ...signed(), body: new URLSearchParams({ payload: JSON.stringify(interaction) }).toString() }, "interactivity");
     assert.equal(calls.at(-1)!.url, callback.replace("/events?", "/interactivity?"));
@@ -105,6 +114,9 @@ for (const adapter of ["sqlite", "d1"] as const) {
       await assert.rejects(relay.accept(signed()), e => e instanceof Error && "status" in e && e.status === 502);
     }
     acknowledgement = undefined;
+    holdAgent = true;
+    await assert.rejects(relay.accept(signed()), error => error instanceof Error && error.name === "TimeoutError");
+    holdAgent = false;
     for (const [mutation, refusal] of [
       ["UPDATE tenant_memberships SET role='read_only'", false],
       ["UPDATE settings SET slack_channel_id='COTHER'", true],
@@ -126,7 +138,12 @@ for (const adapter of ["sqlite", "d1"] as const) {
       db.exec("UPDATE tenant_memberships SET role='reviewer'; UPDATE settings SET slack_channel_id='CISSUES',slack_access_token='stored-token'");
       pauseLookup = undefined;
     }
-    await assert.rejects(createSlackAgentRelay({ store, apiUrl: "https://slack.test", token: async () => "" }).accept(signed()), /configur/i);
+    const disabled = createSlackAgentRelay({ store, apiUrl: "https://slack.test", token: async () => { throw new Error("Disabled relay must not read credentials"); } });
+    const beforeDisabled = calls.length;
+    assert.deepEqual(await disabled.accept(signed()), { ok: true });
+    assert.deepEqual(await disabled.accept(signed(challenge)), { challenge: challenge.challenge });
+    assert.deepEqual(await disabled.accept({ ...signed(), body: new URLSearchParams({ payload: JSON.stringify(interaction) }).toString() }, "interactivity"), { ok: true });
+    assert.equal(calls.length, beforeDisabled, "Disabling a tenant acknowledges without Slack or AgentFlow calls");
     const signingSecret = "local-slack-signing-secret";
     const { privateKey, publicKey } = await generateKeyPair("ES256", { extractable: true });
     const dataKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

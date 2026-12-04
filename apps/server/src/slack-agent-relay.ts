@@ -38,66 +38,64 @@ export function createSlackAgentRelay(deps: {
     z.enum(["events", "interactivity"]).parse(surface);
     if (new TextEncoder().encode(delivery.body).byteLength > 64 * 1024)
       throw new HttpError(413, "Slack agent event exceeds 64 KiB.");
-    if (!eventsUrl)
-      throw new HttpError(409, "A workspace owner must configure the Bugspray Slack agent first.");
-    const deadline = AbortSignal.timeout(2000);
     const payload = surface === "events" ? JSON.parse(delivery.body)
       : JSON.parse(new URLSearchParams(delivery.body).get("payload") || "");
     const envelope = z.object({ type: id }).passthrough().parse(payload);
-    const challenge = surface === "events" && envelope.type === "url_verification";
-    if (challenge)
+    if (surface === "events" && envelope.type === "url_verification") {
       z.object({ challenge: z.string().min(1).max(1000) }).parse(payload);
-    if (surface === "events" && !challenge) {
+      return { challenge: String(payload.challenge) };
+    }
+    // Disabling a tenant is intentional: acknowledge without work so Slack does not retry it.
+    if (!eventsUrl) return { ok: true };
+    const deadline = AbortSignal.timeout(2000);
+    if (surface === "events") {
       if (envelope.type !== "event_callback")
         return { ok: true };
       const event = z.object({ type: id, bot_id: z.string().optional(), subtype: z.string().optional() }).passthrough().parse(payload.event);
       if (event.type !== "app_mention" || event.bot_id || event.subtype)
         return { ok: true };
     }
-    if (!challenge) {
-      let teamId: string, channelId: string, userId: string;
-      if (surface === "events") {
-        const event = z.object({ user: id, channel: id, text: z.string().max(40000), ts: id }).parse(payload.event);
-        teamId = id.parse(payload.team_id);
-        channelId = event.channel;
-        userId = event.user;
-        id.parse(payload.event_id);
-      }
-      else {
-        const interaction = z.object({ type: z.literal("block_actions"), team: z.object({ id }), user: z.object({ id }),
-          channel: z.object({ id }), actions: z.array(z.object({ action_id: z.literal("slack_regenerate") })).length(1) }).parse(payload);
-        teamId = interaction.team.id;
-        channelId = interaction.channel.id;
-        userId = interaction.user.id;
-      }
-      const settings = await installation();
-      if (settings?.slack_team_id !== teamId)
-        throw new HttpError(403, "This Slack workspace is not connected to this Bugspray tenant.");
-      if (settings?.slack_channel_id !== channelId)
-        throw new HttpError(403, "Mention Bugspray in its configured findings channel.");
-      const token = await deps.token();
+    let teamId: string, channelId: string, userId: string;
+    if (surface === "events") {
+      const event = z.object({ user: id, channel: id, text: z.string().max(40000), ts: id }).parse(payload.event);
+      teamId = id.parse(payload.team_id);
+      channelId = event.channel;
+      userId = event.user;
+      id.parse(payload.event_id);
+    }
+    else {
+      const interaction = z.object({ type: z.literal("block_actions"), team: z.object({ id }), user: z.object({ id }),
+        channel: z.object({ id }), actions: z.array(z.object({ action_id: z.literal("slack_regenerate") })).length(1) }).parse(payload);
+      teamId = interaction.team.id;
+      channelId = interaction.channel.id;
+      userId = interaction.user.id;
+    }
+    const settings = await installation();
+    if (settings?.slack_team_id !== teamId)
+      throw new HttpError(403, "This Slack workspace is not connected to this Bugspray tenant.");
+    if (settings?.slack_channel_id !== channelId) return { ok: true };
+    const token = await deps.token();
+    try {
+      await requireSlackReviewer({ store: deps.store, userId,
+        lookupUser: user => slackCall(deps.apiUrl, token, "users.info", new URLSearchParams({ user }), { signal: deadline }) });
+    }
+    catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 403)
+        throw error;
+      // Permission denials are handled privately; acknowledge them so Slack does not retry the turn.
       try {
-        await requireSlackReviewer({ store: deps.store, userId,
-          lookupUser: user => slackCall(deps.apiUrl, token, "users.info", new URLSearchParams({ user }), { signal: deadline }) });
+        await slackCall(deps.apiUrl, token, "chat.postEphemeral", { channel: channelId, user: userId, text: error.message }, { signal: deadline });
       }
-      catch (error) {
-        if (!(error instanceof HttpError) || error.status !== 403)
-          throw error;
-        // Permission denials are handled privately; acknowledge them so Slack does not retry the turn.
-        try {
-          await slackCall(deps.apiUrl, token, "chat.postEphemeral", { channel: channelId, user: userId, text: error.message }, { signal: deadline });
-        }
-        catch {
-          console.warn("Slack agent membership notice could not be delivered.");
-        }
-        return { ok: true };
+      catch {
+        console.warn("Slack agent membership notice could not be delivered.");
       }
-      // Identity lookup yields to network I/O; a disconnect/reconnect or channel change must win.
-      const current = await installation();
-      if (current?.slack_team_id !== settings.slack_team_id || current?.slack_channel_id !== settings.slack_channel_id ||
-        current?.slack_access_token !== settings.slack_access_token) {
-        throw new HttpError(409, "The Slack connection changed. Mention Bugspray again in its configured findings channel.");
-      }
+      return { ok: true };
+    }
+    // Identity lookup yields to network I/O; a disconnect/reconnect or channel change must win.
+    const current = await installation();
+    if (current?.slack_team_id !== settings.slack_team_id || current?.slack_channel_id !== settings.slack_channel_id ||
+      current?.slack_access_token !== settings.slack_access_token) {
+      throw new HttpError(409, "The Slack connection changed. Mention Bugspray again in its configured findings channel.");
     }
     const response = await fetch(slackAgentCallbackUrl(eventsUrl, surface)!, {
       method: "POST", redirect: "manual", signal: deadline,
@@ -120,10 +118,10 @@ export function createSlackAgentRelay(deps: {
     catch {
       throw new HttpError(502, "AgentFlow returned an invalid acknowledgement.");
     }
-    if (!acknowledgement || (challenge ? acknowledgement.challenge !== payload.challenge : acknowledgement.ok !== true)) {
+    if (!acknowledgement || acknowledgement.ok !== true) {
       throw new HttpError(502, "AgentFlow returned an invalid acknowledgement.");
     }
-    return challenge ? { challenge: String(acknowledgement.challenge) } : { ok: true };
+    return { ok: true };
   }
   async function installation() {
     const [settings] = await deps.store.all("SELECT slack_team_id, slack_channel_id, slack_access_token FROM settings WHERE id=1", []);
