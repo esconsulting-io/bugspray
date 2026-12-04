@@ -1,4 +1,4 @@
-export async function readBoundedRequestBody(request: Request, maxBytes: number): Promise<ArrayBuffer | null> {
+export async function readBoundedRequestBody(request: Request | Response, maxBytes: number): Promise<ArrayBuffer | null> {
   const contentLength = Number(request.headers.get("content-length") || 0);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) return null;
   if (!request.body) return new ArrayBuffer(0);

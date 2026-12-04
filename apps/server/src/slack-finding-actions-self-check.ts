@@ -10,7 +10,7 @@ import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { asFinding } from "./finding-row.js";
 import { readFixAgentConfig } from "./fix-agent.js";
 import { verifySlackSignature } from "./slack-signature.js";
-import { registerSlackActionRoute, slackActionsPath } from "./slack-action-route.js";
+import { registerSlackRoutes, slackActionsPath } from "./slack-action-route.js";
 import { postFindingToSlack } from "./slack.js";
 import { HttpError } from "./validation.js";
 
@@ -203,7 +203,7 @@ for (const adapter of ["sqlite", "d1"] as const) {
       slowModal = false;
     }
 
-    const app = express(); registerSlackActionRoute(app, secret, actions);
+    const app = express(); registerSlackRoutes(app, secret, actions);
     const server = app.listen(0, "127.0.0.1");
     await new Promise<void>(resolve => server.on("listening", resolve));
     const address = server.address(); assert(address && typeof address === "object");

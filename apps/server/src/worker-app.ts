@@ -1,6 +1,7 @@
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
-import { registerSlackActionRoute } from "./slack-action-route.js";
+import { registerSlackRoutes } from "./slack-action-route.js";
+import { createSlackAgentRelay, type SlackAgentDelivery } from "./slack-agent-relay.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -864,7 +865,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   );
 
   registerPublicBrokerRoutes(app, env);
-  registerSlackActionRoute(app, env.BUGSPRAY_SLACK_SIGNING_SECRET, workerSlackFindingActions(env));
+  registerSlackRoutes(app, env.BUGSPRAY_SLACK_SIGNING_SECRET, workerSlackFindingActions(env), workerSlackAgentRelay(env));
   registerPublicGitHubWebhookRoute(app, env, stopRunnerJob);
   app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
   app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
@@ -1085,6 +1086,13 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
 
 function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings) {
   const brokerJson = express.json({ limit: "32kb", type: "application/json" });
+  app.post("/api/integrations/broker/slack/agent", express.json({ limit: "256kb" }), asyncRoute(async (req, res) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (!broker) throw new HttpError(409, "The integration broker is not configured.");
+    const payload = await verifyBrokerResult<{ surface: "events" | "interactivity"; delivery: SlackAgentDelivery }>(broker,
+      String(req.body?.result || ""), env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack_agent");
+    res.json(await workerSlackAgentRelay(env).accept(payload.delivery, payload.surface));
+  }));
   app.post("/api/integrations/broker/slack/actions", express.json({ limit: "128kb" }), asyncRoute(async (req, res) => {
     const broker = await readIntegrationBrokerConfig(env);
     if (!broker) throw new HttpError(409, "The integration broker is not configured.");
@@ -3054,14 +3062,16 @@ function registerApplicationRoutes(
     if (broker) {
       const result = await brokerRequest<{ url: string }>(broker, "/internal/slack/authorize", env.BUGSPRAY_TENANT_ID, {
         actor: responseActor(res),
-        state
+        state,
+        mentions: Boolean(env.BUGSPRAY_SLACK_AGENT_EVENTS_URL?.trim())
       });
       return res.redirect(302, result.url);
     }
     res.redirect(302, slackAuthorizationUrl(
       config!,
       `${env.QA_SUITE_PUBLIC_URL}/api/integrations/slack/callback`,
-      state
+      state,
+      Boolean(env.BUGSPRAY_SLACK_AGENT_EVENTS_URL?.trim())
     ));
   }));
 
@@ -4717,15 +4727,24 @@ export async function cancelWorkerRepro(
 }
 
 
+function workerSlackToken(env: BugsprayBindings) {
+  return async () => {
+    const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id=1");
+    return settings?.slack_access_token ? decryptJson<string>(env.BUGSPRAY_DATA_KEY, String(settings.slack_access_token)) : "";
+  };
+}
+
+export function workerSlackAgentRelay(env: BugsprayBindings) {
+  return createSlackAgentRelay({ store: createD1CatalogStore(env.DB), apiUrl: slackApiUrl(env),
+    eventsUrl: env.BUGSPRAY_SLACK_AGENT_EVENTS_URL, token: workerSlackToken(env) });
+}
+
 export function workerSlackFindingActions(env: BugsprayBindings) {
   return createSlackFindingActions({
     store: createD1CatalogStore(env.DB), apiUrl: slackApiUrl(env), publicUrl: env.QA_SUITE_PUBLIC_URL,
     fixAgent: readFixAgentConfig(env), getFinding: id => getWorkerFinding(env, id),
     updateFinding: (id, body, actor, expectedStatus) => updateWorkerFinding(env, id, body, actor, expectedStatus),
-    token: async () => {
-      const settings = await first(env.DB, "SELECT slack_access_token FROM settings WHERE id=1");
-      return settings?.slack_access_token ? decryptJson<string>(env.BUGSPRAY_DATA_KEY, String(settings.slack_access_token)) : "";
-    },
+    token: workerSlackToken(env),
     enqueue: async id => { await env.SLACK_ACTION_QUEUE.send({ kind: "slack-action", tenantId: env.BUGSPRAY_TENANT_ID, actionId: id }); }
   });
 }

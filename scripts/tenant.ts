@@ -17,6 +17,7 @@ import { cleanSensitiveEnvironment as cleanTenantEnvironment } from "./sensitive
 import { renderedContainerImage } from "./release-image.js";
 import { putWranglerSecret } from "./wrangler-secret.js";
 import { currentReleaseSha } from "./release-checkout.js";
+import { slackAgentCallbackUrl } from "../apps/shared/slack-agent.js";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const slugPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
@@ -51,6 +52,10 @@ const manifestSchema = z.object({
   artifactsBucket: z.string().regex(resourcePattern),
   reproQueue: z.string().regex(resourcePattern),
   slackQueue: z.string().regex(resourcePattern),
+  slackAgentEventsUrl: z.string().max(2048).superRefine((value, context) => {
+    try { if (!slackAgentCallbackUrl(value)) throw new Error(); }
+    catch { context.addIssue({ code: "custom", message: "Use an HTTPS AgentFlow tenant events URL with one bot_id." }); }
+  }).optional(),
   deploymentTier: z.enum(["canary", "production"]),
   resourceClaims: z.object({
     artifactsBucket: z.boolean(),
@@ -555,6 +560,7 @@ function renderConfig(manifest: TenantManifest) {
       ...(manifest.uiReviewProjects ? { BUGSPRAY_UI_REVIEW_PROJECTS: JSON.stringify(manifest.uiReviewProjects) } : {}),
       ...(manifest.fixAgent ? { BUGSPRAY_FIX_AGENT: manifest.fixAgent.provider,
         BUGSPRAY_FIX_REPOSITORY: manifest.fixAgent.repository, BUGSPRAY_FIX_BASE_BRANCH: manifest.fixAgent.baseBranch } : {}),
+      ...(manifest.slackAgentEventsUrl ? { BUGSPRAY_SLACK_AGENT_EVENTS_URL: manifest.slackAgentEventsUrl } : {}),
       ...(manifest.suiteInventory ? { BUGSPRAY_SUITE_PRODUCT_ID: manifest.suiteInventory.productId, BUGSPRAY_SUITE_MANIFEST_PATH: manifest.suiteInventory.manifestPath } : {}),
       ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
       ...(manifest.suiteInventory?.automaticPrEnabled ? { BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } : {}),

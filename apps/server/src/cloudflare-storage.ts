@@ -56,6 +56,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_SLACK_CLIENT_ID?: string;
   BUGSPRAY_SLACK_CLIENT_SECRET?: string;
   BUGSPRAY_SLACK_SIGNING_SECRET?: string;
+  BUGSPRAY_SLACK_AGENT_EVENTS_URL?: string;
   SLACK_API_URL?: string;
   QA_SUITE_PUBLIC_URL: string;
   QA_SUITE_TOKEN: string;

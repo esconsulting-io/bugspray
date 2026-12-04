@@ -43,6 +43,13 @@ try {
   const fixture = (id: string, databaseId: string) => syntheticTenantManifest(id, publicJwk, databaseId);
   const primary = { ...fixture(primaryId, "11111111-1111-4111-8111-111111111111"), acceptLegacyRunnerCallbacks: true };
   save(primary);
+  const slackAgentEventsUrl = "https://agent.example.com/api/v1/slack/tenants/bugspray_acme/events?bot_id=67e0a331-2631-4e19-8f09-9becf28a9fb3";
+  save({ ...primary, slackAgentEventsUrl });
+  assert.equal(run("config", primaryId).status, 0);
+  assert.equal(readConfig(generated(primaryId)).vars.BUGSPRAY_SLACK_AGENT_EVENTS_URL, slackAgentEventsUrl);
+  save({ ...primary, slackAgentEventsUrl: "https://agent.example.com/arbitrary?token=secret" });
+  assert.notEqual(run("config", primaryId).status, 0);
+  save(primary);
   const result = run("config", "--", primaryId);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), generated(primaryId));

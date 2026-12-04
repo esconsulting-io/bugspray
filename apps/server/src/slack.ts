@@ -32,10 +32,10 @@ export function readSlackAppConfig(values: {
   };
 }
 
-export function slackAuthorizationUrl(config: SlackAppConfig, redirectUri: string, state: string) {
+export function slackAuthorizationUrl(config: SlackAppConfig, redirectUri: string, state: string, mentions = false) {
   return urlWithSearchParams(SLACK_AUTHORIZE_URL, {
     client_id: config.clientId,
-    scope: SLACK_SCOPES,
+    scope: SLACK_SCOPES + (mentions ? ",app_mentions:read" : ""),
     redirect_uri: redirectUri,
     state
   });
@@ -195,11 +195,11 @@ export function escapeSlack(value: string) {
 }
 
 /** Calls a fixed Slack Web API method without following caller-supplied response URLs. */
-export async function slackCall<T = Record<string, unknown>>(apiUrl: string, accessToken: string, method: string, body: Record<string, unknown> | URLSearchParams) {
+export async function slackCall<T = Record<string, unknown>>(apiUrl: string, accessToken: string, method: string, body: Record<string, unknown> | URLSearchParams, options: { signal?: AbortSignal } = {}) {
   const formEncoded = body instanceof URLSearchParams;
   return slackFetch<T>(apiUrl, `/${method}`, { method: "POST", redirect: "manual",
     // Modal triggers and interaction acknowledgements expire after three seconds.
-    signal: AbortSignal.timeout(method === "views.open" ? 1500 : 10_000),
+    signal: options.signal || AbortSignal.timeout(method === "views.open" ? 1500 : 10_000),
     headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": formEncoded ? "application/x-www-form-urlencoded" : "application/json" },
     body: formEncoded ? body : JSON.stringify(body) });
 }

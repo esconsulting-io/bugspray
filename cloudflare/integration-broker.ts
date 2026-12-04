@@ -170,6 +170,8 @@ export default {
       if (request.method === "POST" && url.pathname === "/api/integrations/slack/actions") {
         return await forwardSlackAction(request, env);
       }
+      const slackEvents = url.pathname.match(/^\/api\/integrations\/slack\/events(?:\/([a-z0-9-]+))?$/);
+      if (request.method === "POST" && slackEvents) return await forwardSlackEvent(request, env, slackEvents[1]);
       if (url.pathname === brokerGitHubWebhookPath) {
         return await forwardGitHubWebhook(request, {
           routes: githubWebhookRoutes(env),
@@ -388,7 +390,7 @@ async function approvedMergeRiskRepository(env: BrokerBindings, tenant: BrokerTe
 async function forwardSlackAction(request: Request, env: BrokerBindings) {
   const bytes = await readBoundedRequestBody(request, 64 * 1024);
   if (!bytes) return json({ error: "Slack interaction exceeds 64 KiB." }, 413);
-  let interaction: { team?: { id?: string } };
+  let interaction: { team?: { id?: string }; actions?: Array<{ action_id?: string }> };
   try { interaction = JSON.parse(new URLSearchParams(new TextDecoder().decode(bytes)).get("payload") || ""); }
   catch { return json({ error: "Invalid Slack interaction." }, 400); }
   if (!interaction || typeof interaction.team?.id !== "string") return json({ error: "Slack workspace is required." }, 400);
@@ -399,12 +401,52 @@ async function forwardSlackAction(request: Request, env: BrokerBindings) {
   const config = slackConfig(env, String(tenant.id));
   if (!verifySlackSignature(config.signingSecret, request.headers.get("x-slack-request-timestamp"),
     request.headers.get("x-slack-signature"), new Uint8Array(bytes))) return json({ error: "Invalid Slack signature." }, 401);
+  if (Array.isArray(interaction.actions) && interaction.actions.length === 1 && interaction.actions[0]?.action_id === "slack_regenerate") {
+    return forwardSignedSlack(env, tenant, "agent", { kind: "slack_agent", surface: "interactivity", delivery: slackDelivery(request, bytes) });
+  }
+  return forwardSignedSlack(env, tenant, "actions", { kind: "slack_action", interaction });
+}
+
+/** The tenant path only selects a verifier; signed workspace identity must agree before delivery. */
+async function forwardSlackEvent(request: Request, env: BrokerBindings, tenantId?: string) {
+  const bytes = await readBoundedRequestBody(request, 64 * 1024);
+  if (!bytes) return json({ error: "Slack event exceeds 64 KiB." }, 413);
+  let payload: { type?: unknown; team_id?: unknown; challenge?: unknown };
+  try { payload = JSON.parse(new TextDecoder().decode(bytes)); }
+  catch { return json({ error: "Invalid Slack event." }, 400); }
+  if (!payload || typeof payload !== "object") return json({ error: "Invalid Slack event." }, 400);
+  const challenge = payload.type === "url_verification";
+  if (!challenge && (typeof payload.team_id !== "string" || payload.team_id.length > 200)) return json({ error: "Slack workspace is required." }, 400);
+  const tenant = tenantId
+    ? await first(env.CONTROL_DB, "SELECT id, public_origin FROM broker_tenants WHERE id=? AND active=1", [tenantId])
+    : challenge ? null : await first(env.CONTROL_DB, `SELECT t.id, t.public_origin FROM broker_tenants t
+      JOIN broker_slack_workspaces s ON s.tenant_id=t.id WHERE s.team_id=? AND t.active=1`, [String(payload.team_id)]);
+  if (!tenant && (tenantId || !challenge)) return json({ error: "Slack tenant is not connected." }, 403);
+  const config = slackConfig(env, tenant ? String(tenant.id) : undefined);
+  if (!verifySlackSignature(config.signingSecret, request.headers.get("x-slack-request-timestamp"),
+    request.headers.get("x-slack-signature"), new Uint8Array(bytes))) return json({ error: "Invalid Slack signature." }, 401);
+  if (challenge) {
+    if (typeof payload.challenge !== "string" || !payload.challenge || payload.challenge.length > 1000) return json({ error: "Invalid Slack challenge." }, 400);
+    return json({ challenge: payload.challenge });
+  }
+  const workspace = await first(env.CONTROL_DB, "SELECT tenant_id FROM broker_slack_workspaces WHERE team_id=?", [String(payload.team_id)]);
+  if (workspace?.tenant_id !== tenant!.id) return json({ error: "Slack workspace does not match this tenant." }, 403);
+  return forwardSignedSlack(env, tenant!, "agent", { kind: "slack_agent", surface: "events", delivery: slackDelivery(request, bytes) });
+}
+
+function slackDelivery(request: Request, bytes: ArrayBuffer) {
+  return { body: new TextDecoder().decode(bytes), timestamp: request.headers.get("x-slack-request-timestamp")!,
+    signature: request.headers.get("x-slack-signature")! };
+}
+
+async function forwardSignedSlack(env: BrokerBindings, tenant: Record<string, unknown>,
+  receiver: "actions" | "agent", claims: Record<string, unknown>) {
   const origin = validatedOrigin(String(tenant.public_origin));
   const { privateKey } = await brokerKeys(env);
-  const result = await new SignJWT({ kind: "slack_action", tenantId: tenant.id, interaction })
+  const result = await new SignJWT({ ...claims, tenantId: tenant.id })
     .setProtectedHeader({ alg: "ES256", typ: "JWT" }).setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
     .setAudience(origin).setJti(crypto.randomUUID()).setIssuedAt().setExpirationTime("2m").sign(privateKey);
-  const response = await fetch(`${origin}/api/integrations/broker/slack/actions`, {
+  const response = await fetch(`${origin}/api/integrations/broker/slack/${receiver}`, {
     method: "POST", redirect: "manual", signal: AbortSignal.timeout(2500),
     headers: { "Content-Type": "application/json", ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET ? {
       "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET
@@ -421,7 +463,7 @@ async function slackAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: R
   const config = slackConfig(env, tenant.id);
   const transaction = await createTransaction(env, tenant, "slack", state, actor);
   return json({
-    url: slackAuthorizationUrl(config, `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`, transaction)
+    url: slackAuthorizationUrl(config, `${env.BUGSPRAY_BROKER_PUBLIC_URL}/oauth/slack/callback`, transaction, body.mentions === true)
   });
 }
 

@@ -1,6 +1,7 @@
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
-import { registerSlackActionRoute } from "./slack-action-route.js";
+import { registerSlackRoutes } from "./slack-action-route.js";
+import { createSlackAgentRelay } from "./slack-agent-relay.js";
 import { readFixAgentConfig } from "./fix-agent.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
@@ -1860,7 +1861,10 @@ const slackActions = createSlackFindingActions({
   token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || ""),
   enqueue: async (id) => { setImmediate(() => void slackActions.process(id).catch(error => console.error("Slack action processing failed", error))); }
 });
-registerSlackActionRoute(app, process.env.BUGSPRAY_SLACK_SIGNING_SECRET, slackActions);
+registerSlackRoutes(app, process.env.BUGSPRAY_SLACK_SIGNING_SECRET, slackActions, createSlackAgentRelay({
+  store: createSqliteCatalogStore(db), apiUrl: SLACK_API_URL, eventsUrl: process.env.BUGSPRAY_SLACK_AGENT_EVENTS_URL,
+  token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || "")
+}));
 const slackReconciliation = setInterval(() => void slackActions.reconcile().catch(error => console.error("Slack reconciliation failed", error)), 30_000);
 slackReconciliation.unref();
 app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
@@ -2234,9 +2238,11 @@ app.get("/api/integrations/slack/install", async (req, res, next) => {
     db.prepare(
       "UPDATE settings SET slack_setup_state_hash = ?, slack_setup_state_expires_at = ? WHERE id = 1"
     ).run(hashSlackState(state), Date.now() + SLACK_SETUP_STATE_TTL_MS);
-    res.redirect(302, slackAuthorizationUrl(SLACK_CONFIG, slackRedirectUri(req), state));
+    const mentions = Boolean(process.env.BUGSPRAY_SLACK_AGENT_EVENTS_URL?.trim());
+    const authorizationUrl = slackAuthorizationUrl(SLACK_CONFIG, slackRedirectUri(req), state, mentions);
+    res.redirect(302, authorizationUrl);
   } catch (error) {
-    next(error);
+    return next(error);
   }
 });
 
