@@ -12,6 +12,20 @@ const reference = z.object({ teamId: id, channelId: id, messageTs: id, findingId
 const action = reference.extend({ id, userId: id, kind: z.enum(["fix", "assign", "dismiss"]), reason: z.string().max(3000).optional() });
 type SlackAction = z.infer<typeof action>;
 type MessageReference = z.infer<typeof reference>;
+type SlackMember = { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } };
+
+/** Resolves current Slack identity against this tenant's authoritative membership. */
+export async function requireSlackReviewer({ store, userId, lookupUser }: {
+  store: CatalogStore; userId: string; lookupUser: (id: string) => Promise<{ user?: SlackMember }>;
+}): Promise<FindingActivityActor> {
+  const result = await lookupUser(userId);
+  const email = result.user?.profile?.email?.trim().toLowerCase();
+  const [member] = email ? await store.all("SELECT email, role FROM tenant_memberships WHERE email=? COLLATE NOCASE", [email]) : [];
+  if (!member || result.user?.deleted || result.user?.is_bot || !["owner", "admin", "reviewer"].includes(String(member.role))) {
+    throw new HttpError(403, "Your Slack email must match an active Bug Spray owner, admin, or reviewer account. Ask your workspace owner to check membership.");
+  }
+  return { type: "user", id: String(member.email), name: String(member.email) };
+}
 const terminal = new Set(["fixed", "dismissed", "duplicate"]);
 const fixStateSql = `COALESCE((SELECT r.id || ':' || r.status || ':' || COALESCE(r.pr_url, '')
   FROM finding_fix_runs r WHERE r.finding_id=f.id ORDER BY r.created_at DESC LIMIT 1), '')`;
@@ -46,13 +60,8 @@ export function createSlackFindingActions(deps: SlackActionDependencies) {
   }
 
   async function actor(userId: string) {
-    const result = await call<{ user?: { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } } }>("users.info", new URLSearchParams({ user: userId }));
-    const email = result.user?.profile?.email?.trim().toLowerCase();
-    const [member] = email ? await rows("SELECT email, role FROM tenant_memberships WHERE email=? COLLATE NOCASE", [email]) : [];
-    if (!member || result.user?.deleted || result.user?.is_bot || !["owner", "admin", "reviewer"].includes(String(member.role))) {
-      throw new HttpError(403, "Your Slack email must match an active Bug Spray owner, admin, or reviewer account. Ask your workspace owner to check membership.");
-    }
-    return { type: "user", id: String(member.email), name: String(member.email) } satisfies FindingActivityActor;
+    return requireSlackReviewer({ store: deps.store, userId,
+      lookupUser: id => call("users.info", new URLSearchParams({ user: id })) });
   }
 
   async function ephemeral(input: MessageReference & { userId: string }, text: string) {

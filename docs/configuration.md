@@ -54,6 +54,10 @@ A hosted tenant may use an app created in its own Slack workspace while keeping 
 
 Coordinate step 4 with reconnection: the broker immediately selects the tenant-owned app for OAuth and signature checks, while the saved bot token changes only on successful reconnection. Earlier messages from the shared app will no longer authenticate actions for that tenant. Tenants without their own secret continue using the shared app; a malformed tenant secret fails closed with `tenant_slack_app_config_invalid` and does not affect other tenants. This setup requires no new tenant schema or Access bypass.
 
+### Slack mentions and QA agent
+
+See [Slack agent setup](slack-agent.md) for the opt-in AgentFlow-backed mention integration. It reuses the existing Slack app, tenant membership, and reporting gates. The optional private tenant-manifest field is `slackAgentEventsUrl`; direct deployments use `BUGSPRAY_SLACK_AGENT_EVENTS_URL`. Enabling it adds `app_mentions:read` on Slack reconnect; existing tenants remain disabled until configured and authorized.
+
 ### Slack finding actions and cloud fixes
 
 Enable Interactivity in the Slack app and set its Request URL to `https://<broker-host>/api/integrations/slack/actions` for hosted tenants, or `https://<server-host>/api/integrations/slack/actions` for a direct deployment. Store the app's `BUGSPRAY_SLACK_SIGNING_SECRET` in that broker/server's secret configuration. The hosted broker authenticates Slack and routes by its saved workspace-to-tenant mapping; the receiving tenant verifies the broker's signed assertion. No additional public tenant Access bypass is needed: the broker uses its existing Access service token.
