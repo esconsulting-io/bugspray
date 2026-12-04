@@ -2242,7 +2242,7 @@ app.get("/api/integrations/slack/install", async (req, res, next) => {
     const authorizationUrl = slackAuthorizationUrl(SLACK_CONFIG, slackRedirectUri(req), state, mentions);
     res.redirect(302, authorizationUrl);
   } catch (error) {
-    next(error);
+    return next(error);
   }
 });
 
