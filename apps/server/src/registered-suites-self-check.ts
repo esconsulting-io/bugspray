@@ -231,10 +231,10 @@ for (const move of ["closed", "pushed"] as const) {
   } finally { x.close(); }
 }
 // Work superseded before retiring existed: the sweep retires its stranded check once and marks the row.
+const started = async () => { const x = await harness(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile(); return x; };
 {
-  const x = await harness();
+  const x = await started();
   try {
-    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
     assert.equal(x.state(), "collecting");
     x.db.prepare("UPDATE automatic_pr_work SET state='superseded',reason='candidate_or_eligibility_changed' WHERE pull_request_number=42").run();
     x.github.state.pr.state = "closed";
