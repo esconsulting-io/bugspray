@@ -28,7 +28,7 @@ const linearReader: LinearIssueReader = { issueByKey: async () => ({ identifier:
 
 function world(mode: "shadow" | "enforce") {
   const db = new DatabaseSync(":memory:");
-  for (const file of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0057_merge_risk_heads.sql"]) db.exec(readFileSync(new URL(`../../../migrations/${file}`, import.meta.url), "utf8"));
+  for (const file of ["0049_automatic_pr_work.sql", "0052_automatic_pr_wait_deadline.sql", "0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0057_merge_risk_heads.sql", "0070_merge_risk_finalized.sql"]) db.exec(readFileSync(new URL(`../../../migrations/${file}`, import.meta.url), "utf8"));
   const setMode = (value: string) => db.prepare(`INSERT INTO merge_risk_settings (repository,mode,threshold,allowed_linear_team_keys,version,update_token,updated_by,updated_at)
     VALUES (?,?,30,'[]',1,'t','admin@example.com','2026-11-01T00:00:00.000Z') ON CONFLICT (repository) DO UPDATE SET mode=excluded.mode`).run(repository, value);
   setMode(mode);

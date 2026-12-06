@@ -728,6 +728,7 @@ ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0056_merge_risk_settings.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0057_merge_risk_heads.sql"), "utf8"));
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0070_merge_risk_finalized.sql"), "utf8"));
 // migrations/0058_merge_risk_ai_review_settings.sql, re-runnable.
 ensureColumn("merge_risk_settings", "ai_review", "TEXT CHECK (ai_review IS NULL OR json_valid(ai_review))");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0059_ai_reviews.sql"), "utf8"));
