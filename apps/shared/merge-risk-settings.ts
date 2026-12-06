@@ -23,13 +23,17 @@ export type MergeRiskAreaRule = {
 
 export const AI_REVIEW_MODES = ["off", "shadow", "on"] as const;
 /**
- * off: no AI review. shadow: review each eligible head, record it and publish the "Bugspray / AI review"
- * check (always neutral), but never affect merging, whatever the link. on: the same, and a
- * block_on_critical link applies in enforce mode.
+ * off: no AI review. shadow: review every pull request head after its suites settle, record it, publish the
+ * "Bugspray / AI review" check (always neutral) and show its risk signals on the merge risk check without
+ * counting them, whatever the link. on: the same, and the link applies.
  */
 export type AiReviewMode = (typeof AI_REVIEW_MODES)[number];
-export const AI_REVIEW_LINKS = ["independent", "block_on_critical"] as const;
-/** independent: the review never touches the merge risk score. block_on_critical: a critical finding raises it above the threshold. */
+export const AI_REVIEW_LINKS = ["independent", "block_on_critical", "score_signals"] as const;
+/**
+ * independent: the review never touches the merge risk score. block_on_critical: a critical finding raises it
+ * above the threshold (enforce mode). score_signals: that, and the review's risk signals raise the score's
+ * impact and floor in every merge risk mode, so the published score is the one enforce would use.
+ */
 export type AiReviewLink = (typeof AI_REVIEW_LINKS)[number];
 
 export type AiReviewSettings = {
@@ -84,7 +88,12 @@ export function defaultMergeRiskSettings(): MergeRiskSettings {
  * score, in a repository whose merge risk actually merges (enforce). Shadow, on either side, never links.
  */
 export function aiReviewLinkApplies(settings: Pick<MergeRiskSettings, "mode" | "aiReview">) {
-  return settings.mode === "enforce" && settings.aiReview.mode === "on" && settings.aiReview.link === "block_on_critical";
+  return settings.mode === "enforce" && settings.aiReview.mode === "on" && settings.aiReview.link !== "independent";
+}
+
+/** Whether the review's risk signals count in the score (else they are shown at zero points). */
+export function aiReviewSignalsApply(settings: Pick<MergeRiskSettings, "mode" | "aiReview">) {
+  return settings.mode !== "off" && settings.aiReview.mode === "on" && settings.aiReview.link === "score_signals";
 }
 
 /** The registry's GitHub full-name rule: case-insensitive, so stored and compared lowercased. */

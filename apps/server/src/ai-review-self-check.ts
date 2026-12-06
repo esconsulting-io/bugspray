@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DEFAULT_MERGE_RISK_SETTINGS } from "../../shared/merge-risk-settings.js";
 import {
+  aiReviewSignalRaises, aiReviewSignalShadowReasons, validateAiRiskSignals,
   AI_REVIEW_DAILY_CAP_PER_TENANT,
   AI_REVIEW_DEFAULT_MODELS,
   AI_REVIEW_MAX_OUTPUT_TOKENS,
@@ -230,3 +231,24 @@ assert.equal(aiReviewAwaited({ ...linked, mode: "shadow" }, null), false);
 assert.equal(aiReviewAwaited(DEFAULT_MERGE_RISK_SETTINGS, null), false);
 
 console.log("AI review self-check passed: provider validation, finding validation, verdict recompute, tiering, render, raise and link");
+
+// Risk signals: anchored to a reviewed line, one per kind, and only ever raising the score.
+{
+  const plan = { kind: "review" as const, tier: "small" as const, stripped: [], files: [{ path: "src/a.ts", status: "modified", lines: new Set([3, 4]) }] } as unknown as Parameters<typeof validateAiRiskSignals>[1];
+  const kept = validateAiRiskSignals([
+    { kind: "concurrency", path: "src/a.ts", line: 4, reason: "Drops the lock." },
+    { kind: "auth_access", path: "src/a.ts", line: 3, reason: "Skips the tenant check." },
+    { kind: "auth_access", path: "src/a.ts", line: 4, reason: "Second of the same kind." },
+    { kind: "payments", path: "src/b.ts", line: 3, reason: "Not a reviewed file." }
+  ], plan);
+  assert.deepEqual(kept.map(s => [s.kind, s.line]), [["auth_access", 3], ["concurrency", 4]], "anchored, first per kind, in kind order");
+  const raises = aiReviewSignalRaises({ status: "reviewed", signals: kept });
+  assert.deepEqual(raises.map(r => [r.signal, r.impact, r.floor]), [["ai:auth_access", 60, 50], ["ai:concurrency", 40, undefined]]);
+  assert.deepEqual(aiReviewSignalRaises({ status: "failed" }), []);
+  const base = computeMergeRisk({ files: [{ path: "src/a.ts", status: "modified", additions: 5, deletions: 0 }], suites: { state: "passed" }, coverage: [{ path: "src/a.ts", changedLines: 5, coveredChangedLines: 5 }] });
+  const raised = computeMergeRisk({ files: [{ path: "src/a.ts", status: "modified", additions: 5, deletions: 0 }], suites: { state: "passed" }, coverage: [{ path: "src/a.ts", changedLines: 5, coveredChangedLines: 5 }], raises });
+  assert.ok(base.score < 50 && raised.score === 50, `a well-tested change the model flags as auth is high risk (${base.score} -> ${raised.score})`);
+  const shadow = aiReviewSignalShadowReasons({ status: "reviewed", signals: [{ kind: "data_change", path: "src/a.ts", line: 3, reason: "Rewrites\nkeys\u0007." }] });
+  assert.deepEqual(shadow.map(r => [r.signal, r.points, r.evidence]), [["ai:data_change:not_counted", 0, "src/a.ts:3 Rewrites keys ."]], "model text is flattened to plain evidence");
+  console.log("AI review risk signals verified");
+}

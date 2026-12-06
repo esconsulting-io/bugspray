@@ -25,12 +25,12 @@ const linearReader: LinearIssueReader = { issueByKey: async () => ({ identifier:
 const file = "apps/web/src/export.tsx";
 const patch = "@@ -0,0 +1,3 @@\n+const a = 1;\n+export function f(x) { return x.y; }\n+export default f;";
 const critical = { severity: "critical", path: file, line: 2, title: "Null dereference", body: "x may be undefined here." } as const;
-const answer = (findings: object[]) => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ summary: "Checked.", risk: 40, riskReason: "Touches a shared helper.", verdict: "concerns", findings }) } }],
+const answer = (findings: object[], riskSignals: object[] = []) => ({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ summary: "Checked.", risk: 40, riskReason: "Touches a shared helper.", verdict: "concerns", riskSignals, findings }) } }],
   usage: { prompt_tokens: 900, completion_tokens: 60, total_tokens: 960 } });
 
 function world(options: { mode?: MergeRiskMode; aiReview?: AiReviewSettings; planned?: boolean; ai?: boolean; dailyCap?: number; rescoreFails?: boolean } = {}) {
   const db = new DatabaseSync(":memory:");
-  for (const migration of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0058_merge_risk_ai_review_settings.sql", "0059_ai_reviews.sql", "0060_ai_review_claims.sql", "0061_ai_review_risk.sql", "0049_automatic_pr_work.sql", "0052_automatic_pr_wait_deadline.sql", "0070_merge_risk_finalized.sql"]) {
+  for (const migration of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0058_merge_risk_ai_review_settings.sql", "0059_ai_reviews.sql", "0060_ai_review_claims.sql", "0061_ai_review_risk.sql", "0049_automatic_pr_work.sql", "0052_automatic_pr_wait_deadline.sql", "0070_merge_risk_finalized.sql", "0071_ai_review_signals.sql"]) {
     db.exec(readFileSync(new URL(`../../../migrations/${migration}`, import.meta.url), "utf8"));
   }
   db.prepare(`INSERT INTO merge_risk_settings (repository,mode,threshold,allowed_linear_team_keys,ai_review,version,update_token,updated_by,updated_at)
@@ -83,15 +83,48 @@ const warnings: unknown[][] = [], warn = console.warn, info = console.info;
 console.warn = (...args: unknown[]) => { warnings.push(args); };
 console.info = () => {};
 try {
-  // 1. No valid planned ticket: merge risk queues nothing, and a stray message reviews nothing.
+  // 1. No valid planned ticket: the head is reviewed all the same, and the review never makes it eligible.
   {
     const w = world({ planned: false });
     await w.mergeRisk.onSuitesPublished(42, candidate, "passed");
     assert.equal(w.completed()[0].ticket.status, "missing_key");
-    assert.deepEqual(w.queued, [], "an unplanned head is not queued");
-    assert.equal(await w.runner.run(42, candidate), "not_planned");
-    assert.deepEqual([w.models.length, w.published.length], [0, 0]);
-    assert.equal(await w.runner.run(42, elsewhere), "not_planned", "nor is a head merge risk never scored");
+    assert.deepEqual(w.queued, [`42:${candidate}`], "an unplanned head is queued for review");
+    assert.equal(await w.runner.run(42, candidate), "reviewed");
+    assert.equal(w.models.length, 1);
+    assert.equal(w.completed().at(-1)?.eligibility.failedGate, "planned_ticket", "the re-score keeps it out of auto-merge");
+    assert.equal(await w.runner.run(42, elsewhere), "not_scored", "a head merge risk never scored is not reviewed");
+  }
+
+  // 1b. Risk signals: shown at zero points by default; counted with score_signals, and only ever raising the score.
+  {
+    const signal = { kind: "auth_access", path: file, line: 2, reason: "Reads the tenant from the request body instead of the session." };
+    const unanchored = { kind: "payments", path: file, line: 99, reason: "Not a line of this diff." };
+    const shadow = world();
+    shadow.state.answer = answer([], [signal, unanchored]);
+    await shadow.mergeRisk.onSuitesPublished(42, candidate, "passed");
+    const before = shadow.completed().at(-1)!.result.score;
+    assert.equal(await shadow.runner.run(42, candidate), "reviewed");
+    const shown = shadow.completed().at(-1)!;
+    assert.equal(shown.result.score, before, "uncounted signals leave the score alone");
+    assert.deepEqual(shown.result.reasons.filter(r => r.signal.startsWith("ai:")).map(r => [r.signal, r.points]), [["ai:auth_access:not_counted", 0]], "only the anchored signal is shown");
+    assert.deepEqual((await shadow.read())?.signals, [signal], "the review stores its anchored signals");
+
+    const scored = world({ aiReview: { mode: "on", link: "score_signals" } });
+    scored.state.answer = answer([], [signal]);
+    await scored.mergeRisk.onSuitesPublished(42, candidate, "passed");
+    assert.equal(await scored.runner.run(42, candidate), "reviewed");
+    const counted = scored.completed().at(-1)!;
+    assert.ok(counted.result.score >= 50, `a counted auth signal makes the change high risk (${counted.result.score})`);
+    assert.ok(counted.result.reasons.some(r => r.signal === "raise:ai:auth_access" || r.signal === "floor:raise:ai:auth_access"));
+    assert.equal(counted.result.reasons.reduce((sum, r) => sum + r.points, 0), counted.result.score, "reasons still sum to the score");
+    // Enforce with an unlinked review: showing its signals republishes the check but never merges again.
+    const enforced = world({ mode: "enforce", aiReview: { mode: "shadow", link: "independent" } });
+    enforced.state.answer = answer([], [signal]);
+    await enforced.mergeRisk.onSuitesPublished(42, candidate, "passed");
+    const merges = enforced.merges(), shownBefore = enforced.completed().length;
+    assert.equal(await enforced.runner.run(42, candidate), "reviewed");
+    assert.equal(enforced.completed().length, shownBefore + 1, "the signals are shown");
+    assert.equal(enforced.merges(), merges, "a display-only republish requests no merge");
   }
 
   // 2. AI review off: nothing queued, nothing run.
@@ -242,4 +275,4 @@ try {
   }
 } finally { console.warn = warn; console.info = info; }
 
-console.log("AI review runtime self-check passed: planned-only queueing, off/shadow/on, published shadow check, daily cap, missing AI binding, idempotent redelivery, failed retry, one claim per head, linked raise, wait and re-score");
+console.log("AI review runtime self-check passed: every scored head queued (planned or not), risk signals shown or counted (raise only, display-only republish never merges), off/shadow/on, published shadow check, daily cap, missing AI binding, idempotent redelivery, failed retry, one claim per head, linked raise, wait and re-score");

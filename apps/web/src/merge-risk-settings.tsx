@@ -28,13 +28,14 @@ export const mergeRiskModeOptions: ReadonlyArray<{ value: MergeRiskMode; label: 
 
 export const aiReviewModeOptions: ReadonlyArray<{ value: AiReviewMode; label: string; description: string }> = [
   { value: "off", label: "Off", description: "No model review." },
-  { value: "shadow", label: "Shadow", description: "Post a “Bugspray / AI review” check on each pull request with a planned ticket. It is always neutral and never affects merging." },
-  { value: "on", label: "On", description: "Post the same check, and let “Block on critical” hold auto-merge in enforce mode." }
+  { value: "shadow", label: "Shadow", description: "Post a “Bugspray / AI review” check on every pull request and show its risk signals on the merge risk check without counting them. It never affects merging." },
+  { value: "on", label: "On", description: "Post the same check, and apply the link below." }
 ];
 
 export const aiReviewLinkOptions: ReadonlyArray<{ value: AiReviewLink; label: string; description: string }> = [
   { value: "independent", label: "Independent", description: "The review never changes the merge risk score." },
-  { value: "block_on_critical", label: "Block on critical", description: "In enforce mode with the review on, a critical finding lifts the score above the threshold so a human decides." }
+  { value: "block_on_critical", label: "Block on critical", description: "In enforce mode with the review on, a critical finding lifts the score above the threshold so a human decides." },
+  { value: "score_signals", label: "Score risk signals", description: "Block on critical, and the review's risk signals (auth, data, payments, deploy, contract, concurrency changes the path rules missed) raise the merge risk score. They can only raise it." }
 ];
 
 export type MergeRiskDraft = {

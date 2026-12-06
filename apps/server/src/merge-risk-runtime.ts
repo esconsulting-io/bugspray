@@ -11,9 +11,9 @@ import { MERGE_RISK_OVERRIDE_POLL_MS, MERGE_RISK_RETRY_INTERVAL_MS, MERGE_RISK_S
 import type { MergeRiskMergeActions } from "./merge-risk-merge.js";
 import { verifyPlannedTicket, type LinearIssueReader, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
-import { aiReviewAwaited, aiReviewRaise } from "./ai-review.js";
+import { aiReviewAwaited, aiReviewRaise, aiReviewSignalRaises, aiReviewSignalShadowReasons } from "./ai-review.js";
 import type { AiReviewStore } from "./ai-review-store.js";
-import { aiReviewLinkApplies } from "../../shared/merge-risk-settings.js";
+import { aiReviewLinkApplies, aiReviewSignalsApply } from "../../shared/merge-risk-settings.js";
 
 // The tenant side of the "Bugspray / merge risk" check. It follows the registered-suites check: while the
 // suites run the check is in progress with no score; once they settle it completes with one score. It is
@@ -121,22 +121,27 @@ export function createMergeRiskPublisher(options: {
     return details.number === pr && details.state === "open" && details.head.sha === candidate;
   }
 
-  /** The head's AI review, when one can matter: requested (any mode but off) and only for a valid planned ticket. */
-  async function readAiReview(pr: number, candidate: string, settings: Settings, ticket: PlannedTicketResult) {
-    if (settings.aiReview.mode === "off" || ticket.status !== "valid" || !options.aiReviews) return null;
+  /**
+   * The head's AI review, whenever the review is on or in shadow. Every pull request is reviewed, planned or
+   * not: its signals are measured against outcomes before they move a score, and a review is cheap beside a
+   * missed auth change. Only auto-merge stays limited to planned tickets.
+   */
+  async function readAiReview(pr: number, candidate: string, settings: Settings) {
+    if (settings.aiReview.mode === "off" || !options.aiReviews) return null;
     return options.aiReviews.read(repository, pr, candidate);
   }
 
   /** Queues the head's one AI review; a head already reviewed (or not reviewable) is not queued again. Best-effort. */
-  async function requestAiReview(pr: number, candidate: string, settings: Settings, ticket: PlannedTicketResult, review: Awaited<ReturnType<typeof readAiReview>>) {
-    if (settings.aiReview.mode === "off" || ticket.status !== "valid" || !options.requestAiReview || (review && review.status !== "failed")) return;
+  async function requestAiReview(pr: number, candidate: string, settings: Settings, review: Awaited<ReturnType<typeof readAiReview>>) {
+    if (settings.aiReview.mode === "off" || !options.requestAiReview || (review && review.status !== "failed")) return;
     try { await options.requestAiReview(pr, candidate); }
     catch (error) { console.warn("AI review not requested", { kind: "ai_review_request_failed", pr, cause: failureCode(error) }); }
   }
 
   type Settings = Awaited<ReturnType<typeof readMergeRiskSettings>>;
   type Coverage = Awaited<ReturnType<typeof readCoverage>>;
-  async function complete(pr: number, candidate: string, suites: "passed" | "failed", settings: Settings, signal: AbortSignal, preread?: Coverage, preticket?: PlannedTicketResult) {
+  /** `displayOnly`: republish the score (e.g. with a review's uncounted signals) without merging or reading an override. */
+  async function complete(pr: number, candidate: string, suites: "passed" | "failed", settings: Settings, signal: AbortSignal, preread?: Coverage, preticket?: PlannedTicketResult, displayOnly = false) {
     const details = mergeRiskPrSchema.parse(await actions({ kind: "pr", pr }, signal));
     if (details.number !== pr || details.head.sha !== candidate) throw new Error("merge_risk_pr_not_current");
     // Test evidence only earns credit behind passed suites, so a failed run reads none of it.
@@ -148,10 +153,13 @@ export function createMergeRiskPublisher(options: {
         { allowedTeamKeys: settings.allowedLinearTeamKeys, signal }),
       passed ? (preread ?? readCoverage(pr, candidate, signal)) : null
     ]);
-    // Linked mode only: a critical finding raises the score above the threshold, and no completed review yet holds auto-merge.
-    const review = await readAiReview(pr, candidate, settings, ticket);
+    // Linked mode: a critical finding raises the score above the threshold, and no completed review yet holds auto-merge.
+    // score_signals: the review's risk signals raise impact and floor too; otherwise they are shown at zero points.
+    const review = await readAiReview(pr, candidate, settings);
     const linked = aiReviewLinkApplies(settings);
-    const raise = linked && review ? aiReviewRaise(review, settings.threshold) : null;
+    const critical = linked && review ? aiReviewRaise(review, settings.threshold) : null;
+    const signalRaises = review && aiReviewSignalsApply(settings) ? aiReviewSignalRaises(review) : [];
+    const raises = [...(critical ? [critical] : []), ...signalRaises];
     const awaited = linked && ticket.status === "valid" && aiReviewAwaited(settings, review);
     const route = passed ? await readRouteImpact(pr, candidate, files) : null;
     const computed = computeMergeRisk({
@@ -160,20 +168,22 @@ export function createMergeRiskPublisher(options: {
       coverage: coverage?.coverage ?? null,
       routeImpact: route?.routeImpact ?? null,
       areaRules: settings.areaRules ?? undefined,
-      ...(raise ? { raises: [raise] } : {})
+      ...(raises.length ? { raises } : {})
     });
     // A 0-point reason says why coverage earned nothing when it was there to read but could not be.
-    const result = coverage?.cause ? withReason(computed, { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${coverage.cause}`, points: 0 }) : computed;
+    let result = coverage?.cause ? withReason(computed, { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${coverage.cause}`, points: 0 }) : computed;
+    if (review && !signalRaises.length) for (const reason of aiReviewSignalShadowReasons(review)) result = withReason(result, reason);
     const tests = coverage && route ? { routeImpact: route.source, coverage: coverage.source } : undefined;
     const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false, aiReviewAwaited: awaited });
     // Publishes the check, applying a human override to the threshold gate, and in enforce mode requests the merge.
-    // A head merged or closed meanwhile is still scored, but nothing is merged or overridden for it.
-    const decided = await publishMergeRiskDecision({ actions, autoMerge: details.state === "open" ? options.autoMerge : undefined, signal, check: { kind: "merge-risk-check", pr, candidate, state: "completed",
+    // A head merged or closed meanwhile is still scored, but nothing is merged or overridden for it; nor on a display-only republish.
+    const decided = await publishMergeRiskDecision({ actions, autoMerge: !displayOnly && details.state === "open" ? options.autoMerge : undefined, signal, check: { kind: "merge-risk-check", pr, candidate, state: "completed",
       mode: settings.mode === "enforce" ? "enforce" : "shadow", threshold: settings.threshold, suites, result: mergeRiskResultForCheck(result), eligibility,
       ticket: mergeRiskTicketForCheck(ticket), files: { scored: files.length, truncated }, ...(tests ? { tests } : {}), ...(awaited ? { aiReviewAwaited: true as const } : {}) } });
-    await remember(pr, () => heads.record(decided.check, decided.outcome));
+    // A display-only republish keeps the recorded decision (and any auto-merge outcome) as it was.
+    if (!displayOnly) await remember(pr, () => heads.record(decided.check, decided.outcome));
     // After the head is recorded: the review reads the ticket verdict from that row.
-    await requestAiReview(pr, candidate, settings, ticket, review);
+    await requestAiReview(pr, candidate, settings, review);
   }
 
   async function publish(pr: number, candidate: string, state: MergeRiskSuitesState) {
@@ -220,17 +230,24 @@ export function createMergeRiskPublisher(options: {
   }
 
   // The review finished after the score: the same publisher path runs with the stored suites state and the
-  // ticket verdict already published, now reading the review. Only linked mode lets a review change the
-  // decision, so only linked mode re-scores.
+  // ticket verdict already published, now reading the review, so its signals reach the check (counted with
+  // score_signals, shown at zero points otherwise) and a linked review applies its raise or releases its wait.
   async function rescoreAiReview(pr: number, candidate: string): Promise<MergeRiskRescore> {
     const signal = budget();
     const settings = await readMergeRiskSettings(store, repository);
     if (settings.mode === "off") return "off";
-    if (!aiReviewLinkApplies(settings)) return "not_waiting";
+    if (settings.aiReview.mode === "off") return "not_waiting";
+    const linked = aiReviewLinkApplies(settings);
+    // Unlinked, a review changes the check only when it has signals to show (or count, with score_signals);
+    // that republish never merges: the decision it shows is the one already published.
+    if (!linked) {
+      const review = await options.aiReviews?.read(repository, pr, candidate);
+      if (!review || review.status !== "reviewed" || review.signals.length === 0) return "not_waiting";
+    }
     const head = await heads.read(pr, candidate);
     if (!head) return "not_waiting";
     if (!await currentHead(pr, candidate, signal)) { await heads.forget(pr, candidate); return "not_current"; }
-    await complete(pr, candidate, head.suites, settings, signal, undefined, head.check.ticket);
+    await complete(pr, candidate, head.suites, settings, signal, undefined, head.check.ticket, !linked);
     return "rescored";
   }
 
