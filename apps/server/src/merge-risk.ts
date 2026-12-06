@@ -74,11 +74,21 @@ export type MergeRiskResult = {
   reasons: MergeRiskReason[];
 };
 
-// Shared prefix for areas whose names also show up in documentation and tests: an `auth.md` or
-// `session.test.ts` cannot change shipped behaviour, so it must not inherit the area's weight.
-// Lockfiles, Dockerfiles and workflows need no such guard; their names are unambiguous.
+// Shared prefix for areas whose names also show up in documentation, tests, examples and vendored
+// archives: an `auth.md`, a `session.test.ts`, a Python `tests/unit/test_runtime_auth.py`, an
+// `.env.sample` or a load-test fixture cannot change shipped behaviour, so it must not inherit the
+// area's weight. A backtest over 300 merged agentflow PRs found these alone put `area:auth` on a
+// quarter of them. Lockfiles, Dockerfiles and workflows need no such guard; their names are unambiguous.
 const NOT_DOCS_OR_TESTS =
-  "^(?!.*(\\.mdx?$|\\.(spec|test)\\.|[-.]self-check\\.|(^|/)(__tests__|__mocks__|docs|e2e|cypress)/))";
+  "^(?!.*(\\.mdx?$|\\.(spec|test)\\.|[-.]self-check\\.|(^|/)(__tests__|__mocks__|docs|e2e|cypress|tests?|benchmarks?|fixtures?|vendor)/|" +
+  "(^|/)(test_[^/]*|[^/]*_test|conftest)\\.py$|\\.(example|sample|template)$|\\.tgz$))";
+
+/**
+ * The floor every high-risk area keeps however well tested: above any auto-merge threshold a repository
+ * should run with, so "high risk" always means a human reads it. Ordinary changes have no floor and land
+ * wherever impact and test evidence put them.
+ */
+export const HIGH_RISK_FLOOR = 50;
 
 /**
  * Sensitive areas, matched against every changed path (and a rename's previous path). Every
@@ -94,21 +104,28 @@ export const DEFAULT_MERGE_RISK_AREA_RULES: MergeRiskAreaRule[] = [
     // Above any sensible auto-merge threshold on purpose: a schema migration is one-way once it
     // has run against production data, and a passing suite against a fresh database says nothing
     // about the rows already there.
-    floor: 50,
+    floor: HIGH_RISK_FLOOR,
     reason: "Schema migrations are one-way once applied to production data.",
   },
   {
     id: "auth",
     pattern:
       NOT_DOCS_OR_TESTS +
-      ".*((^|/)\\.env(\\.[^/]*)?$|(auth|oauth|permission|session|access|rbac|acl|login|password|credential|secret|token)[^/]*$)",
+      // `auth` and `authorization`, but not `author`/`authoring` (agents that author resources); `token` but not `tokenizer`; a
+      // bare `session` is a chat or runtime session far more often than a sign-in one, so only its
+      // cookie, token and store forms count.
+      ".*((^|/)\\.env(\\.[^/]*)?$|(auth(?!or(?!i[sz]))|oauth|permission|sessions?[-_](cookie|token|store)|access|rbac|acl|login|password|credential|secret|token(?!iz))[^/]*$)",
     impact: 60,
+    floor: HIGH_RISK_FLOOR,
     reason: "Authentication, authorization, tenant access and secrets decide who can see or do what.",
   },
   {
     id: "payments",
-    pattern: NOT_DOCS_OR_TESTS + ".*(billing|payment|invoice|checkout|stripe|subscription|pricing|refund|payout)",
+    // Not `checkout`: in these repositories it is a git checkout or a prompt-preparation checkout far more
+    // often than a payment one, and a real payment checkout sits beside billing, payment or stripe code.
+    pattern: NOT_DOCS_OR_TESTS + ".*(billing|payment|invoice|stripe|subscription|pricing|refund|payout)",
     impact: 60,
+    floor: HIGH_RISK_FLOOR,
     reason: "Billing and payment code moves money; mistakes reach customers' accounts.",
   },
   {
@@ -117,6 +134,7 @@ export const DEFAULT_MERGE_RISK_AREA_RULES: MergeRiskAreaRule[] = [
     // taxonomy; one that deploys or publishes decides what reaches production.
     pattern: "^\\.github/workflows/[^/]*(deploy|release|publish|production)[^/]*\\.ya?ml$",
     impact: 55,
+    floor: HIGH_RISK_FLOOR,
     reason: "Release and deploy workflows decide what reaches production.",
   },
   {
@@ -135,12 +153,16 @@ export const DEFAULT_MERGE_RISK_AREA_RULES: MergeRiskAreaRule[] = [
       "(^|/)(infra|infrastructure|terraform|deploy|deployment|charts?|helm|k8s)/|\\.tf$|" +
       "(^|/)(Dockerfile[^/]*|docker-compose[^/]*\\.ya?ml|compose\\.ya?ml|wrangler\\.(jsonc?|toml)|fly\\.toml|vercel\\.json|netlify\\.toml|Procfile)$",
     impact: 50,
+    floor: HIGH_RISK_FLOOR,
     reason: "Infrastructure and deploy configuration change what every route runs on.",
   },
   {
     id: "dependencies",
     pattern: "(^|/)(package\\.json|pnpm-lock\\.yaml|pnpm-workspace\\.yaml|package-lock\\.json|npm-shrinkwrap\\.json|yarn\\.lock|bun\\.lockb?|\\.npmrc|\\.nvmrc)$",
     impact: 40,
+    // High risk too: the backtest found dependency changes in 72% of bugspray's PRs that needed a quick fix
+    // against 30% of the rest, the strongest single signal there.
+    floor: HIGH_RISK_FLOOR,
     reason: "Dependency manifests and lockfiles change code that nobody in the diff wrote.",
   },
 ];
@@ -458,6 +480,17 @@ function signed(points: number): string {
   return points > 0 ? `+${points}` : String(points);
 }
 
+/**
+ * The band a reader sees beside the number. high: at or above HIGH_RISK_FLOOR, which every high-risk area
+ * reaches, so a human always reads it. low: at or under the repository's auto-merge threshold. medium: between,
+ * an ordinary change with too little test evidence or too much breadth to merge on its own. Without a
+ * threshold, everything under the high band is low.
+ */
+export function mergeRiskBand(score: number, threshold?: number): "low" | "medium" | "high" {
+  if (score >= HIGH_RISK_FLOOR) return "high";
+  return threshold === undefined || score <= threshold ? "low" : "medium";
+}
+
 export function renderMergeRiskCheck(
   result: MergeRiskResult,
   eligibility: MergeRiskEligibility,
@@ -469,7 +502,7 @@ export function renderMergeRiskCheck(
     ? `eligible for auto-merge${opts.override && threshold !== undefined && result.score > threshold ? " (human override)" : ""}`
     : eligibility.failedGate === "ai_review" ? GATE_LABEL.ai_review
     : `needs human review: ${eligibility.failedGate === "threshold" && threshold !== undefined ? `score above threshold ${threshold}` : GATE_LABEL[eligibility.failedGate ?? "threshold"]}`;
-  const title = `Merge risk ${result.score}/100 · ${verdict}`.slice(0, CHECK_TITLE_MAX);
+  const title = `Merge risk ${result.score}/100 (${mergeRiskBand(result.score, threshold)}) · ${verdict}`.slice(0, CHECK_TITLE_MAX);
 
   const summary = [
     `**Merge risk ${result.score}/100** = max(floor ${result.floor}, round(impact ${result.impact} × (1 − test confidence ${Math.round(result.testConfidence * 100)}%)))`,
