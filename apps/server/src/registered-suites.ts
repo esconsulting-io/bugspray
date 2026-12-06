@@ -9,6 +9,7 @@ import type { AutomaticPrCheckDetail, AutomaticPrFailure } from "./automatic-pr-
 import { actionsId as id, concludeSupersededSuiteCheck, equal, githubRepositoryClient, latestRunsByTitle, publishSuiteCheck, repositoryReadOperations, suiteCheckRequest, verifiedAttestation, suiteCheckOperationSchema, suiteCheckPermissions, SUITE_RETIRE_CAUSES, type SuiteRetireCause } from "./github-suite-actions.js";
 import { ResponseReadLimitError } from "./github-actions-artifact.js";
 import { recordsBrokerOperationMs } from "./records-ci-timing.js";
+import { createPassReads } from "./pass-reads.js";
 import { planningDigest } from "./suite-planning.js";
 import { suiteCiRequestId } from "./suite-ci.js";
 
@@ -160,10 +161,15 @@ export function registeredSuiteTarget(policy: RegisteredSuitesPolicy): Registere
   return { repositoryId: policy.repositoryId, repository: policy.scope.repository, workflow: policy.runner.workflow, ref: policy.runner.ref };
 }
 
+// Read sharing per evaluation pass (see pass-reads.ts): collecting a finished run used to take about two minutes of
+// repeated serial broker reads (4 MiB run listings, artifacts, PR, main). Comparisons of two commits never change.
+const passReads = createPassReads({ evidence: ["runs", "artifacts", "artifact", "compare"], head: ["main", "pr"], neutral: ["main", "pr", "run", "open-prs"] });
+const { firstHand } = passReads;
+
 // Tenant-side provider for any repository: same flow, ledger and check as the Syncly pilot, with the
 // candidate checkout as the environment and the repository's own workflow as the runner.
 export function createRegisteredSuitesProvider(options: { policy: RegisteredSuitesPolicy; actions: RegisteredSuiteActions; now?: () => number; signal?: AbortSignal; reportUrl?: (pr: number, candidate: string) => string | undefined }) {
-  const policy = registeredSuitesPolicySchema.parse(options.policy), actions = options.actions, now = options.now ?? Date.now, target = registeredSuiteTarget(policy);
+  const policy = registeredSuitesPolicySchema.parse(options.policy), actions = passReads.shared(options.actions) as RegisteredSuiteActions, now = options.now ?? Date.now, target = registeredSuiteTarget(policy);
   const signal = () => AbortSignal.any([AbortSignal.timeout(15000), ...(options.signal ? [options.signal] : [])]);
   const operationSignal = (operation: { kind: string; state?: string }) => AbortSignal.any([AbortSignal.timeout(recordsBrokerOperationMs(operation)), ...(options.signal ? [options.signal] : [])]);
   async function main() { return z.object({ object: z.object({ sha }) }).parse(await actions({ kind: "main" }, signal())).object.sha; }
@@ -199,11 +205,13 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
   }
   /** Success is only ever published from a current, trusted, fully passed result for this request. */
   async function requireFullPass(request: SuiteCiRequest | undefined) {
+    firstHand();
     const json = request ? await readResult(request) : null;
     const outcomes = json ? suiteCiResultSchema.parse(JSON.parse(json)).outcomes : [];
     if (!request || !json || request.suiteIds.some(id => !outcomes.some(o => o.suiteId === id && o.status === "passed"))) throw new Error("standing_full_pass_required");
   }
   const provider = {
+    pass: passReads.pass,
     triggerActions: policy.allowedEventActions,
     async readPolicy() { return { policy, runnerCommit: await main() }; },
     readPr: (pr: number) => actions({ kind: "pr", pr }, signal()),
@@ -239,7 +247,7 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
     },
     async attest(request: SuiteCiRequest) { await verify(request); return verifiedAttestation(request, now()); },
     transport: {
-      dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { const value = await verify(request); callerSignal.throwIfAborted();
+      dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { firstHand(); const value = await verify(request); callerSignal.throwIfAborted();
         await actions({ kind: "dispatch-registered", request, authorization: { kind: "registered-suites", ...value.authorization } }, AbortSignal.any([callerSignal, operationSignal({ kind: "dispatch-registered" })])); },
       readResult
     }

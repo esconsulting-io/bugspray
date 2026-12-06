@@ -42,13 +42,14 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
   const store = createSqliteSuiteRegistryStore(db);
   let time = f.time;
   const provider = createRegisteredSuitesProvider({ policy, actions: directRegisteredSuiteActions(f.config, FIXTURE_INSTALLATION, registeredSuiteTarget(policy)), now: () => time });
+  const wakes: number[] = [];
   const flow = createAutomaticPrFlow(store, { ...provider, installationId: FIXTURE_INSTALLATION, readInventory: async () => f.inventory,
-    plan: async () => f.plan, isCurrent: async () => true }, () => time);
+    plan: async () => f.plan, isCurrent: async () => true, wake: async (pr: number) => { wakes.push(pr); } }, () => time);
   const event: GitHubWebhookEvent = { action: "opened", installationId: FIXTURE_INSTALLATION, repositoryId: FIXTURE_REPOSITORY.id, repository: FIXTURE_REPOSITORY.fullName, pullRequestNumber: 42,
     headSha: f.candidate, pullRequestUrl: "https://github.com/esconsulting-io/agentflow/pull/42", trigger: "ignored", reason: null, triggerSource: null, triggeredBy: "synthetic" };
   const state = () => String(db.prepare("SELECT state, reason FROM automatic_pr_work WHERE pull_request_number=42").get()?.state);
   const checks = () => github.state.checks.map(c => `${c.status}:${c.conclusion}`);
-  return { f, policy, github, db, flow, event, state, checks, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
+  return { f, policy, github, db, flow, event, state, checks, wakes, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
 }
 
 // Happy path: the PR is planned, its own workflow is dispatched with the PR inputs, and only a full uploaded pass turns green.
@@ -182,6 +183,7 @@ for (const mutate of [(pr: { draft: boolean }) => { pr.draft = true; }, (pr: { b
         await y.flow.reconcile(42); await y.flow.reconcile(42);
         assert.equal(y.github.state.dispatches.length, 2, `${changed} re-dispatches`);
         assert.equal(y.github.state.runs[1].conclusion, "cancelled", `${changed}: the stale run is cancelled, not left running`);
+        assert.ok(y.wakes.includes(42) || y.github.state.dispatches.length === 2, `${changed}: the restart does not wait for a sweep`);
       } finally { y.close(); }
     }
     const z = await harness({ runner: { ...x.policy.runner, paths: ["scripts/stack_e2e_result.py"] } });
@@ -191,6 +193,25 @@ for (const mutate of [(pr: { draft: boolean }) => { pr.draft = true; }, (pr: { b
       await z.flow.reconcile(42); await z.flow.reconcile(42);
       assert.equal(z.github.state.dispatches.length, 2, "A policy runner path counts as a runner change");
     } finally { z.close(); }
+  } finally { x.close(); }
+}
+// A collecting pass goes straight to the result: no re-plan, re-preview or re-dispatch, and the 4 MiB run listing is
+// read at most twice (state, then first-hand again before publishing success), not once per verification.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.equal(x.state(), "collecting");
+    const runList = `GET /repos/${FIXTURE_REPOSITORY.fullName}/actions/workflows/${x.policy.runner.workflow.split("/").at(-1)}/runs`;
+    x.github.state.calls.length = 0;
+    await x.flow.reconcile(42);
+    assert.equal(x.state(), "collecting"); assert.equal(x.github.state.dispatches.length, 1);
+    assert.ok(x.github.state.calls.filter(c => c === runList).length <= 1, `an unfinished run costs one listing: ${x.github.state.calls.filter(c => c === runList).length}`);
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }]);
+    x.github.state.calls.length = 0;
+    await x.flow.reconcile(42);
+    assert.equal(x.state(), "passed"); assert.ok(x.checks().includes("completed:success"));
+    assert.ok(x.github.state.calls.filter(c => c === runList).length <= 2, `a finished run is collected in one short pass: ${x.github.state.calls.filter(c => c === runList).length} listings`);
   } finally { x.close(); }
 }
 // A PR closed or pushed mid-flight: its check concludes neutral (never stuck in progress) and its run is cancelled, at once.

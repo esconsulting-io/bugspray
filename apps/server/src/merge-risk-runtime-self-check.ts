@@ -244,6 +244,14 @@ try {
     const exploding = withMergeRisk(publish, { onSuitesPublished: async () => { throw new Error("boom"); } });
     await exploding(42, candidate, "d".repeat(64), "passed");
     assert.equal(withMergeRisk(publish, undefined), publish, "no merge risk leaves publish untouched");
+    // Deferred: the follow-up runs only when the caller flushes it (after the suites lease is released).
+    seen.length = 0;
+    const later: Array<() => Promise<void>> = [];
+    const deferred = withMergeRisk(publish, mergeRisk, followUp => { later.push(followUp); });
+    await deferred(42, candidate, "d".repeat(64), "passed");
+    assert.deepEqual(seen, ["suites:passed"], "nothing runs inside the publish");
+    for (const followUp of later) await followUp();
+    assert.deepEqual(seen, ["suites:passed", "42:a:passed"], "the flushed follow-up scores the head");
   }
 } finally { console.warn = warn; }
 console.log("Merge risk runtime self-check passed: off/shadow/enforce, single in-progress then single score per head, ticket gate, stored route impact and CI coverage fed in and failing closed, truncated file lists, contained failures with code-only logs, wrapped publish");

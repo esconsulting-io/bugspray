@@ -160,8 +160,14 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   // "Bugspray / merge risk" follows every successful suites publication, for both providers. It is best-effort:
   // it never changes what the suites check publishes, and a failed suites publication is not followed.
   const { mergeRisk, aiReview } = await workerMergeRisk(env, store, connection, scope.repository) ?? {};
-  const publish = withMergeRisk(provider.publish, mergeRisk);
+  // Merge risk follows each suites publication after the flow call returns, so its GitHub reads no longer hold
+  // the suites lease (a wake arriving meanwhile found the PR busy and could be dropped).
+  const followUps: Array<() => Promise<void>> = [];
+  const publish = withMergeRisk(provider.publish, mergeRisk, followUp => { followUps.push(followUp); });
+  const flushFollowUps = async () => { while (followUps.length) await followUps.shift()!(); };
   const flow = createAutomaticPrFlow(store, { ...provider, publish, installationId: connection.installationId, readInventory,
+    // Work that must restart (the runner changed) is woken shortly, not left for the next sweep.
+    wake: async (pr: number) => { await env.REPRO_QUEUE.send({ kind: "automatic-pr", tenantId: env.BUGSPRAY_TENANT_ID, pullRequestNumber: pr, repositoryId: connection.repository.id }, { delaySeconds: 5 }); },
     // The full sweep also revisits merge-risk decisions: late overrides and retryable merge failures.
     ...(mergeRisk ? { afterSweep: () => mergeRisk.sweep() } : {}),
     workflowPr: async (runId, run) => {
@@ -200,6 +206,10 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
       return value.status === "ready" && await planningDigest(await suitePlanningIdentity(value.input, value.policy)) === await planningDigest(plan.identity);
     }
   });
+  for (const method of ["reconcile", "onEvent"] as const) {
+    const call = flow[method] as (...args: unknown[]) => Promise<unknown>;
+    (flow as Record<string, unknown>)[method] = async (...args: unknown[]) => { try { return await call(...args); } finally { await flushFollowUps(); } };
+  }
   return { store, scope, provider, flow, display, mergeRisk, aiReview, repositoryId: connection.repository.id };
 }
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {

@@ -29,6 +29,8 @@ export type AutomaticPrProviders = {
   runnerCompatible?(from: string, to: string): Promise<boolean>;
   /** Ends superseded work on GitHub: neutral check (not for runner_changed) and the request's run cancelled. Best-effort. */
   retire?(pr: number, candidate: string, policyDigest: string, cause: RetireCause, request?: SuiteCiRequest): Promise<void>;
+  /** Schedules a targeted pass for the PR soon. Absent: the next sweep or wake picks it up. */
+  wake?(pr: number): Promise<void>;
   publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail): Promise<void>;
   readPolicy(): Promise<{ policy: unknown; runnerCommit: string }>;
   readPr(pr: number): Promise<unknown>;
@@ -49,6 +51,9 @@ export const AUTOMATIC_WAIT_TIMEOUT_MS = 60 * 60 * 1000;
 export const AUTOMATIC_SETTLED_RETRY_MS = 30 * 60 * 1000;
 // Rows the sweep advances at once. Each advance is a chain of GitHub reads, so serial passes took minutes.
 const SWEEP_CONCURRENCY = 4;
+// Rows one sweep advances. Ten left a busy evening's 20-30 in-flight PRs waiting several 5-minute ticks; collecting
+// rows (a run may have finished) go first, and a collecting pass is now a few reads (see the fast path in evaluate).
+const SWEEP_ROWS = 20;
 const IN_FLIGHT = ["waiting_plan", "waiting_preview", "dispatching", "collecting"];
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: AutomaticPrPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId &&
   (p.schemaVersion !== 3 || !p.requiredLabels.length || p.requiredLabels.some(l => pr.labels?.some(v => v.name.toLowerCase() === l.toLowerCase())));
@@ -161,6 +166,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     await retireWork(p, pr, candidate, "runner_changed", (await read(p, pr, candidate))?.request_id);
     await providers.publish(pr, candidate, p.digest, "pending").catch(() => console.warn("Automatic PR check publication unavailable", { kind: "provider_unavailable" }));
     await update(p, pr, candidate, token, "waiting_preview", RUNNER_MOVED, true);
+    await providers.wake?.(pr).catch(() => console.warn("Automatic PR wake unavailable", { pr, kind: "wake_unavailable" }));
   }
   async function timedOut(p: Policy, pr: number, candidate: string, token: string, missing: "plan" | "preview" | "selection") {
     const cause = "automatic_wait_timeout";
@@ -172,6 +178,34 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     return createSuiteCiDelivery({ scope: p.policy.scope, store, admission: p.policy.schemaVersion>=2 ? "standing-request/v2" : undefined, providerTiming: "composed-standing/v2", readCurrent: () => active(p, request), readInventory: providers.readInventory,
       readPolicy: async () => { const v = await providers.preview(request.pullRequestNumber, request.identity.candidate.headCommit, p.runnerCommit); if (!v) throw new Error("automatic_preview_unavailable"); return v.policy; },
       attest: providers.attest, transport: providers.transport, now });
+  }
+  /** Reads a dispatched request's run and result and settles the check: passed, failed, superseded or still collecting. */
+  async function collectResult(p: Policy, pr: number, candidate: string, token: string, request: SuiteCiRequest, service: ReturnType<typeof delivery>, planner: ReturnType<typeof plannerDetail>) {
+    // Read the run's state before its result. GitHub can list a run as completed between the two
+    // reads; read the other way round, a result read a moment too early became a failed check.
+    const execution = providers.executionState ? await providers.executionState(request) : null;
+    const collected = await service.collect(request.requestId);
+    const report = await service.report(pr);
+    const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
+    const status = attempt?.status;
+    const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,request.requestId]))[0];
+    const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= evidenceTimeoutMs(p.policy);
+    const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
+    const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
+    if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
+    // A workflow whose tests failed also concludes "failure": a trusted result that reports failed suites is a
+    // test failure, not a run Bugspray could not use.
+    const testsFailed = status === "failed" && Boolean(attempt?.receipt?.suites.some(s => s.reportedStatus === "failed"));
+    const statuses = attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status }));
+    const detail: AutomaticPrCheckDetail = { cause: testsFailed ? "attempt_failed" : execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
+      blockers: [...new Set([...(attempt?.blockers ?? []), ...(collected.status === "blocked" ? collected.blockers : [])])],
+      suites: statuses && (attempt?.receipt ? receiptSuites(attempt.receipt, statuses) : statuses), planner,
+      ...(attempt?.receipt?.artifactUrl ? { runUrl: attempt.receipt.artifactUrl } : {}), ...(attempt?.receipt?.jobUrl ? { jobUrl: attempt.receipt.jobUrl } : {}) };
+    const passedDetail: AutomaticPrCheckDetail = { suites: detail.suites, planner, ...(detail.runUrl ? { runUrl: detail.runUrl } : {}), ...(detail.jobUrl ? { jobUrl: detail.jobUrl } : {}) };
+    if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : passedDetail);
+    if (state === "superseded") { const moved = await standing(p, pr, candidate).catch(() => null); if (moved) await retireWork(p, pr, candidate, moved, request.requestId); }
+    await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
+    return undefined;
   }
   function advance(p: Policy, pr: number, candidate: string) {
     return providers.pass ? providers.pass(() => evaluate(p, pr, candidate)) : evaluate(p, pr, candidate);
@@ -190,6 +224,18 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         const stored = await storedRequest(p, String(row.request_id));
         const revision = stored?.request.trustedAdapterRevision;
         if (revision && revision !== p.runnerCommit && ["delivered", "delivery_unknown"].includes(stored.status) && await compatible(revision, p.runnerCommit)) p = { ...p, runnerCommit: revision };
+      }
+      // A dispatched run only needs its result. Re-planning, re-previewing and re-verifying the dispatch on every
+      // wake made each collecting pass take minutes; the result reads below still re-verify PR, runner and run.
+      if (row.state === "collecting" && row.request_id) {
+        const stored = await storedRequest(p, String(row.request_id));
+        const record = stored && ["delivered", "delivery_unknown"].includes(stored.status) && stored.request.trustedAdapterRevision === p.runnerCommit
+          ? await createSuitePlanStore(store, p.policy.scope).read(stored.request.planId, pr) : null;
+        if (stored && record) {
+          const planner = plannerDetail(record.plan, [...p.policy.observationSuiteIds]);
+          await providers.publish(pr, candidate, p.digest, "pending", stored.request, undefined, { planner });
+          return (await collectResult(p, pr, candidate, token, stored.request, delivery(p, stored.request), planner)) ?? "done" as const;
+        }
       }
       if (!row.request_id && !["passed","failed","blocked"].includes(String(row.state))) await providers.publish(pr, candidate, p.digest, "pending");
       // Run the readiness read and planning concurrently; neither can authorize dispatch alone.
@@ -254,30 +300,8 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const service = delivery(p, request);
       const dispatched = await service.dispatch(JSON.stringify(request));
       if (["delivered", "delivery_unknown", "duplicate"].includes(dispatched.status)) {
-        // Read the run's state before its result. GitHub can list a run as completed between the two
-        // reads; read the other way round, a result read a moment too early became a failed check.
-        const execution = providers.executionState ? await providers.executionState(request) : null;
-        const collected = await service.collect(request.requestId);
-        const report = await service.report(pr);
-        const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
-        const status = attempt?.status;
-        const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,request.requestId]))[0];
-        const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= evidenceTimeoutMs(p.policy);
-        const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
-        const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
-        if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
-        // A workflow whose tests failed also concludes "failure": a trusted result that reports failed suites is a
-        // test failure, not a run Bugspray could not use.
-        const testsFailed = status === "failed" && Boolean(attempt?.receipt?.suites.some(s => s.reportedStatus === "failed"));
-        const statuses = attempt?.suites.map(s => ({ suiteId: s.suiteId, status: s.status }));
-        const detail: AutomaticPrCheckDetail = { cause: testsFailed ? "attempt_failed" : execution?.failed ? "ci_run_failed_or_untrusted" : expired ? "ci_evidence_timeout" : collected.status === "pending" ? "ci_result_not_readable_after_run_completed" : `attempt_${status ?? "missing"}`,
-          blockers: [...new Set([...(attempt?.blockers ?? []), ...(collected.status === "blocked" ? collected.blockers : [])])],
-          suites: statuses && (attempt?.receipt ? receiptSuites(attempt.receipt, statuses) : statuses), planner,
-          ...(attempt?.receipt?.artifactUrl ? { runUrl: attempt.receipt.artifactUrl } : {}), ...(attempt?.receipt?.jobUrl ? { jobUrl: attempt.receipt.jobUrl } : {}) };
-        const passedDetail: AutomaticPrCheckDetail = { suites: detail.suites, planner, ...(detail.runUrl ? { runUrl: detail.runUrl } : {}), ...(detail.jobUrl ? { jobUrl: detail.jobUrl } : {}) };
-        if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : passedDetail);
-        if (state === "superseded") { const moved = await standing(p, pr, candidate).catch(() => null); if (moved) await retireWork(p, pr, candidate, moved, request.requestId); }
-        await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
+        const settled = await collectResult(p, pr, candidate, token, request, service, planner);
+        if (settled) return settled;
       } else {
         if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
         if (dispatched.status !== "superseded") await providers.publish(pr, candidate, p.digest, "failed", request, "ci_failed_or_missing_evidence", { cause: `ci_dispatch_${dispatched.status}`, blockers: "blockers" in dispatched ? dispatched.blockers : undefined, planner });
@@ -409,7 +433,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       await store.batch([{ sql: "UPDATE automatic_pr_work SET state='superseded',reason='standing_policy_changed' WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest<>? AND state<>'superseded'", values: [s.workspaceId,s.repository,s.productId,p.digest] }]);
       // In-flight work first, then settled checks due a retry; a passed check is final for its commit.
       const inFlight = IN_FLIGHT.map(() => "?").join(","), retryBefore = new Date(now() - AUTOMATIC_SETTLED_RETRY_MS).toISOString();
-      const rows = await store.all(`SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND (state IN (${inFlight}) OR (state IN ('failed','blocked') AND updated_at<?)) AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY CASE WHEN state IN (${inFlight}) THEN 0 ELSE 1 END, updated_at LIMIT 10`, [s.workspaceId,s.repository,s.productId,p.digest,...IN_FLIGHT,retryBefore,...IN_FLIGHT]);
+      const rows = await store.all(`SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND (state IN (${inFlight}) OR (state IN ('failed','blocked') AND updated_at<?)) AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY CASE WHEN state='collecting' THEN 0 WHEN state IN (${inFlight}) THEN 1 ELSE 2 END, updated_at LIMIT ${SWEEP_ROWS}`, [s.workspaceId,s.repository,s.productId,p.digest,...IN_FLIGHT,retryBefore,...IN_FLIGHT]);
       for (let i = 0; i < rows.length; i += SWEEP_CONCURRENCY) await Promise.all(rows.slice(i, i + SWEEP_CONCURRENCY).map(row => advance(p, Number(row.pull_request_number), String(row.candidate_commit))));
       if (providers.afterSweep) await providers.afterSweep().catch(() => console.warn("Automatic PR after-sweep step failed", { kind: "after_sweep_failed" }));
       return "done";

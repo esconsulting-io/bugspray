@@ -102,10 +102,14 @@ export async function writeCheckRun(client: GitHubRepositoryClient, existingId: 
  * checks that keep one run per head (merge risk, AI review).
  */
 export async function listAppCheckRuns(client: GitHubRepositoryClient, appId: string, sha: string, name: string, externalId: string) {
+  return (await appCheckRuns(client, appId, sha, name)).filter(r => r.external_id === externalId);
+}
+/** This App's runs of check `name` on `sha`, newest first. */
+async function appCheckRuns(client: GitHubRepositoryClient, appId: string, sha: string, name: string) {
   return z.object({ check_runs: z.array(z.object({ id: actionsId, name: z.string(), external_id: z.string().nullable(),
     status: z.enum(["queued", "in_progress", "completed"]), conclusion: z.string().nullable(), app: z.object({ id: actionsId }) })).max(100) })
     .parse(await client.json(`/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&app_id=${encodeURIComponent(appId)}&filter=latest&per_page=100`))
-    .check_runs.filter(r => r.name === name && r.app.id === Number(appId) && r.external_id === externalId).sort((a, b) => b.id - a.id);
+    .check_runs.filter(r => r.name === name && r.app.id === Number(appId)).sort((a, b) => b.id - a.id);
 }
 
 /** Whether GitHub applied an informational write: the run is ours, and either completed `neutral` or still in progress. */
@@ -115,10 +119,8 @@ export function neutralCheckApplied(observed: ObservedCheckRun, externalId: stri
 
 /** This App's generations of the suites check on `candidate` for one policy, newest first. */
 async function listSuiteChecks(client: GitHubRepositoryClient, appId: string, candidate: string, externalId: string) {
-  const id = actionsId;
-  return z.object({ check_runs: z.array(z.object({ id, name: z.string(), external_id: z.string().nullable(), status: z.enum(["queued","in_progress","completed"]), conclusion: z.string().nullable(), app: z.object({ id }) })).max(100) })
-    .parse(await client.json(`/commits/${candidate}/check-runs?check_name=${encodeURIComponent(AUTOMATIC_PR_CHECK)}&app_id=${encodeURIComponent(appId)}&filter=latest&per_page=100`)).check_runs
-    .filter(r=>r.name === AUTOMATIC_PR_CHECK && r.app.id === Number(appId) && (r.external_id === externalId || /^:request:[a-f0-9]{64}$/.test(r.external_id?.slice(externalId.length) ?? "") && r.external_id?.startsWith(externalId))).sort((a,b)=>b.id-a.id);
+  return (await appCheckRuns(client, appId, candidate, AUTOMATIC_PR_CHECK)).filter(r => r.external_id === externalId ||
+    /^:request:[a-f0-9]{64}$/.test(r.external_id?.slice(externalId.length) ?? "") && r.external_id?.startsWith(externalId));
 }
 
 /** Why Bugspray stopped working on a head. Every cause is one the broker re-verifies against GitHub. */
@@ -146,8 +148,6 @@ export async function concludeSupersededSuiteCheck(client: GitHubRepositoryClien
 
 /** Publishes one generation of the check, bound to its request before dispatch so late older results cannot turn it green. */
 export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: string, operation: SuiteCheckOperation, copy: { pending: string; passed: string }) {
-  const { json } = client;
-  const id = actionsId;
   const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
   const listChecks = () => listSuiteChecks(client, appId, operation.candidate, externalId);
   const previous = await listChecks();

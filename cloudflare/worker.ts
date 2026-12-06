@@ -226,37 +226,15 @@ export default {
       }
       return;
     }
+    // Automatic-PR, merge-risk and AI-review messages each take up to minutes of GitHub reads. Handled one after
+    // another, a wake waited behind up to four others; they touch different heads (leases keep one PR serial).
+    await Promise.all(batch.messages.filter(message => AUTOMATIC_KINDS.has(String(message.body?.kind))).map(message => handleAutomaticMessage(message, requestBindings, tenant.id)));
     for (const message of batch.messages) {
+      if (AUTOMATIC_KINDS.has(String(message.body?.kind))) continue;
       if (message.body?.kind === "slack-action") {
         if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
         try { await workerSlackFindingActions(requestBindings).process(message.body.actionId); message.ack(); }
         catch (error) { console.error("Slack action queue failed", error); message.retry({ delaySeconds: 60 }); }
-        continue;
-      }
-      if (message.body?.kind === "automatic-pr") {
-        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
-        // A wake whose PR is mid-evaluation elsewhere, or deferred by GitHub, comes back shortly instead
-        // of waiting for the next sweep: a lost wake used to cost minutes of an idle check.
-        try { if (await reconcileAutomaticPrs(requestBindings,message.body.pullRequestNumber,message.body.repositoryId) === "retry") message.retry({ delaySeconds: 15 }); else message.ack(); }
-        catch { message.retry({ delaySeconds: 15 }); }
-        continue;
-      }
-      if (message.body?.kind === "merge-risk-coverage") {
-        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
-        // Best-effort and idempotent: the re-score is claimed once per head, and a failure inside it is
-        // contained there. Only a context that could not be built (a GitHub or D1 outage) is retried.
-        try { await rescoreMergeRiskCoverage(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate); message.ack(); }
-        catch { message.retry({ delaySeconds: 60 }); }
-        continue;
-      }
-      if (message.body?.kind === "ai-review") {
-        if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
-        // The review is recorded once per head; a failed model call asks for one later attempt (the queue's
-        // max_retries bounds them), and a failure before anything was recorded is retried the same way.
-        try {
-          const outcome = await runAiReviewForHead(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate);
-          if (outcome === "failed") message.retry({ delaySeconds: 300 }); else message.ack();
-        } catch { message.retry({ delaySeconds: 120 }); }
         continue;
       }
       if (message.body?.kind === "pr-gate-settle") {
@@ -799,4 +777,42 @@ function retryRunnerDeferFailure(
 ) {
   writeStructuredError(event, error, { tenantId, jobId });
   message.retry({ delaySeconds: RUNNER_CAPACITY_RETRY_DELAY_SECONDS });
+}
+
+const AUTOMATIC_KINDS = new Set(["automatic-pr", "merge-risk-coverage", "ai-review"]);
+// About 13 minutes of re-sent wakes (3 at 15 s, then 30 s), longer than one slow evaluation pass holds a lease.
+const AUTOMATIC_WAKE_LIMIT = 25;
+async function handleAutomaticMessage(message: Message<ReproQueueMessage>, requestBindings: WorkerBindings, tenantId: string) {
+  if (message.body?.kind === "automatic-pr") {
+    if (message.body.tenantId !== tenantId) { message.ack(); return; }
+    const body = message.body;
+    // A wake whose PR is mid-evaluation elsewhere, or deferred by GitHub, comes back shortly as a new message
+    // rather than a retry: the queue drops a message after max_retries (2), and a wake dropped while another
+    // pass held the lease waited for the 5-minute sweep.
+    try {
+      if (await reconcileAutomaticPrs(requestBindings,body.pullRequestNumber,body.repositoryId) !== "retry") { message.ack(); return; }
+      const wake = (body.wake ?? 0) + 1;
+      if (wake <= AUTOMATIC_WAKE_LIMIT) await requestBindings.REPRO_QUEUE.send({ ...body, wake }, { delaySeconds: wake < 4 ? 15 : 30 });
+      message.ack();
+    } catch { message.retry({ delaySeconds: 15 }); }
+    return;
+  }
+  if (message.body?.kind === "merge-risk-coverage") {
+    if (message.body.tenantId !== tenantId) { message.ack(); return; }
+    // Best-effort and idempotent: the re-score is claimed once per head, and a failure inside it is
+    // contained there. Only a context that could not be built (a GitHub or D1 outage) is retried.
+    try { await rescoreMergeRiskCoverage(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate); message.ack(); }
+    catch { message.retry({ delaySeconds: 60 }); }
+    return;
+  }
+  if (message.body?.kind === "ai-review") {
+    if (message.body.tenantId !== tenantId) { message.ack(); return; }
+    // The review is recorded once per head; a failed model call asks for one later attempt (the queue's
+    // max_retries bounds them), and a failure before anything was recorded is retried the same way.
+    try {
+      const outcome = await runAiReviewForHead(requestBindings, message.body.repositoryId, message.body.pullRequestNumber, message.body.candidate);
+      if (outcome === "failed") message.retry({ delaySeconds: 300 }); else message.ack();
+    } catch { message.retry({ delaySeconds: 120 }); }
+    return;
+  }
 }
