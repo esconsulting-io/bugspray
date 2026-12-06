@@ -313,7 +313,7 @@ async function registeredSuiteActions(request: Request, env: BrokerBindings, ten
  */
 function mergeRiskActions(request: Request, env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
   return pullRequestCheckRoute(request, env, tenant, body, { code: "merge_risk", schema: mergeRiskOperationSchema, direct: directMergeRiskActions,
-    timeoutMs: recordsBrokerOperationMs, audit: (operation, repository) => [operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : "READ_MERGE_RISK", `${repository}#${operation.pr}`] });
+    timeoutMs: recordsBrokerOperationMs, audit: (operation, repository) => [operation.kind === "merge-risk-check" ? "PUBLISH_MERGE_RISK_CHECK" : operation.kind === "ticket-guidance" ? "PUBLISH_MERGE_RISK_TICKET_GUIDANCE" : "READ_MERGE_RISK", `${repository}#${operation.pr}`] });
 }
 
 /**

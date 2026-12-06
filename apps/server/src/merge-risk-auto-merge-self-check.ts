@@ -42,8 +42,8 @@ function fakes(options: { migration?: boolean; override?: string | null; merge?:
   };
   const checks = () => log.filter((o): o is Extract<MergeRiskCheckOperation, { state: "completed" }> => o.kind === "merge-risk-check" && o.state === "completed");
   const merges = () => log.filter(o => o.kind === "auto-merge");
-  // Reads (the pull request, its files, CI coverage) are not part of the merge decision being checked.
-  const kinds = () => log.filter(o => !["pr", "pr-files", "coverage"].includes(o.kind)).map(o => o.kind === "merge-risk-check" ? `check:${o.state}${o.state === "completed" && o.autoMerge ? `:${o.autoMerge.status}` : ""}` : o.kind);
+  // Reads (the pull request, its files, CI coverage) and the ticket guidance comment are not part of the merge decision being checked.
+  const kinds = () => log.filter(o => !["pr", "pr-files", "coverage", "ticket-guidance"].includes(o.kind)).map(o => o.kind === "merge-risk-check" ? `check:${o.state}${o.state === "completed" && o.autoMerge ? `:${o.autoMerge.status}` : ""}` : o.kind);
   return { actions, autoMerge, log, checks, merges, kinds };
 }
 const run = async (mode: string, f: ReturnType<typeof fakes>, state: "pending" | "passed" | "failed" = "passed") =>

@@ -27,6 +27,8 @@ export const MERGE_RISK_BUDGET_MS = 20_000;
  * after this long, leaving the rest of the budget to score and publish without it.
  */
 export const MERGE_RISK_COVERAGE_BUDGET_MS = 12_000;
+/** The planned-ticket guidance comment runs after the check is published, under its own budget. */
+export const MERGE_RISK_GUIDANCE_BUDGET_MS = 8_000;
 
 export type MergeRiskSuitesState = "pending" | "passed" | "failed";
 export type MergeRiskPublisher = {
@@ -184,6 +186,29 @@ export function createMergeRiskPublisher(options: {
     if (!displayOnly) await remember(pr, () => heads.record(decided.check, decided.outcome));
     // After the head is recorded: the review reads the ticket verdict from that row.
     await requestAiReview(pr, candidate, settings, review);
+    // Dependency bots cannot link an issue, and their version branches read as keys (`ws-7.5.14`): no comment for them.
+    if (!displayOnly && details.state === "open" && !/^(dependabot|renovate)\//.test(details.head.ref)) {
+      await publishGuidance(pr, candidate, settings, { score: result.score, suites, ticket });
+    }
+  }
+
+  /**
+   * The sticky "how to link a planned issue" comment (merge-risk-guidance.ts): written for an unplanned head,
+   * and edited to say so once the pull request is linked. Best-effort under its own short budget: it never
+   * fails or delays the check.
+   */
+  async function publishGuidance(pr: number, candidate: string, settings: Settings, scored: { score: number; suites: "passed" | "failed"; ticket: PlannedTicketResult }) {
+    const { ticket } = scored;
+    const checked = mergeRiskTicketForCheck(ticket);
+    const stateName = checked.stateName?.replace(/[`*_[\]<>|\\]+/g, " ").trim().slice(0, 60);
+    try {
+      await actions({ kind: "ticket-guidance", pr, candidate, mode: settings.mode === "enforce" ? "enforce" : "shadow", score: scored.score, threshold: settings.threshold,
+        suites: scored.suites, allowedTeamKeys: settings.allowedLinearTeamKeys.map(k => k.trim().toUpperCase()).filter(k => /^[A-Z]{2,7}$/.test(k)).slice(0, 20),
+        ticket: { status: checked.status, ...(checked.key ? { key: checked.key } : {}), ...(checked.url ? { url: checked.url } : {}), ...(stateName ? { stateName } : {}) } },
+        AbortSignal.timeout(MERGE_RISK_GUIDANCE_BUDGET_MS));
+    } catch (error) {
+      console.warn("Merge risk ticket guidance not published", { kind: "merge_risk_ticket_guidance_failed", pr, cause: failureCode(error) });
+    }
   }
 
   async function publish(pr: number, candidate: string, state: MergeRiskSuitesState) {

@@ -5,6 +5,7 @@ import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
 import { AI_REVIEW_MAX_FILES, aiReviewPathNoise } from "./ai-review-diff.js";
+import { publishTicketGuidance, ticketGuidanceSchema } from "./merge-risk-guidance.js";
 import { GITHUB_USER_LOGIN, MERGE_RISK_AUTO_MERGE_STATUSES, autoMergeHeadline, autoMergeSummary, renderMergeRiskMarker } from "./merge-risk-marker.js";
 
 // GitHub side of the "Bugspray / merge risk" check: reading the pull request and its changed files, and
@@ -85,7 +86,9 @@ export const mergeRiskOperationSchema = z.union([
     aiReviewAwaited: z.literal(true).optional(),
     override: overrideSchema.optional(), autoMerge: autoMergeSchema.optional() }).strict(),
   // The score could not be computed for this head; completes the check so it is not left in progress.
-  z.object({ ...checkTarget, state: z.literal("unavailable"), cause: code }).strict()
+  z.object({ ...checkTarget, state: z.literal("unavailable"), cause: code }).strict(),
+  // The sticky comment that tells the author how to link a planned Linear issue (merge-risk-guidance.ts).
+  ticketGuidanceSchema
 ]);
 export type MergeRiskOperation = z.infer<typeof mergeRiskOperationSchema>;
 export type MergeRiskCheckOperation = Extract<MergeRiskOperation, { kind: "merge-risk-check" }>;
@@ -145,7 +148,7 @@ async function readDiffPage(client: GitHubRepositoryClient, operation: { pr: num
 }
 
 const permissions = (kind: MergeRiskOperation["kind"]): Record<string, "read" | "write"> =>
-  kind === "merge-risk-check" ? { checks: "write", pull_requests: "read" } : kind === "coverage" ? { actions: "read", pull_requests: "read" } : { pull_requests: "read" };
+  kind === "merge-risk-check" ? { checks: "write", pull_requests: "read" } : kind === "ticket-guidance" ? { pull_requests: "write" } : kind === "coverage" ? { actions: "read", pull_requests: "read" } : { pull_requests: "read" };
 
 const PENDING_OUTPUT = {
   title: "Merge risk: waiting for registered suites",
@@ -308,6 +311,7 @@ export function directMergeRiskActions(config: GitHubAppConfig, installationId: 
       case "pr-diff": return readDiffPage(client, operation);
       case "coverage": return readCoverage(client, repository.id, operation);
       case "merge-risk-check": return publishMergeRiskCheck(client, config.appId, operation);
+      case "ticket-guidance": return publishTicketGuidance(client, config.appId, operation);
     }
   };
 }
