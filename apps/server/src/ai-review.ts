@@ -359,12 +359,15 @@ const evidenceText = (value: string, max: number) => value.replace(/[\u0000-\u00
  * floor (computeMergeRisk takes the largest), so a signal the model got wrong costs a human review, never a
  * merge. The caller applies them only when the repository scores AI signals (aiReviewSignalsApply).
  */
-export function aiReviewSignalRaises(result: { status: AiReviewResult["status"]; signals?: readonly AiRiskSignal[] }): MergeRiskRaise[] {
-  if (result.status !== "reviewed") return [];
-  return (result.signals ?? []).map(signal => {
-    const raise = AI_RISK_SIGNAL_RAISE[signal.kind];
-    return { signal: `ai:${signal.kind}`, evidence: evidenceText(`${signal.path}:${signal.line} ${signal.reason}`, 300), impact: raise.impact, ...(raise.floor !== undefined ? { floor: raise.floor } : {}) };
-  });
+type ReviewedSignals = { status: AiReviewResult["status"]; signals?: readonly AiRiskSignal[] };
+
+// A reviewed result's signals, each with its raise and its evidence as plain text.
+const reviewedSignals = (result: ReviewedSignals) => result.status !== "reviewed" ? [] : (result.signals ?? []).map(signal =>
+  ({ kind: signal.kind, raise: AI_RISK_SIGNAL_RAISE[signal.kind], evidence: evidenceText(`${signal.path}:${signal.line} ${signal.reason}`, 300) }));
+
+export function aiReviewSignalRaises(result: ReviewedSignals): MergeRiskRaise[] {
+  return reviewedSignals(result).map(({ kind, raise, evidence }) =>
+    ({ signal: `ai:${kind}`, evidence, impact: raise.impact, ...(raise.floor !== undefined ? { floor: raise.floor } : {}) }));
 }
 
 /**
@@ -372,13 +375,9 @@ export function aiReviewSignalRaises(result: { status: AiReviewResult["status"];
  * shadow mode, and a repository that does not score AI signals yet, publish so the signals can be judged
  * against outcomes before they move any score.
  */
-export function aiReviewSignalShadowReasons(result: { status: AiReviewResult["status"]; signals?: readonly AiRiskSignal[] }): { signal: string; evidence: string; points: 0; detail: string }[] {
-  if (result.status !== "reviewed") return [];
-  return (result.signals ?? []).map(signal => {
-    const raise = AI_RISK_SIGNAL_RAISE[signal.kind];
-    return { signal: `ai:${signal.kind}:not_counted`, evidence: evidenceText(`${signal.path}:${signal.line} ${signal.reason}`, 300), points: 0 as const,
-      detail: `AI review: ${raise.label}; would raise impact to ${raise.impact}${raise.floor !== undefined ? ` and the floor to ${raise.floor}` : ""}` };
-  });
+export function aiReviewSignalShadowReasons(result: ReviewedSignals): { signal: string; evidence: string; points: 0; detail: string }[] {
+  return reviewedSignals(result).map(({ kind, raise, evidence }) => ({ signal: `ai:${kind}:not_counted`, evidence, points: 0 as const,
+    detail: `AI review: ${raise.label}; would raise impact to ${raise.impact}${raise.floor !== undefined ? ` and the floor to ${raise.floor}` : ""}` }));
 }
 
 /**
