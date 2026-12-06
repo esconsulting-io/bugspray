@@ -67,6 +67,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { unsupportedMcpProtocolError } from "./mcp-protocol.js";
 import { createAccessControl } from "./access.js";
 import { createLocalBoundary, requiresRemoteAuthentication } from "./local-boundary.js";
 import { createSqliteCatalogStore, initializeCatalog } from "./catalog-sqlite.js";
@@ -1815,6 +1816,8 @@ app.post(
   requireMcpOrigin,
   express.json({ limit: "40mb", type: ["application/json", "application/*+json"] }),
   async (req, res) => {
+    const protocolError = unsupportedMcpProtocolError(req.get("mcp-protocol-version"), req.body);
+    if (protocolError) return res.status(400).json(protocolError);
     const server = createBugsprayMcpServer({
       apiBaseUrl: `http://127.0.0.1:${PORT}`,
       apiToken: API_TOKEN,
