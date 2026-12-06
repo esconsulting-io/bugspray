@@ -54,6 +54,7 @@ const SWEEP_CONCURRENCY = 4;
 // Rows one sweep advances. Ten left a busy evening's 20-30 in-flight PRs waiting several 5-minute ticks; collecting
 // rows (a run may have finished) go first, and a collecting pass is now a few reads (see the fast path in evaluate).
 const SWEEP_ROWS = 20;
+const RETIRE_BACKLOG_ROWS = 5, RETIRE_BACKLOG_MS = 30 * 24 * 3600_000, RETIRED = "retired";
 const IN_FLIGHT = ["waiting_plan", "waiting_preview", "dispatching", "collecting"];
 const eligible = (pr: ReturnType<typeof automaticPrSnapshotSchema.parse>, p: AutomaticPrPolicy) => pr.state === "open" && !pr.draft && pr.base.ref === p.baseBranch && pr.base.repo.id === p.repositoryId && pr.head.repo?.id === p.repositoryId &&
   (p.schemaVersion !== 3 || !p.requiredLabels.length || p.requiredLabels.some(l => pr.labels?.some(v => v.name.toLowerCase() === l.toLowerCase())));
@@ -127,11 +128,25 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   // A superseded check used to stay "in progress" forever and its run kept going. End both on GitHub; a failure
   // here is logged and never blocks the state change (the sweep does not revisit superseded work).
   async function retireWork(p: Policy, pr: number, candidate: string, cause: RetireCause, requestId: unknown) {
-    if (!providers.retire) return;
+    if (!providers.retire) return false;
     try {
       const stored = typeof requestId === "string" && requestId ? await storedRequest(p, requestId) : null;
       await providers.retire(pr, candidate, p.digest, cause, stored?.request);
-    } catch (error) { console.warn("Automatic PR retire unavailable", { pr, candidate, cause, kind: failureCode(error) }); }
+      return true;
+    } catch (error) { console.warn("Automatic PR retire unavailable", { pr, candidate, cause, kind: failureCode(error) }); return false; }
+  }
+  // Superseded before retiring existed (or while GitHub was unavailable): their checks may still be in progress.
+  // A few per sweep are retired and marked, so each is revisited once; recent rows are left to their own pass.
+  async function retireBacklog(p: Policy) {
+    if (!providers.retire) return;
+    const s = p.policy.scope, since = new Date(now() - RETIRE_BACKLOG_MS).toISOString(), settled = new Date(now() - 2 * 60_000).toISOString();
+    const rows = await store.all(`SELECT pull_request_number,candidate_commit,request_id FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND state='superseded' AND COALESCE(reason,'')<>'${RETIRED}' AND updated_at>? AND updated_at<? ORDER BY updated_at DESC LIMIT ${RETIRE_BACKLOG_ROWS}`, [s.workspaceId, s.repository, s.productId, p.digest, since, settled]);
+    for (const row of rows) {
+      const pr = Number(row.pull_request_number), candidate = String(row.candidate_commit);
+      const cause = await standing(p, pr, candidate).catch(() => undefined);
+      if (cause === undefined || (cause && !await retireWork(p, pr, candidate, cause, row.request_id))) continue;
+      await store.batch([{ sql: `UPDATE automatic_pr_work SET reason='${RETIRED}' WHERE ${where} AND state='superseded'`, values: key(p, pr, candidate) }]);
+    }
   }
   async function active(p: Policy, request: SuiteCiRequest) {
     // Policy, main and the PR are independent reads; they are judged in this order.
@@ -435,6 +450,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const inFlight = IN_FLIGHT.map(() => "?").join(","), retryBefore = new Date(now() - AUTOMATIC_SETTLED_RETRY_MS).toISOString();
       const rows = await store.all(`SELECT pull_request_number,candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND (state IN (${inFlight}) OR (state IN ('failed','blocked') AND updated_at<?)) AND COALESCE(reason,'')<>'candidate_inventory_missing_or_invalid' ORDER BY CASE WHEN state='collecting' THEN 0 WHEN state IN (${inFlight}) THEN 1 ELSE 2 END, updated_at LIMIT ${SWEEP_ROWS}`, [s.workspaceId,s.repository,s.productId,p.digest,...IN_FLIGHT,retryBefore,...IN_FLIGHT]);
       for (let i = 0; i < rows.length; i += SWEEP_CONCURRENCY) await Promise.all(rows.slice(i, i + SWEEP_CONCURRENCY).map(row => advance(p, Number(row.pull_request_number), String(row.candidate_commit))));
+      await retireBacklog(p).catch(error => console.warn("Automatic PR retire backlog failed", { kind: failureCode(error) }));
       if (providers.afterSweep) await providers.afterSweep().catch(() => console.warn("Automatic PR after-sweep step failed", { kind: "after_sweep_failed" }));
       return "done";
     }

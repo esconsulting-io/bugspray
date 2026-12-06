@@ -230,6 +230,27 @@ for (const move of ["closed", "pushed"] as const) {
     assert.equal(x.github.state.runs.at(-1)!.conclusion, "cancelled", `${move}: the orphaned run is cancelled`);
   } finally { x.close(); }
 }
+// Work superseded before retiring existed: the sweep retires its stranded check once and marks the row.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.equal(x.state(), "collecting");
+    x.db.prepare("UPDATE automatic_pr_work SET state='superseded',reason='candidate_or_eligibility_changed' WHERE pull_request_number=42").run();
+    x.github.state.pr.state = "closed";
+    await x.flow.reconcile();
+    assert.ok(x.github.state.checks.some(c => c.head_sha === x.f.candidate && c.status !== "completed"), "a recent row is left to its own pass");
+    x.later(5 * 60_000);
+    await x.flow.reconcile();
+    assert.ok(!x.github.state.checks.some(c => c.head_sha === x.f.candidate && c.status !== "completed"), "the stranded check concludes");
+    assert.equal(x.github.state.runs.at(-1)!.conclusion, "cancelled", "and its run is cancelled");
+    const row = x.db.prepare("SELECT state,reason FROM automatic_pr_work WHERE pull_request_number=42").get() as { state: string; reason: string };
+    assert.deepEqual({ ...row }, { state: "superseded", reason: "retired" }, "marked, so it is not revisited");
+    x.github.state.calls.length = 0;
+    await x.flow.reconcile();
+    assert.ok(!x.github.state.calls.some(c => /check-runs|cancel/.test(c)), "a retired row costs nothing later");
+  } finally { x.close(); }
+}
 // The broker only retires work GitHub shows is over: a live head's check and run are never touched.
 {
   const x = await harness();
@@ -255,4 +276,4 @@ for (const move of ["closed", "pushed"] as const) {
     assert.equal(x.state(), "failed"); assert.equal(String(x.db.prepare("SELECT reason FROM automatic_pr_work").get()?.reason), "ci_evidence_timeout");
   } finally { x.close(); }
 }
-console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges (unrelated merges keep the run, runner changes cancel it), closed/pushed PRs conclude neutral with the run cancelled, broker-verified retire and policy deadlines passed; offline only");
+console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges (unrelated merges keep the run, runner changes cancel it), closed/pushed PRs conclude neutral with the run cancelled, stranded backlog retired once, broker-verified retire and policy deadlines passed; offline only");
