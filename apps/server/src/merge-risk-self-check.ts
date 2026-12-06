@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import {
   computeMergeRisk,
   DEFAULT_MERGE_RISK_AREA_RULES,
+  HIGH_RISK_FLOOR,
+  mergeRiskBand,
   mergeRiskEligibility,
   renderMergeRiskCheck,
   type MergeRiskFile,
@@ -170,9 +172,9 @@ assert.equal(gate({ score: 5, override: true, ticket: { status: "not_planned" } 
 
 // Rendering leads with the score and the verdict.
 const eligibleRender = renderMergeRiskCheck(migration, gate({ score: migration.score, threshold: 60 }), { threshold: 60 });
-assert.equal(eligibleRender.title, "Merge risk 50/100 · eligible for auto-merge");
+assert.equal(eligibleRender.title, "Merge risk 50/100 (high) · eligible for auto-merge");
 const blockedRender = renderMergeRiskCheck(migration, gate({ score: migration.score }), { threshold: 30 });
-assert.equal(blockedRender.title, "Merge risk 50/100 · needs human review: score above threshold 30");
+assert.equal(blockedRender.title, "Merge risk 50/100 (high) · needs human review: score above threshold 30");
 assert.match(blockedRender.text, /\| \+70 \| `area:migration` \| migrations\/0040_merge_risk\.sql/);
 assert.match(renderMergeRiskCheck(docs, gate({ score: 0 })).text, /No risk signals/);
 assert.equal(renderMergeRiskCheck(sourceFailed, gate({ suites: { state: "failed" } })).title.endsWith("needs human review: registered suites did not pass"), true);
@@ -194,3 +196,21 @@ assert.ok(!/[^\\]\|<|`x`/.test(hugeRender.text), "table and code syntax in paths
 
 assert.ok(DEFAULT_MERGE_RISK_AREA_RULES.every(({ pattern }) => new RegExp(pattern)), "default patterns compile");
 console.log("merge risk: score engine, eligibility and check rendering verified");
+
+// Calibration (2026-12-06): every high-risk area keeps the high-risk floor, and names that only look sensitive do not.
+for (const path of ["apps/server/src/tenant-authorization.ts", "billing/invoice.ts", ".github/workflows/deploy.yml", "infra/main.tf", "pnpm-lock.yaml", "migrations/0001.sql"]) {
+  assert.equal(computeMergeRisk({ files: [file(path)], suites: passed, coverage: [{ path, changedLines: 1, coveredChangedLines: 1 }] }).score, HIGH_RISK_FLOOR, `${path} is high risk however well tested`);
+}
+for (const path of [
+  "tests/unit/endpoints/test_runtime_auth.py", "framework/test_provider_model_access_test.py", "conftest.py", ".env.sample", ".env.production.example",
+  "agents/resource_author_agent.py", "app/resource_authoring.py", "framework/services/runtime_session_service.py", "scripts/release-checkout.ts",
+  "vendor/esconsulting-io-acorn-ui-tokens-0.84.0.tgz", "benchmarks/load/checkout_budget.chat.json", "src/tokenizer.ts"
+]) {
+  assert.equal(computeMergeRisk({ files: [file(path)], suites: { state: "failed" } }).floor, 0, `${path} is not a high-risk area`);
+}
+for (const path of ["app/middleware/auth0_middleware.py", "src/session-cookie.ts", "apps/server/src/service-tokens.ts", "src/features/x/McpOauthClientFields.vue", ".env"]) {
+  assert.equal(computeMergeRisk({ files: [file(path)], suites: { state: "failed" } }).floor, HIGH_RISK_FLOOR, `${path} is auth`);
+}
+assert.deepEqual([[10, 30], [30, 30], [31, 30], [49, 30], [50, 30], [20, undefined], [49, undefined]].map(([score, threshold]) => mergeRiskBand(score!, threshold)),
+  ["low", "low", "medium", "medium", "high", "low", "low"]);
+console.log("merge risk calibration checks passed");

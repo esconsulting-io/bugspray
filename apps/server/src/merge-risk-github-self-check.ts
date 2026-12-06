@@ -46,7 +46,7 @@ assert.deepEqual(mergeRiskEligibility({ score: 0, threshold: 30, suites: { state
 assert.deepEqual(mergeRiskEligibility({ score: 70, threshold: 30, suites: { state: "passed" }, ticket, override: false, aiReviewAwaited: true }), { eligible: false, failedGate: "threshold" }, "a human decision comes first");
 const awaitedCheck = { ...waiting, aiReviewAwaited: true as const, eligibility: { eligible: false, failedGate: "ai_review" as const } };
 assert.equal(mergeRiskOperationSchema.safeParse(awaitedCheck).success, true);
-assert.match(mergeRiskCheckOutput(awaitedCheck).title, /^Merge risk \d+\/100 · waiting for AI review$/);
+assert.match(mergeRiskCheckOutput(awaitedCheck).title, /^Merge risk \d+\/100 \((low|medium|high)\) · waiting for AI review$/);
 assert.match(mergeRiskCheckOutput(awaitedCheck).summary, /Waiting for AI review: auto-merge waits for the Bugspray \/ AI review check/);
 assert.match(mergeRiskCheckOutput(awaitedCheck).text ?? "", / eligible=false /, "the merge marker reads not eligible, so the broker refuses to merge");
 
@@ -64,7 +64,7 @@ assert.deepEqual(mergeRiskTicketForCheck({ ...ticket, issueTitle: "Private roadm
 const output = mergeRiskCheckOutput(completed(many, { eligibility: { eligible: true, failedGate: null } }));
 assert.ok(output.title.length <= 255 && output.summary.length <= 65_535 && (output.text ?? "").length <= 65_535, "rendered output is bounded");
 const shown = mergeRiskCheckOutput(completed());
-assert.match(shown.title, /^Merge risk 70\/100 · needs human review: score above threshold 30$/, "an untested migration is above the default threshold");
+assert.match(shown.title, /^Merge risk 70\/100 \(high\) · needs human review: score above threshold 30$/, "an untested migration is above the default threshold");
 assert.match(shown.summary, /\*\*Planned ticket:\*\* Planned in ES-123 \(In Progress\) \(\[Linear\]\(https:\/\/linear\.app\/esconsulting\/issue\/ES-123\/add-export\)\)/);
 assert.match(shown.summary, /Shadow mode: nothing merges automatically\. This check itself is informational and never blocks a merge\./);
 assert.match(mergeRiskCheckOutput(completed(engine, { mode: "enforce" })).summary, /Enforce mode: this commit is not eligible, so Bugspray does not merge it\./);
