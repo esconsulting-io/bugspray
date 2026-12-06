@@ -30,7 +30,7 @@ const answer = (findings: object[]) => ({ choices: [{ finish_reason: "stop", mes
 
 function world(options: { mode?: MergeRiskMode; aiReview?: AiReviewSettings; planned?: boolean; ai?: boolean; dailyCap?: number; rescoreFails?: boolean } = {}) {
   const db = new DatabaseSync(":memory:");
-  for (const migration of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0058_merge_risk_ai_review_settings.sql", "0059_ai_reviews.sql", "0060_ai_review_claims.sql", "0061_ai_review_risk.sql"]) {
+  for (const migration of ["0056_merge_risk_settings.sql", "0057_merge_risk_heads.sql", "0058_merge_risk_ai_review_settings.sql", "0059_ai_reviews.sql", "0060_ai_review_claims.sql", "0061_ai_review_risk.sql", "0049_automatic_pr_work.sql", "0052_automatic_pr_wait_deadline.sql", "0070_merge_risk_finalized.sql"]) {
     db.exec(readFileSync(new URL(`../../../migrations/${migration}`, import.meta.url), "utf8"));
   }
   db.prepare(`INSERT INTO merge_risk_settings (repository,mode,threshold,allowed_linear_team_keys,ai_review,version,update_token,updated_by,updated_at)

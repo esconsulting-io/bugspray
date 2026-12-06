@@ -23,6 +23,10 @@ export const MERGE_RISK_REEVALUATE_WINDOW_MS = 24 * 60 * 60_000;
 export const MERGE_RISK_HEAD_RETENTION_MS = 7 * 24 * 60 * 60_000;
 /** Heads one sweep revisits; each runs under the merge-risk time budget, one after another. */
 export const MERGE_RISK_SWEEP_HEADS = 3;
+/** A stranded head is finished only once its suites row has been settled this long (the normal publish follows within seconds), */
+export const MERGE_RISK_STRANDED_GRACE_MS = 10 * 60_000;
+/** and only within this long of settling: older heads are left as they are. */
+export const MERGE_RISK_STRANDED_WINDOW_MS = 24 * 60 * 60_000;
 
 /**
  * Merge failures a later attempt can clear: the App was not yet granted Contents: write, GitHub had not
@@ -123,7 +127,44 @@ export function createMergeRiskHeads(store: SuiteRegistryStore, repositoryName: 
       return rows.map(parseRow).filter(row => row !== null);
     },
     async prune() {
-      await store.batch([{ sql: "DELETE FROM merge_risk_heads WHERE repository=? AND updated_at<?", values: [repository, iso(MERGE_RISK_HEAD_RETENTION_MS)] }]);
+      await store.batch([
+        { sql: "DELETE FROM merge_risk_heads WHERE repository=? AND updated_at<?", values: [repository, iso(MERGE_RISK_HEAD_RETENTION_MS)] },
+        { sql: "DELETE FROM merge_risk_finalized WHERE repository=? AND finalized_at<?", values: [repository, iso(MERGE_RISK_HEAD_RETENTION_MS)] }
+      ]);
+    },
+    /**
+     * Heads of this repository whose registered-suites work settled between `since` and `until` with no
+     * recorded merge-risk decision and no earlier finalize attempt (migration 0070). A head with several
+     * suites rows (one per product or policy) counts only once every row has settled, and takes its best
+     * state: passed over failed or blocked over superseded.
+     */
+    async stranded(since: string, until: string): Promise<{ pull_request_number: number; candidate_commit: string; state: "passed" | "failed" | "blocked" | "superseded" }[]> {
+      const rows = await store.all(`SELECT w.pull_request_number, w.candidate_commit,
+          MAX(CASE w.state WHEN 'passed' THEN 3 WHEN 'failed' THEN 2 WHEN 'blocked' THEN 2 WHEN 'superseded' THEN 1 ELSE 0 END) AS rank,
+          MAX(CASE WHEN w.state='blocked' THEN 1 ELSE 0 END) AS blocked,
+          MIN(CASE WHEN w.state IN ('passed','failed','blocked','superseded') THEN 1 ELSE 0 END) AS settled,
+          MAX(w.updated_at) AS settled_at
+        FROM automatic_pr_work w
+        WHERE lower(w.repository)=?
+          AND NOT EXISTS (SELECT 1 FROM merge_risk_heads h WHERE h.repository=? AND h.pull_request_number=w.pull_request_number AND h.candidate_commit=w.candidate_commit)
+          AND NOT EXISTS (SELECT 1 FROM merge_risk_finalized f WHERE f.repository=? AND f.pull_request_number=w.pull_request_number AND f.candidate_commit=w.candidate_commit)
+        GROUP BY w.pull_request_number, w.candidate_commit
+        HAVING settled=1 AND settled_at>=? AND settled_at<=?
+        ORDER BY settled_at DESC LIMIT ?`, [repository, repository, repository, since, until, MERGE_RISK_SWEEP_HEADS]);
+      return rows.flatMap(row => {
+        const pr = Number(row.pull_request_number), candidate = String(row.candidate_commit), rank = Number(row.rank);
+        if (!Number.isInteger(pr) || pr <= 0 || !sha.safeParse(candidate).success || rank < 1) return [];
+        const state = rank === 3 ? "passed" : rank === 2 ? (Number(row.blocked) === 1 ? "blocked" : "failed") : "superseded";
+        return [{ pull_request_number: pr, candidate_commit: candidate, state } as const];
+      });
+    },
+    /** Claims the head's one finalize attempt: false when an earlier sweep already tried it. */
+    async claimFinalize(pr: number, candidate: string, outcome: "scored_passed" | "scored_failed" | "suites_did_not_settle"): Promise<boolean> {
+      const time = iso();
+      await store.batch([{ sql: `INSERT INTO merge_risk_finalized (repository,pull_request_number,candidate_commit,outcome,finalized_at) VALUES (?,?,?,?,?)
+        ON CONFLICT (repository,pull_request_number,candidate_commit) DO NOTHING`, values: [repository, pr, candidate, outcome, time] }]);
+      const [row] = await store.all("SELECT finalized_at FROM merge_risk_finalized WHERE repository=? AND pull_request_number=? AND candidate_commit=?", [repository, pr, candidate]);
+      return row?.finalized_at === time;
     }
   };
 }

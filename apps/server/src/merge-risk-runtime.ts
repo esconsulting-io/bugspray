@@ -7,7 +7,7 @@ import {
 import { readMergeRiskRouteImpact } from "./merge-risk-route-impact.js";
 import { readMergeRiskSettings } from "./merge-risk-settings.js";
 import { disableBotAutoMerge, mergeAndReport, publishMergeRiskDecision, readOverride } from "./merge-risk-auto-merge.js";
-import { MERGE_RISK_OVERRIDE_POLL_MS, MERGE_RISK_RETRY_INTERVAL_MS, createMergeRiskHeads, type MergeRiskHead } from "./merge-risk-heads.js";
+import { MERGE_RISK_OVERRIDE_POLL_MS, MERGE_RISK_RETRY_INTERVAL_MS, MERGE_RISK_STRANDED_GRACE_MS, MERGE_RISK_STRANDED_WINDOW_MS, createMergeRiskHeads, type MergeRiskHead } from "./merge-risk-heads.js";
 import type { MergeRiskMergeActions } from "./merge-risk-merge.js";
 import { verifyPlannedTicket, type LinearIssueReader, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
@@ -167,7 +167,8 @@ export function createMergeRiskPublisher(options: {
     const tests = coverage && route ? { routeImpact: route.source, coverage: coverage.source } : undefined;
     const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false, aiReviewAwaited: awaited });
     // Publishes the check, applying a human override to the threshold gate, and in enforce mode requests the merge.
-    const decided = await publishMergeRiskDecision({ actions, autoMerge: options.autoMerge, signal, check: { kind: "merge-risk-check", pr, candidate, state: "completed",
+    // A head merged or closed meanwhile is still scored, but nothing is merged or overridden for it.
+    const decided = await publishMergeRiskDecision({ actions, autoMerge: details.state === "open" ? options.autoMerge : undefined, signal, check: { kind: "merge-risk-check", pr, candidate, state: "completed",
       mode: settings.mode === "enforce" ? "enforce" : "shadow", threshold: settings.threshold, suites, result: mergeRiskResultForCheck(result), eligibility,
       ticket: mergeRiskTicketForCheck(ticket), files: { scored: files.length, truncated }, ...(tests ? { tests } : {}), ...(awaited ? { aiReviewAwaited: true as const } : {}) } });
     await remember(pr, () => heads.record(decided.check, decided.outcome));
@@ -254,8 +255,31 @@ export function createMergeRiskPublisher(options: {
     await heads.record(head.check, await mergeAndReport(actions, autoMerge, head.check, signal));
   }
 
+  /**
+   * Finishes heads the suites flow left with an in-progress merge-risk check: their suites settled (passed,
+   * failed or blocked) but no decision was ever recorded, because the one publish after them was lost; or the
+   * pull request closed or moved on while the suites were still running (superseded). Runs in every mode,
+   * bounded, and each head at most once: the claim row is written before the attempt.
+   */
+  async function finalizeStranded() {
+    const now = options.now?.() ?? Date.now();
+    for (const head of await heads.stranded(new Date(now - MERGE_RISK_STRANDED_WINDOW_MS).toISOString(), new Date(now - MERGE_RISK_STRANDED_GRACE_MS).toISOString())) {
+      const { pull_request_number: pr, candidate_commit: candidate } = head;
+      const suites = head.state === "passed" ? "passed" : head.state === "superseded" ? null : "failed";
+      if (!await heads.claimFinalize(pr, candidate, suites ? `scored_${suites}` : "suites_did_not_settle")) continue;
+      try {
+        if (suites) await publish(pr, candidate, suites);
+        else await actions({ kind: "merge-risk-check", pr, candidate, state: "unavailable", cause: "suites_did_not_settle" }, budget());
+        console.info("Merge risk head finalized", { kind: "merge_risk_finalized", pr, suites: suites ?? "unsettled" });
+      } catch (error) {
+        console.warn("Merge risk head not finalized", { kind: "merge_risk_finalize_failed", pr, cause: failureCode(error) });
+      }
+    }
+  }
+
   async function sweep() {
     await heads.prune().catch(error => console.warn("Merge risk heads not pruned", { kind: "merge_risk_heads_prune_failed", cause: failureCode(error) }));
+    await finalizeStranded().catch(error => console.warn("Merge risk finalize failed", { kind: "merge_risk_finalize_sweep_failed", cause: failureCode(error) }));
     // Shadow never merges, and an override or a retry only matters to a merge.
     const settings = await readMergeRiskSettings(store, repository);
     if (settings.mode !== "enforce" || !options.autoMerge) return;

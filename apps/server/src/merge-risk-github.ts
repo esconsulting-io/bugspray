@@ -256,15 +256,19 @@ function assertConsistent(operation: MergeRiskCheckOperation) {
 /**
  * Publishes the check for one pull request head. There is one check per head, keyed by external id: the
  * latest run of that name from this App is updated in place; a completed run is reopened by creating a new
- * one, because GitHub cannot reset a conclusion. The pull request is re-read first, so only its current open
- * head can be published, and an accepted POST whose response was lost is observed, never repeated.
+ * one, because GitHub cannot reset a conclusion. The pull request is re-read first, so only its current head
+ * can be published (reopening also needs it open), and an accepted POST whose response was lost is observed, never repeated.
  */
 export async function publishMergeRiskCheck(client: GitHubRepositoryClient, appId: string, operation: MergeRiskCheckOperation) {
   assertConsistent(operation);
   const pr = mergeRiskPrSchema.parse(await client.json(`/pulls/${operation.pr}`));
   // An auto-merge outcome may land after GitHub merged the head; a "merged" outcome needs a merged pull request.
   const outcome = operation.state === "completed" ? operation.autoMerge?.status : undefined;
-  const open = pr.state === "open" || (outcome !== undefined && pr.merged === true);
+  // A score or an unavailable result settles a head that was already merged or closed: the check is neutral and
+  // informational, and leaving it in progress on a merged head helps nobody. Only reopening (pending) needs an
+  // open pull request, and an auto-merge outcome other than a merge still needs one.
+  const settlesClosed = operation.state !== "pending" && outcome === undefined;
+  const open = pr.state === "open" || settlesClosed || (outcome !== undefined && pr.merged === true);
   if (pr.number !== operation.pr || pr.head.sha !== operation.candidate || !open || (outcome?.endsWith("merged") && pr.merged !== true)) throw new Error("merge_risk_pr_not_current");
   const externalId = `merge-risk:v1:${operation.pr}:${operation.candidate}`;
   const listChecks = () => listAppCheckRuns(client, appId, operation.candidate, MERGE_RISK_CHECK, externalId);
