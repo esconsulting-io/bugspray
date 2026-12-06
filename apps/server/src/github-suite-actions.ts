@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes, readActionsJsonZip } from "./github-actions-artifact.js";
 import { suiteCiRequestSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
-import { renderSuiteCheck, repositoryJobUrlPattern, repositoryRunUrlPattern, suiteCheckAnnotations, suiteCheckDetailSchema, type SuiteCheckDetail } from "./suite-check-output.js";
+import { isNoSuitesNeededPass, renderSuiteCheck, repositoryJobUrlPattern, repositoryRunUrlPattern, suiteCheckAnnotations, suiteCheckDetailSchema, type SuiteCheckDetail } from "./suite-check-output.js";
 import type { AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { planningDigest } from "./suite-planning.js";
 
@@ -74,7 +74,7 @@ export async function githubRepositoryClient(config: GitHubAppConfig, installati
 }
 
 export const suiteCheckPermissions = (kind: string): Record<string, "read" | "write"> =>
-  ["main", "standing-policy", "standing-manifest"].includes(kind) ? { contents: "read" } : ["pr", "open-prs", "selection"].includes(kind) ? { pull_requests: "read" }
+  ["main", "standing-policy", "standing-manifest", "candidate-files"].includes(kind) ? { contents: "read" } : ["pr", "open-prs", "selection"].includes(kind) ? { pull_requests: "read" }
     : kind === "suite-check" ? { checks: "write" } : { actions: kind.startsWith("dispatch") ? "write" : "read" };
 
 type ObservedCheckRun = { id: number; status: string; conclusion: string | null; external_id: string | null };
@@ -125,7 +125,8 @@ export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: s
   // GitHub's documented update schema has no null-conclusion reset. Reopen with
   // a fresh check, and bind it before dispatch so late older results cannot turn it green.
   if (operation.state !== "pending" && operation.request && latest?.external_id !== requestExternalId && !(latest?.external_id === externalId && latest.status === "completed")) throw new Error("automatic_check_request_superseded");
-  if (operation.state === "passed" && (!operation.request || !latest)) throw new Error("automatic_check_request_required");
+  // A pass needs a suite run behind it, except a trusted non-runtime plan that selected no suite at all.
+  if (operation.state === "passed" && (!(operation.request || isNoSuitesNeededPass(operation.state, operation.request, operation.detail)) || !latest)) throw new Error("automatic_check_request_required");
   if (operation.state === "pending" && requestExternalId === latest?.external_id && latest?.status === "completed") return { accepted: true };
   const create = !latest || operation.state === "pending" && (latest.status === "completed" || !operation.request && latest.external_id !== externalId || Boolean(requestExternalId && latest.external_id !== externalId && latest.external_id !== requestExternalId));
   const boundExternalId = requestExternalId ?? (create ? externalId : latest?.external_id) ?? externalId;

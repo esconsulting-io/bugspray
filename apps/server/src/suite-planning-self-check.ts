@@ -73,7 +73,7 @@ try {
   const body = { schemaVersion: 1, selections: output.selections, advisoryScenarios: [], missingCoverage: [] };
   const withModel = (host?: SuiteSampler, i = modelInput) => planSuitesWithModel({ input: i, policy, readInventory: registry.read, readCurrentIdentity: () => suitePlanningIdentity(i, policy), sampler: host, timeoutMs: 10 });
   const sampled = await withModel(sampler(body));
-  assert.deepEqual(sampled.proposal, { ...body, identity: await suitePlanningIdentity(modelInput, policy), modelVersion: "synthetic-host", promptVersion: "registered-suites-v3" });
+  assert.deepEqual(sampled.proposal, { ...body, identity: await suitePlanningIdentity(modelInput, policy), modelVersion: "synthetic-host", promptVersion: "registered-suites-v4" });
   assert.equal(sampled.plan.modelVersion, "synthetic-host");
   assert.ok(sampled.plan.selectedSuites.some(s => s.reasons.some(r => r.source === "planner")));
   assert.ok(sampled.plan.blockers.includes("catalog_resolution_pending_syn_1427"));
@@ -83,7 +83,7 @@ try {
     assert.equal(rejected.proposal === null, "commands" in bad, "raw recommendation stays separate from semantic rejection; schema failures expose no proposal");
     assert.ok(!rejected.plan.selectedSuites.some(s => s.reasons.some(r => r.source === "planner")));
     assert.ok(rejected.plan.fallback);
-    assert.equal(rejected.plan.promptVersion, "registered-suites-v3");
+    assert.equal(rejected.plan.promptVersion, "registered-suites-v4");
     assert.equal(rejected.plan.modelVersion, "synthetic-host");
   }
   const unavailable = await withModel();

@@ -63,6 +63,33 @@ async function fixture(version2=false) {
   } finally { x.db.close(); }
 }
 {
+  // A docs-only change under model_final, with the reviewed policy's nonRuntimePaths, passes with no preview or CI run.
+  const withId = async <T extends { id: string }>(plan: T) => { const { id: _id, ...body } = plan; return { ...plan, id: await planningDigest(body) }; };
+  const narrowed = async (x: Awaited<ReturnType<typeof fixture>>, paths: string[], narrowing: Record<string, unknown>) =>
+    withId({ ...x.f.plan, input: { ...x.f.plan.input, changes: paths.map(path => ({ status: "modified" as const, path })) }, narrowing: { mode: "model_final", applied: false, droppedSuites: [], notApplied: [], ...narrowing } } as typeof x.f.plan);
+  const run = async (paths: string[], narrowing: Record<string, unknown> = {}, nonRuntimePaths: string[] | null = ["docs/**", "**/*.md"]) => {
+    const x = await fixture(true);
+    if (nonRuntimePaths) Object.assign(x.policy, { nonRuntimePaths });
+    const plan = await narrowed(x, paths, narrowing);
+    x.providers.plan = async () => plan;
+    x.preview(); await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    return x;
+  };
+  const docs = await run(["docs/guide.md", "README.md"]);
+  try {
+    assert.equal(docs.state(), "passed"); assert.equal(docs.metrics().dispatched, 0);
+    const pass = docs.published.at(-1)!;
+    assert.equal(pass.state, "passed"); assert.equal(pass.detail?.cause, "no_runtime_change");
+    assert.equal(pass.detail?.planner?.selected.length, 0); assert.equal(pass.detail?.planner?.narrowing?.nonRuntime, true);
+  } finally { docs.db.close(); }
+  // Anything else dispatches as before: a code file, shadow mode, a blocked narrowing, no reviewed list.
+  for (const [paths, narrowing, list] of [[["docs/guide.md", "src/main.ts"], {}, undefined], [["docs/guide.md"], { mode: "shadow" }, undefined],
+    [["docs/guide.md"], { notApplied: ["planner_output_unavailable"] }, undefined], [["docs/guide.md"], {}, null]] as const) {
+    const x = await run([...paths], narrowing, list === null ? null : ["docs/**", "**/*.md"]);
+    try { assert.equal(x.metrics().dispatched, 1, JSON.stringify([paths, narrowing, list])); assert.ok(!x.checks.includes("passed")); } finally { x.db.close(); }
+  }
+}
+{
   const x = await fixture();
   try { x.disable(); assert.equal((await x.flow.onEvent(x.event,"pull_request")).status,"disabled"); assert.equal(x.metrics().planned,0); } finally {x.db.close();}
 }

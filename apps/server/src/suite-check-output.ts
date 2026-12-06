@@ -29,7 +29,10 @@ export const checkSuiteSchema = z.object({ suiteId: code, status: code, tests: z
   failures: z.array(checkFailureSchema).max(CHECK_FAILURES_MAX).optional(), moreFailures: z.number().int().min(0).max(1000000).optional() }).strict();
 export const checkPlannerSchema = z.object({ fallback: z.boolean(),
   selected: z.array(z.object({ suiteId: code, reasons: z.array(text(PLAN_REASON_MAX)).max(3) }).strict()).max(20),
-  skipped: z.array(code).max(20) }).strict();
+  skipped: z.array(code).max(20),
+  // Model-led narrowing: what was (model_final) or would have been (shadow) dropped, or why it was not allowed.
+  narrowing: z.object({ mode: z.enum(["shadow", "model_final"]), applied: z.boolean(), nonRuntime: z.boolean(),
+    dropped: z.array(z.object({ suiteId: code, reason: text(PLAN_REASON_MAX) }).strict()).max(20), notApplied: z.array(code).max(10) }).strict().optional() }).strict();
 
 /** Codes, bounded CI text, the approved repository's run/job links and an optional tenant report page. */
 export function suiteCheckDetailSchema(runUrl: RegExp, jobUrl: RegExp) {
@@ -89,11 +92,28 @@ const reasonLabels: Record<SuitePlan["selectedSuites"][number]["reasons"][number
   trusted_mandatory_smoke: "mandatory suite", trusted_explicit_dependency: "declared dependency of a changed path",
   trusted_conservative_fallback: "conservative fallback", registered_change_match: "matches the changed files", planner: "planner"
 };
+export const NO_RUNTIME_CHANGE = "no_runtime_change";
+/** The check detail for a change that runs no registered suite: nothing selected, every suite skipped. */
+export function noSuitesPlannerDetail(plan: Pick<SuitePlan, "fallback">, observationSuiteIds: string[]): CheckPlanner {
+  return { fallback: plan.fallback, selected: [], skipped: observationSuiteIds.slice(0, 20),
+    narrowing: { mode: "model_final", applied: true, nonRuntime: true, dropped: [], notApplied: [] } };
+}
+/** The one pass with no suite run behind it. Providers must still verify the PR's files against the reviewed policy. */
+export function isNoSuitesNeededPass(state: string, request: unknown, detail: { cause?: string; planner?: CheckPlanner } | undefined) {
+  const n = detail?.planner?.narrowing;
+  return state === "passed" && !request && detail?.cause === NO_RUNTIME_CHANGE && n?.applied === true && n.nonRuntime && detail.planner!.selected.length === 0;
+}
 /** Which suites the plan chose and why, and which it left out. */
-export function plannerDetail(plan: Pick<SuitePlan, "fallback" | "selectedSuites">, observationSuiteIds: string[]): CheckPlanner {
+export function plannerDetail(plan: Pick<SuitePlan, "fallback" | "selectedSuites" | "narrowing">, observationSuiteIds: string[]): CheckPlanner {
   const selected = plan.selectedSuites.slice(0, 20).map(s => ({ suiteId: s.suiteId,
     reasons: s.reasons.slice(0, 3).map(r => clip(publicText(`${reasonLabels[r.source]}: ${r.detail}`), PLAN_REASON_MAX)) }));
-  return { fallback: plan.fallback, selected, skipped: observationSuiteIds.filter(id => !plan.selectedSuites.some(s => s.suiteId === id)).slice(0, 20) };
+  const n = plan.narrowing, applied = n?.applied ? n.droppedSuites.map(d => d.suiteId) : [];
+  const narrowing: CheckPlanner["narrowing"] = n && { mode: n.mode, applied: n.applied, nonRuntime: false,
+    dropped: n.droppedSuites.slice(0, 20).map(d => ({ suiteId: d.suiteId, reason: clip(publicText(d.reason), PLAN_REASON_MAX) })),
+    notApplied: n.notApplied.filter(c => code.safeParse(c).success).slice(0, 10) };
+  return { fallback: plan.fallback, selected,
+    skipped: observationSuiteIds.filter(id => !plan.selectedSuites.some(s => s.suiteId === id) && !applied.includes(id)).slice(0, 20),
+    ...(narrowing ? { narrowing } : {}) };
 }
 
 /** Per-suite results and failures from a stored receipt, redacted and bounded to the broker's request budget. */
@@ -152,7 +172,14 @@ function plannerSection(planner: CheckPlanner) {
     planner.fallback ? `Bugspray ran its conservative fallback set (${planner.selected.length} of ${total} registered suites) because it could not narrow the selection safely.`
       : `Bugspray selected ${planner.selected.length} of ${total} registered suites for this change.`, ""];
   for (const s of planner.selected) lines.push(`- **Selected** \`${s.suiteId}\`${s.reasons.length ? `: ${s.reasons.map(r => publicText(r).replace(/[<>]/g, "")).join("; ")}` : ""}`);
+  const n = planner.narrowing;
+  if (n?.applied) for (const d of n.dropped) lines.push(`- **Dropped** \`${d.suiteId}\`: its change paths matched, but the planner found the diff cannot affect it: ${publicText(d.reason).replace(/[<>]/g, "")}`);
   for (const id of planner.skipped) lines.push(`- **Not selected** \`${id}\`: the plan found no change affecting it, so it did not run.`);
+  if (n?.mode === "shadow") {
+    lines.push("", n.notApplied.length ? `_Shadow mode: the planner could not narrow this selection (${n.notApplied.map(c => `\`${c}\``).join(", ")})._`
+      : n.dropped.length ? `_Shadow mode: the planner would have dropped ${n.dropped.map(d => `\`${d.suiteId}\``).join(", ")}. Nothing was dropped._`
+      : "_Shadow mode: the planner would not have dropped any suite._");
+  } else if (n && !n.applied && n.notApplied.length) lines.push("", `_The planner could not narrow this selection safely: ${n.notApplied.map(c => `\`${c}\``).join(", ")}._`);
   return lines;
 }
 function failureBlock(suiteId: string, f: CheckFailure) {
@@ -178,6 +205,10 @@ export function renderSuiteCheck(view: SuiteCheckView) {
     ...(detail?.runUrl ? [`- **GitHub Actions run:** ${detail.runUrl}`] : []), ...(detail?.jobUrl ? [`- **Job:** ${detail.jobUrl}`] : [])];
   const report = detail?.reportUrl ? ["", `_Optional, for Bugspray account holders:_ [timeline and history on Bugspray](${detail.reportUrl}). Everything needed to act on this check is above.`] : [];
 
+  if (state === "passed" && detail?.cause === "no_runtime_change") {
+    const summary = ["**No registered suites needed.** Every changed file matches the repository's reviewed non-runtime paths, so nothing the suites exercise changed.", "", ...links, ...report];
+    return { title: "No registered suites needed for this change", summary: fit(summary, "truncated") };
+  }
   if (state !== "failed") {
     const headline = state === "passed" ? view.copy.passed : view.copy.pending;
     const summary = [headline, "", ...links, ...(suites.length ? ["", "### Suites", "", ...suiteTable(suites, planner)] : []), ...(planner ? ["", ...plannerSection(planner)] : []), ...report];
