@@ -12,11 +12,15 @@ const ids = z.array(key).max(20).refine(v => new Set(v).size === v.length, "Dupl
 const branch = z.string().min(1).max(200).regex(/^[A-Za-z0-9._/-]+$/).refine(v => !v.includes("..") && !v.startsWith("/") && !v.endsWith("/"), "Use a plain branch name.");
 const label = z.string().min(1).max(50).refine(v => v === v.trim() && !/[\u0000-\u001f\u007f,]/u.test(v), "Use a label name without surrounding whitespace, commas or control characters.");
 export const registeredSuiteWorkflow = registryPath.refine(v => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(v), "Use a GitHub Actions workflow file.");
+const runnerPath = z.string().min(1).max(200).regex(/^[A-Za-z0-9._-][A-Za-z0-9._/-]*$/).refine(v => !v.split("/").includes(".."), "Use a repository-relative path.");
 export const registeredSuitesPolicySchema = z.object({
   schemaVersion: z.literal(3), kind: z.literal("registered-suites"),
   policyId: z.string().regex(REGISTERED_SUITES_POLICY_ID, "Use <tenant>/registered-suites/v<n>."),
   enabled: z.boolean(), scope: registryScopeSchema, repositoryId: z.number().int().positive().safe(), baseBranch: branch,
-  runner: z.object({ workflow: registeredSuiteWorkflow, ref: z.string().regex(/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/), job: key }).strict(),
+  // `paths`: files, or directories ending in "/", on the runner ref that a run uses besides its workflow, `.github/` and
+  // `.bugspray/`. A merge to the runner ref that touches none of them leaves in-flight runs valid (no re-dispatch).
+  runner: z.object({ workflow: registeredSuiteWorkflow, ref: z.string().regex(/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/), job: key,
+    paths: z.array(runnerPath).min(1).max(20).optional() }).strict(),
   allowedEventActions: z.array(z.enum(registeredSuiteActions)).min(1).max(5).refine(v => new Set(v).size === v.length, "Duplicate event actions."),
   // Empty: every eligible PR runs. Otherwise the PR must carry one of these labels.
   requiredLabels: z.array(label).max(10).default([]),

@@ -5,7 +5,7 @@ import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import { createAutomaticPrFlow } from "./automatic-pr.js";
 import { automaticPolicyReady, automaticPrPolicySchema, standingExecutionPolicySchema } from "../../shared/automatic-pr.js";
 import { registeredSuitesPolicySchema } from "../../shared/registered-suites.js";
-import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
+import { brokerRetireRegistered, createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
 import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
 import { registeredSuitesPolicy, suiteRepositories } from "./automatic-pr-runtime.js";
@@ -162,6 +162,69 @@ for (const mutate of [(pr: { draft: boolean }) => { pr.draft = true; }, (pr: { b
     await x.flow.reconcile(); assert.equal(x.github.state.dispatches.length, 2, "A fresh request is dispatched against the new runner commit");
   } finally { x.close(); }
 }
+// A merge that leaves the runner untouched keeps the in-flight run: no second dispatch, and its pass turns the check green.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.github.state.mainChanges = ["framework/services/agent.py", "docs/readme.md"]; x.github.state.main = "c".repeat(40);
+    await x.flow.reconcile(); assert.equal(x.state(), "collecting", "An unrelated merge leaves the work running");
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 1 }, { suiteId: "stack-chat", status: "passed", tests: 1 }]);
+    await x.flow.reconcile(42);
+    assert.equal(x.state(), "passed"); assert.equal(x.github.state.dispatches.length, 1, "No re-dispatch for a merge that did not touch the runner");
+    assert.ok(x.checks().includes("completed:success"));
+    // The same merge through a guarded path (or a policy runner path) is a runner change.
+    for (const changed of [".bugspray/suites.json", ".github/actions/setup/action.yml"]) {
+      const y = await harness();
+      try {
+        await y.flow.onEvent(y.event, "pull_request"); await y.flow.reconcile();
+        y.github.state.mainChanges = [changed]; y.github.state.main = "c".repeat(40);
+        await y.flow.reconcile(42); await y.flow.reconcile(42);
+        assert.equal(y.github.state.dispatches.length, 2, `${changed} re-dispatches`);
+        assert.equal(y.github.state.runs[1].conclusion, "cancelled", `${changed}: the stale run is cancelled, not left running`);
+      } finally { y.close(); }
+    }
+    const z = await harness({ runner: { ...x.policy.runner, paths: ["scripts/stack_e2e_result.py"] } });
+    try {
+      await z.flow.onEvent(z.event, "pull_request"); await z.flow.reconcile();
+      z.github.state.mainChanges = ["scripts/stack_e2e_result.py"]; z.github.state.main = "c".repeat(40);
+      await z.flow.reconcile(42); await z.flow.reconcile(42);
+      assert.equal(z.github.state.dispatches.length, 2, "A policy runner path counts as a runner change");
+    } finally { z.close(); }
+  } finally { x.close(); }
+}
+// A PR closed or pushed mid-flight: its check concludes neutral (never stuck in progress) and its run is cancelled, at once.
+for (const move of ["closed", "pushed"] as const) {
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.equal(x.state(), "collecting"); assert.equal(x.github.state.runs[0].status, "queued");
+    if (move === "closed") x.github.state.pr.state = "closed"; else x.github.state.pr.head.sha = "d".repeat(40);
+    if (move === "closed") assert.equal((await x.flow.onEvent({ ...x.event, action: "closed" }, "pull_request")).status, "scheduled", "closed wakes the flow");
+    await x.flow.reconcile(42).catch(() => "retry");
+    const row = x.db.prepare("SELECT state FROM automatic_pr_work WHERE pull_request_number=42 AND candidate_commit=?").get(x.f.candidate) as { state: string };
+    assert.equal(row.state, "superseded", move);
+    assert.ok(x.github.state.checks.some(c => c.head_sha === x.f.candidate && c.status === "completed" && c.conclusion === "neutral"), `${move}: the old head's check concludes neutral`);
+    assert.ok(!x.github.state.checks.some(c => c.head_sha === x.f.candidate && c.status !== "completed"), `${move}: nothing left in progress`);
+    assert.equal(x.github.state.runs.at(-1)!.conclusion, "cancelled", `${move}: the orphaned run is cancelled`);
+  } finally { x.close(); }
+}
+// The broker only retires work GitHub shows is over: a live head's check and run are never touched.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    const target = registeredSuiteTarget(x.policy), actions = directRegisteredSuiteActions(x.f.config, FIXTURE_INSTALLATION, target);
+    const operation = { kind: "retire-registered" as const, pr: 42, candidate: x.f.candidate, policyDigest: await planningDigest(x.policy), cause: "pr_closed" as const };
+    await assert.rejects(brokerRetireRegistered(actions, target, operation, AbortSignal.timeout(5000)), /registered_retire_not_superseded/);
+    const request = JSON.parse(x.github.state.dispatches[0].request_json);
+    await assert.rejects(brokerRetireRegistered(actions, target, { ...operation, cause: "runner_changed", request }, AbortSignal.timeout(5000)), /registered_retire_not_superseded/, "runner unchanged");
+    x.github.state.mainChanges = ["src/app.py"]; x.github.state.main = "c".repeat(40);
+    await assert.rejects(brokerRetireRegistered(actions, target, { ...operation, cause: "runner_changed", request }, AbortSignal.timeout(5000)), /registered_retire_not_superseded/, "an unrelated merge is not a runner change");
+    await assert.rejects(brokerRetireRegistered(actions, target, { ...operation, request: { ...request, pullRequestNumber: 43 } }, AbortSignal.timeout(5000)), /registered_request_binding/);
+    assert.ok(!x.github.state.checks.some(c => c.conclusion === "neutral")); assert.notEqual(x.github.state.runs[0].conclusion, "cancelled");
+  } finally { x.close(); }
+}
 // The policy's own deadline applies to a run that never reports.
 {
   const x = await harness({ timeouts: { waitMinutes: 5, evidenceMinutes: 5 } });
@@ -171,4 +234,4 @@ for (const mutate of [(pr: { draft: boolean }) => { pr.draft = true; }, (pr: { b
     assert.equal(x.state(), "failed"); assert.equal(String(x.db.prepare("SELECT reason FROM automatic_pr_work").get()?.reason), "ci_evidence_timeout");
   } finally { x.close(); }
 }
-console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges and policy deadlines passed; offline only");
+console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges (unrelated merges keep the run, runner changes cancel it), closed/pushed PRs conclude neutral with the run cancelled, broker-verified retire and policy deadlines passed; offline only");

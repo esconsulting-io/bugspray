@@ -25,6 +25,10 @@ export type AutomaticPrProviders = {
   /** Runs at the end of every full sweep, after the suites work. Best-effort: it never changes the sweep's result. */
   afterSweep?(): Promise<void>;
   executionState?(request: SuiteCiRequest): Promise<{ state: "pending" | "completed"; failed: boolean }>;
+  /** Whether evidence from a run at runner revision `from` still stands at `to`. Absent: only the same revision does. */
+  runnerCompatible?(from: string, to: string): Promise<boolean>;
+  /** Ends superseded work on GitHub: neutral check (not for runner_changed) and the request's run cancelled. Best-effort. */
+  retire?(pr: number, candidate: string, policyDigest: string, cause: RetireCause, request?: SuiteCiRequest): Promise<void>;
   publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail): Promise<void>;
   readPolicy(): Promise<{ policy: unknown; runnerCommit: string }>;
   readPr(pr: number): Promise<unknown>;
@@ -35,6 +39,7 @@ export type AutomaticPrProviders = {
   attest(request: SuiteCiRequest, signal: AbortSignal): Promise<unknown>;
   transport: SuiteCiTransport;
 };
+type RetireCause = "pr_closed" | "head_moved" | "not_eligible" | "runner_changed";
 export const AUTOMATIC_CI_EVIDENCE_TIMEOUT_MS = 60 * 60 * 1000;
 // A plan or qualified preview that never arrives must not leave the check in progress forever.
 export const AUTOMATIC_WAIT_TIMEOUT_MS = 60 * 60 * 1000;
@@ -100,16 +105,35 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const time = new Date(now()).toISOString();
     await store.batch([{sql:`INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,created_at,updated_at,waiting_since) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET state=CASE WHEN ?=1 THEN 'waiting_preview' ELSE 'waiting_plan' END,updated_at=excluded.updated_at,waiting_since=excluded.waiting_since WHERE ?=1 OR automatic_pr_work.state='superseded'`,values:[...key(p,pr,candidate),time,time,time,pending?1:0,pending?1:0]}]);
   }
-  async function current(p: Policy, pr: number, candidate: string) {
+  /** Why this head is no longer the PR's work, or null while it still is. */
+  async function standing(p: Policy, pr: number, candidate: string): Promise<Exclude<RetireCause, "runner_changed"> | null> {
     const latest = automaticPrSnapshotSchema.parse(await providers.readPr(pr));
-    return latest.number === pr && eligible(latest, p.policy) && latest.head.sha === candidate;
+    if (latest.number !== pr) return "not_eligible";
+    if (latest.state !== "open") return "pr_closed";
+    if (latest.head.sha !== candidate) return "head_moved";
+    return eligible(latest, p.policy) ? null : "not_eligible";
+  }
+  async function current(p: Policy, pr: number, candidate: string) { return await standing(p, pr, candidate) === null; }
+  const compatible = async (from: string, to: string) => from === to || (providers.runnerCompatible ? await providers.runnerCompatible(from, to) : false);
+  async function storedRequest(p: Policy, requestId: string) {
+    const row = (await store.all("SELECT request_json,delivery_status FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId, p.policy.scope.repository, p.policy.scope.productId, requestId]))[0];
+    return row ? { request: JSON.parse(String(row.request_json)) as SuiteCiRequest, status: String(row.delivery_status) } : null;
+  }
+  // A superseded check used to stay "in progress" forever and its run kept going. End both on GitHub; a failure
+  // here is logged and never blocks the state change (the sweep does not revisit superseded work).
+  async function retireWork(p: Policy, pr: number, candidate: string, cause: RetireCause, requestId: unknown) {
+    if (!providers.retire) return;
+    try {
+      const stored = typeof requestId === "string" && requestId ? await storedRequest(p, requestId) : null;
+      await providers.retire(pr, candidate, p.digest, cause, stored?.request);
+    } catch (error) { console.warn("Automatic PR retire unavailable", { pr, candidate, cause, kind: failureCode(error) }); }
   }
   async function active(p: Policy, request: SuiteCiRequest) {
     // Policy, main and the PR are independent reads; they are judged in this order.
     const latest = current(p, request.pullRequestNumber, request.identity.candidate.headCommit); latest.catch(() => {});
     const fresh = await policy();
     if (!fresh || fresh.digest !== p.digest) return { status: "blocked" as const, blockers: ["standing_policy_disabled_expired_or_changed"] };
-    if (fresh.runnerCommit !== request.trustedAdapterRevision) return { status: "superseded" as const, reason: RUNNER_MOVED };
+    if (!await compatible(request.trustedAdapterRevision, fresh.runnerCommit)) return { status: "superseded" as const, reason: RUNNER_MOVED };
     if (!await latest) return { status: "superseded" as const, reason: "candidate_or_eligibility_changed" };
     const selected = await read(p, request.pullRequestNumber, request.identity.candidate.headCommit);
     if (selected?.request_id !== request.requestId) return { status: "superseded" as const, reason: "selected_environment_changed" };
@@ -124,7 +148,9 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   // (every pass re-verifies main), and the next wake plans a new request against the new main.
   async function runnerMoved(p: Policy) {
     const fresh = await policy().catch(() => null);
-    return !!fresh && fresh.digest === p.digest && fresh.runnerCommit !== p.runnerCommit;
+    if (!fresh || fresh.digest !== p.digest || fresh.runnerCommit === p.runnerCommit) return false;
+    // A merge that leaves the runner untouched keeps the work; an unreadable comparison defers rather than restarts.
+    return !await compatible(p.runnerCommit, fresh.runnerCommit).catch(() => true);
   }
   // Only in-flight work restarts on a runner merge. A failed check stays failed (the next pass still
   // dispatches once a preview is ready), and a wait keeps its deadline, so merges cannot extend it.
@@ -132,6 +158,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const state = String((await read(p, pr, candidate))?.state);
     if (state === "blocked") return;
     if (state === "waiting_plan" || state === "waiting_preview") { await update(p, pr, candidate, token, state, RUNNER_MOVED); return; }
+    await retireWork(p, pr, candidate, "runner_changed", (await read(p, pr, candidate))?.request_id);
     await providers.publish(pr, candidate, p.digest, "pending").catch(() => console.warn("Automatic PR check publication unavailable", { kind: "provider_unavailable" }));
     await update(p, pr, candidate, token, "waiting_preview", RUNNER_MOVED, true);
   }
@@ -155,7 +182,15 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     let row = await read(p, pr, candidate);
     if (!row || row.lease_token !== token) return "busy" as const;
     try {
-      if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded", "candidate_or_eligibility_changed"); return; }
+      const moved = await standing(p, pr, candidate);
+      if (moved) { await retireWork(p, pr, candidate, moved, row.request_id); await update(p, pr, candidate, token, "superseded", "candidate_or_eligibility_changed"); return; }
+      // Keep running work across merges that leave the runner untouched: rebuilding the request at the new runner
+      // revision would mint a new request ID and dispatch the suites again.
+      if (row.request_id) {
+        const stored = await storedRequest(p, String(row.request_id));
+        const revision = stored?.request.trustedAdapterRevision;
+        if (revision && revision !== p.runnerCommit && ["delivered", "delivery_unknown"].includes(stored.status) && await compatible(revision, p.runnerCommit)) p = { ...p, runnerCommit: revision };
+      }
       if (!row.request_id && !["passed","failed","blocked"].includes(String(row.state))) await providers.publish(pr, candidate, p.digest, "pending");
       // Run the readiness read and planning concurrently; neither can authorize dispatch alone.
       const previewTask = providers.preview(pr, candidate, p.runnerCommit, !row.request_id);
@@ -190,7 +225,8 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         if (waitedOut(p, row)) { await timedOut(p, pr, candidate, token, plan ? "preview" : "plan"); return; }
         await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required"); return;
       }
-      if (!await current(p, pr, candidate)) { await update(p, pr, candidate, token, "superseded"); return; }
+      const movedBeforeDispatch = await standing(p, pr, candidate);
+      if (movedBeforeDispatch) { await retireWork(p, pr, candidate, movedBeforeDispatch, row.request_id); await update(p, pr, candidate, token, "superseded"); return; }
       const authorization = preview.authorization;
       if (authorization.policyDigest !== p.digest || authorization.policyId !== p.policy.policyId) throw new Error("standing_authorization_changed");
       const body = { schemaVersion: 1 as const, planId: plan.id, identity: plan.identity, pullRequestNumber: pr,
@@ -200,6 +236,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       if (row.request_id !== request.requestId) {
         const ready = await providers.preview(pr,candidate,p.runnerCommit,true);
         if (!ready || await planningDigest(ready.environment) !== await planningDigest(preview.environment)) throw new AutomaticPrEvidenceError("selection_pending");
+        // The request this one replaces was dispatched against a runner that has since changed: stop its run.
+        if (row.request_id) {
+          const replaced = await storedRequest(p, String(row.request_id));
+          if (replaced && replaced.request.trustedAdapterRevision !== p.runnerCommit) await retireWork(p, pr, candidate, "runner_changed", row.request_id);
+        }
       }
       // A duplicate selection event can create an unbound pending check for an
       // existing request. Bind it again without restarting its immutable execution.
@@ -235,6 +276,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
           ...(attempt?.receipt?.artifactUrl ? { runUrl: attempt.receipt.artifactUrl } : {}), ...(attempt?.receipt?.jobUrl ? { jobUrl: attempt.receipt.jobUrl } : {}) };
         const passedDetail: AutomaticPrCheckDetail = { suites: detail.suites, planner, ...(detail.runUrl ? { runUrl: detail.runUrl } : {}), ...(detail.jobUrl ? { jobUrl: detail.jobUrl } : {}) };
         if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : passedDetail);
+        if (state === "superseded") { const moved = await standing(p, pr, candidate).catch(() => null); if (moved) await retireWork(p, pr, candidate, moved, request.requestId); }
         await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
       } else {
         if (await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
@@ -306,6 +348,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       return {status:"scheduled",pullRequestNumber:number};
     },
     async onEvent(event: GitHubWebhookEvent, eventName: string) {
+      if (eventName === "pull_request" && event.action === "closed") {
+        const p = await policy(); if (!p) return { status: "disabled" };
+        if (event.installationId !== providers.installationId || event.repositoryId !== p.policy.repositoryId || event.repository.toLowerCase() !== p.policy.scope.repository) return { status: "ignored" };
+        return { status: "scheduled" };
+      }
       const selectionEvent = eventName === "issue_comment" && event.previewSelectionRequested && event.commentId;
       if (!selectionEvent && (eventName !== "pull_request" || !(providers.triggerActions ?? automaticPrActions).some(a => a === event.action))) return { status: "not_triggered" };
       const p = await policy(); if (!p) return { status: "disabled" };
@@ -332,7 +379,13 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       if (targetPr !== undefined) {
         if (!Number.isSafeInteger(targetPr) || targetPr<1) throw new Error("invalid_automatic_target");
         const pr = automaticPrSnapshotSchema.parse(await providers.readPr(targetPr));
-        if (pr.number!==targetPr || !eligible(pr,p.policy)) return "done";
+        const live = pr.number===targetPr && eligible(pr,p.policy);
+        // Older heads of this PR, or all of them once it closed: end their work now instead of on a later sweep.
+        const s = p.policy.scope, inFlight = IN_FLIGHT.map(() => "?").join(",");
+        const stale = await store.all(`SELECT candidate_commit FROM automatic_pr_work WHERE workspace_id=? AND repository=? AND product_id=? AND policy_digest=? AND pull_request_number=? AND state IN (${inFlight}) AND candidate_commit<>?`,
+          [s.workspaceId,s.repository,s.productId,p.digest,targetPr,...IN_FLIGHT,live ? pr.head.sha : ""]);
+        for (const row of stale) await advance(p,targetPr,String(row.candidate_commit));
+        if (!live) return "done";
         await enqueue(p,targetPr,pr.head.sha);
         const outcome = await advance(p,targetPr,pr.head.sha);
         return outcome === "busy" || outcome === "deferred" ? "retry" : "done";

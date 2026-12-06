@@ -205,7 +205,8 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
 export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWebhookEvent, eventName: string) {
   const repository = suiteRepositories(env).find(r => r.automaticPrPolicy.repositoryId === event.repositoryId);
   const triggers: readonly string[] = repository?.automaticPrPolicy.allowedEventActions ?? registeredSuitesPolicy(env)?.allowedEventActions ?? automaticPrActions;
-  if (!(eventName === "issue_comment" && event.previewSelectionRequested) && (eventName !== "pull_request" || !triggers.some(action=>action===event.action))) return { status: "not_triggered" };
+  // "closed" also wakes the flow: it ends the PR's in-flight work (neutral check, cancelled run) at once.
+  if (!(eventName === "issue_comment" && event.previewSelectionRequested) && (eventName !== "pull_request" || !(event.action === "closed" || triggers.some(action=>action===event.action)))) return { status: "not_triggered" };
   const flow = (await runtimeContext(env, repository))?.flow;
   const result = flow ? await flow.onEvent(event, eventName) : { status: "disabled" };
   // Durable queue wakeup starts planning independently of the frontend preview workflow.

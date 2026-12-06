@@ -5,7 +5,7 @@ import { createAutomaticRecordsProvider } from "../apps/server/src/automatic-pr-
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
 import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-adapter.js";
-import { brokerDispatchRegistered, brokerPublishRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
+import { brokerDispatchRegistered, brokerPublishRegistered, brokerRetireRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
 import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
@@ -299,8 +299,11 @@ async function registeredSuiteActions(request: Request, env: BrokerBindings, ten
   let result: unknown;
   if (operation.kind === "dispatch-registered") result = await brokerDispatchRegistered(actions, target, operation, signal);
   else if (operation.kind === "suite-check") result = await brokerPublishRegistered(actions, target, operation, slug ? { login: `${slug}[bot]`, type: "Bot" } : null, signal);
+  // Never through the read fall-through: a retire is honoured only once GitHub shows the work is over.
+  else if (operation.kind === "retire-registered") result = await brokerRetireRegistered(actions, target, operation, signal);
   else result = await actions(operation, signal);
-  await auditBestEffort(env, tenant.id, operation.kind === "dispatch-registered" ? "DISPATCH_REGISTERED_SUITES" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK" : "READ_REGISTERED_SUITES", repository.fullName, 200);
+  await auditBestEffort(env, tenant.id, operation.kind === "dispatch-registered" ? "DISPATCH_REGISTERED_SUITES" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK"
+    : operation.kind === "retire-registered" ? "RETIRE_REGISTERED_SUITES" : "READ_REGISTERED_SUITES", repository.fullName, 200);
   return json(result);
 }
 

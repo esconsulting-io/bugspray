@@ -89,7 +89,9 @@ export function fakeGitHub(f: Awaited<ReturnType<typeof registeredSuitesFixture>
     pr: { number: 42, state: "open", draft: false, base: { ref: "main", repo: { id: FIXTURE_REPOSITORY.id } }, head: { sha: f.candidate, repo: { id: FIXTURE_REPOSITORY.id } }, labels: [] as { name: string }[] },
     runs: [] as FakeRun[], dispatches: [] as Record<string, string>[], reports: new Map<number, string>(),
     checks: [] as FakeCheckRun[],
-    tokens: [] as Record<string, unknown>[], calls: [] as string[]
+    tokens: [] as Record<string, unknown>[], calls: [] as string[],
+    // Files a later main changed since the earlier one (the compare API). Default: the runner workflow, so a move is a runner change.
+    mainChanges: [f.policy.runner.workflow] as string[]
   };
   const repo = `/repos/${FIXTURE_REPOSITORY.fullName}`;
   const handler = async (url: URL, method: string, body: Record<string, unknown> | null): Promise<Response> => {
@@ -108,6 +110,14 @@ export function fakeGitHub(f: Awaited<ReturnType<typeof registeredSuitesFixture>
       return new Response(null, { status: 204 });
     }
     if (path === `/actions/workflows/${f.policy.runner.workflow.split("/").at(-1)}/runs`) return Response.json({ workflow_runs: state.runs });
+    const compare = /^\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path);
+    if (compare) return Response.json(compare[1] === compare[2] ? { status: "identical", behind_by: 0, files: [] } : { status: "ahead", behind_by: 0, files: state.mainChanges.map(filename => ({ filename })) });
+    const cancel = /^\/actions\/runs\/([0-9]+)\/cancel$/.exec(path);
+    if (cancel && method === "POST") {
+      const found = state.runs.find(r => r.id === Number(cancel[1])); if (!found) return Response.json({ message: "Not Found" }, { status: 404 });
+      if (found.status === "completed") return Response.json({ message: "Cannot cancel a completed run" }, { status: 409 });
+      found.status = "completed"; found.conclusion = "cancelled"; return new Response(null, { status: 202 });
+    }
     const run = /^\/actions\/runs\/([0-9]+)(\/artifacts)?$/.exec(path);
     if (run) {
       const found = state.runs.find(r => r.id === Number(run[1])); if (!found) return Response.json({ message: "Not Found" }, { status: 404 });
