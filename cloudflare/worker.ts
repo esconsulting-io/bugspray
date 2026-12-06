@@ -9,6 +9,7 @@ import {
   type StopParams
 } from "@cloudflare/containers";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { unsupportedMcpProtocolError } from "../apps/server/src/mcp-protocol.js";
 import { env } from "cloudflare:workers";
 import { httpServerHandler } from "cloudflare:node";
 import { createServer } from "node:http";
@@ -522,6 +523,8 @@ async function handleMcpRequest(
   if (gatewayAssertion && !await mcpGatewayRequestMatches(gatewayAssertion.requestHash, requestBody)) {
     return mcpUnauthorized(requestBindings);
   }
+  const protocolError = unsupportedMcpProtocolError(request.headers.get("mcp-protocol-version"), requestBody);
+  if (protocolError) return jsonResponse(400, protocolError);
   const interactiveIdentity = gatewayAssertion?.identity || oauthToken;
   const boundedRequest = new Request(request, { body: requestBody });
 
