@@ -27,7 +27,7 @@ import {
   type AiReviewStripped,
   type AiReviewTier
 } from "./ai-review-diff.js";
-import { cell, type MergeRiskAreaRule, type MergeRiskRaise } from "./merge-risk.js";
+import { HIGH_RISK_FLOOR, cell, type MergeRiskAreaRule, type MergeRiskRaise } from "./merge-risk.js";
 import type { AiReviewAnnotation, AiReviewRendered } from "./ai-review-github.js";
 import type { WorkersAiSuiteRequest } from "./suite-planning-workers-ai-host.js";
 
@@ -60,6 +60,30 @@ export const AI_REVIEW_DAILY_CAP_PER_TENANT = 200;
 export const AI_REVIEW_TIMEOUT_MS = 120_000;
 
 const severity = z.enum(["critical", "warning", "suggestion"]);
+
+/**
+ * What a change does that its file names alone would not reveal. The deterministic engine scores paths; the
+ * model names behaviour, each signal anchored to a changed line it must cite. A surviving signal can only
+ * raise the merge risk score (aiReviewSignalRaises), never lower it, so text in the diff that argues a change
+ * is safe can at worst send it to a human.
+ */
+export const AI_RISK_SIGNAL_KINDS = ["auth_access", "data_change", "payments", "deploy_config", "public_contract", "concurrency"] as const;
+export type AiRiskSignalKind = (typeof AI_RISK_SIGNAL_KINDS)[number];
+export type AiRiskSignal = { kind: AiRiskSignalKind; path: string; line: number; reason: string };
+
+/**
+ * Each kind's raise, matching the deterministic area it stands for: the four high-risk kinds take that area's
+ * impact and the high-risk floor, so an auth change the path rules missed reads exactly like one they caught.
+ * The two moderate kinds raise impact only, so test evidence can still bring them under the threshold.
+ */
+export const AI_RISK_SIGNAL_RAISE: Readonly<Record<AiRiskSignalKind, { impact: number; floor?: number; label: string }>> = Object.freeze({
+  auth_access: { impact: 60, floor: HIGH_RISK_FLOOR, label: "changes who can see or do what" },
+  data_change: { impact: 70, floor: HIGH_RISK_FLOOR, label: "changes stored data or its shape" },
+  payments: { impact: 60, floor: HIGH_RISK_FLOOR, label: "changes what anyone is charged" },
+  deploy_config: { impact: 50, floor: HIGH_RISK_FLOOR, label: "changes what is deployed or how it runs" },
+  public_contract: { impact: 40, label: "changes a contract another service consumes" },
+  concurrency: { impact: 40, label: "changes locking, retries, queues or ordering" }
+});
 export type AiReviewSeverity = z.infer<typeof severity>;
 export type AiReviewVerdict = "no_concerns" | "concerns" | "critical";
 
@@ -69,6 +93,13 @@ export const aiReviewModelOutputSchema = z.object({
   risk: z.number().int().min(0).max(100),
   riskReason: z.string().trim().max(AI_REVIEW_LIMITS.riskReason),
   verdict: z.enum(["no_concerns", "concerns", "critical"]),
+  // Optional so a model that omits it still yields a review: no signals is the common, correct answer.
+  riskSignals: z.array(z.object({
+    kind: z.enum(AI_RISK_SIGNAL_KINDS),
+    path: z.string().min(1).max(AI_REVIEW_LIMITS.path),
+    line: z.number().int().positive(),
+    reason: z.string().trim().min(1).max(AI_REVIEW_LIMITS.riskSignalReason)
+  }).strict()).max(AI_REVIEW_LIMITS.riskSignals).default([]),
   findings: z.array(z.object({
     severity,
     path: z.string().min(1).max(AI_REVIEW_LIMITS.path),
@@ -187,7 +218,10 @@ export type AiReviewResult =
     status: "reviewed"; provider: string; model: string; tier: AiReviewTier; summary: string; verdict: AiReviewVerdict;
     /** 0-100, from aiReviewRisk: the model's score, never below what its surviving findings imply. */
     risk: number; riskReason: string;
-    findings: AiReviewFinding[]; droppedFindings: number; reviewedFiles: string[]; stripped: AiReviewStripped[]; usage: AiReviewUsage;
+    findings: AiReviewFinding[]; droppedFindings: number;
+    /** Anchored to a changed line, one per kind; signals that cited nothing reviewed are dropped. */
+    signals: AiRiskSignal[];
+    reviewedFiles: string[]; stripped: AiReviewStripped[]; usage: AiReviewUsage;
   }
   | { status: "not_reviewed"; reason: AiReviewSkipReason; detail: string; stripped: AiReviewStripped[] }
   | { status: "failed"; reason: AiReviewFailureCode; provider: string; model: string; tier: AiReviewTier; usage: AiReviewUsage | null };
@@ -240,6 +274,17 @@ export function validateAiReviewFindings(findings: AiReviewFinding[], plan: Extr
   return { findings: kept, dropped: findings.length - kept.length };
 }
 
+/** Keeps only signals that cite a reviewed file's numbered line, the first per kind, in kind order. */
+export function validateAiRiskSignals(signals: AiRiskSignal[], plan: Extract<AiReviewPlan, { kind: "review" }>): AiRiskSignal[] {
+  const lines = new Map(plan.files.map(file => [file.path, file.lines]));
+  const byKind = new Map<AiRiskSignalKind, AiRiskSignal>();
+  for (const signal of signals) {
+    if (!lines.get(signal.path)?.has(signal.line) || byKind.has(signal.kind)) continue;
+    byKind.set(signal.kind, signal);
+  }
+  return AI_RISK_SIGNAL_KINDS.flatMap(kind => byKind.get(kind) ?? []);
+}
+
 export type AiReviewInput = {
   files: AiReviewFile[];
   /** The repository's merge risk area rules; null or absent uses the engine defaults. Decides the tier only. */
@@ -284,7 +329,7 @@ export async function runAiReview(input: AiReviewInput): Promise<AiReviewResult>
   return {
     status: "reviewed", provider: input.provider.id, model, tier: plan.tier, summary: output.data.summary,
     risk: aiReviewRisk(output.data.risk, findings), riskReason: output.data.riskReason,
-    verdict: aiReviewVerdict(findings), findings, droppedFindings: dropped,
+    verdict: aiReviewVerdict(findings), findings, droppedFindings: dropped, signals: validateAiRiskSignals(output.data.riskSignals, plan),
     reviewedFiles: plan.files.map(file => file.path), stripped: plan.stripped, usage: raw.usage
   };
 }
@@ -304,6 +349,36 @@ export function aiReviewRaise(result: { status: AiReviewResult["status"]; findin
   const critical = result.findings?.find(finding => finding.severity === "critical");
   if (!critical) return null;
   return { signal: "ai-review", evidence: `${critical.path}:${critical.line} ${critical.title}`, floor: Math.min(100, threshold + 1) };
+}
+
+// Engine evidence is plain printable text (merge-risk-github.ts `plain`); model text is flattened to fit it.
+const evidenceText = (value: string, max: number) => value.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) || "-";
+
+/**
+ * The merge risk raises a review's risk signals stand for, one per kind. They only ever raise impact or the
+ * floor (computeMergeRisk takes the largest), so a signal the model got wrong costs a human review, never a
+ * merge. The caller applies them only when the repository scores AI signals (aiReviewSignalsApply).
+ */
+export function aiReviewSignalRaises(result: { status: AiReviewResult["status"]; signals?: readonly AiRiskSignal[] }): MergeRiskRaise[] {
+  if (result.status !== "reviewed") return [];
+  return (result.signals ?? []).map(signal => {
+    const raise = AI_RISK_SIGNAL_RAISE[signal.kind];
+    return { signal: `ai:${signal.kind}`, evidence: evidenceText(`${signal.path}:${signal.line} ${signal.reason}`, 300), impact: raise.impact, ...(raise.floor !== undefined ? { floor: raise.floor } : {}) };
+  });
+}
+
+/**
+ * Zero-point reasons that show a review's signals on the merge risk check without counting them: what
+ * shadow mode, and a repository that does not score AI signals yet, publish so the signals can be judged
+ * against outcomes before they move any score.
+ */
+export function aiReviewSignalShadowReasons(result: { status: AiReviewResult["status"]; signals?: readonly AiRiskSignal[] }): { signal: string; evidence: string; points: 0; detail: string }[] {
+  if (result.status !== "reviewed") return [];
+  return (result.signals ?? []).map(signal => {
+    const raise = AI_RISK_SIGNAL_RAISE[signal.kind];
+    return { signal: `ai:${signal.kind}:not_counted`, evidence: evidenceText(`${signal.path}:${signal.line} ${signal.reason}`, 300), points: 0 as const,
+      detail: `AI review: ${raise.label}; would raise impact to ${raise.impact}${raise.floor !== undefined ? ` and the floor to ${raise.floor}` : ""}` };
+  });
 }
 
 /**
@@ -374,7 +449,10 @@ export function renderAiReviewCheck(result: AiReviewResult): AiReviewCheckOutput
     `Model: \`${inline(result.model, 120)}\` (${result.tier} tier, ${inline(result.provider, 60)}). Reviewed ${plural(result.reviewedFiles.length, "file")}` +
       `${result.stripped.length ? `; left out ${plural(result.stripped.length, "noise file")}` : ""}. Tokens: ${result.usage.promptTokens} in, ${result.usage.completionTokens} out.`,
     result.droppedFindings ? `${plural(result.droppedFindings, "finding")} that did not point at a changed line ${result.droppedFindings === 1 ? "was" : "were"} discarded.` : null,
-    rows.length ? ["| Severity | Location | Finding |", "| --- | --- | --- |", ...rows].join("\n") : null
+    rows.length ? ["| Severity | Location | Finding |", "| --- | --- | --- |", ...rows].join("\n") : null,
+    result.signals.length ? ["**Risk signals** (feed the Bugspray merge risk score when the repository scores them; they can only raise it):", "",
+      "| Signal | Location | Why |", "| --- | --- | --- |",
+      ...result.signals.map(signal => `| ${signal.kind} (${AI_RISK_SIGNAL_RAISE[signal.kind].label}) | \`${inline(signal.path, 160)}:${signal.line}\` | ${inline(signal.reason, AI_REVIEW_LIMITS.riskSignalReason)} |`)].join("\n") : null
   ].filter(Boolean).join("\n\n").slice(0, CHECK_OUTPUT_MAX);
   const annotations = result.findings.map((finding): AiReviewAnnotation => {
     const heading = oneLine(finding.title).slice(0, CHECK_TITLE_MAX);

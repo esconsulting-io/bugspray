@@ -736,6 +736,8 @@ db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0060_ai_review_claims.sq
 // migrations/0061_ai_review_risk.sql, re-runnable.
 ensureColumn("ai_reviews", "risk", "INTEGER CHECK (risk IS NULL OR (risk BETWEEN 0 AND 100))");
 ensureColumn("ai_reviews", "risk_reason", "TEXT");
+// migrations/0071_ai_review_signals.sql, re-runnable.
+ensureColumn("ai_reviews", "signals_json", "TEXT CHECK (signals_json IS NULL OR json_valid(signals_json))");
 db.prepare(`UPDATE repro_runs
   SET validation_purpose = 'submission', validation_expected_outcome = 'reproduced'
   WHERE validation_attempt IS NOT NULL AND validation_purpose IS NULL`).run();

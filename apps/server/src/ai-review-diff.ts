@@ -177,7 +177,7 @@ function numberedPatch(patch: string): string {
   }).join("\n");
 }
 
-export const AI_REVIEW_LIMITS = { findings: 20, summary: 600, title: 120, body: 2000, path: 400, riskReason: 240 } as const;
+export const AI_REVIEW_LIMITS = { findings: 20, summary: 600, title: 120, body: 2000, path: 400, riskReason: 240, riskSignals: 10, riskSignalReason: 240 } as const;
 
 export const AI_REVIEW_SYSTEM_PROMPT = [
   "You are a senior engineer giving a second-opinion code review of a pull request diff.",
@@ -194,7 +194,17 @@ export const AI_REVIEW_SYSTEM_PROMPT = [
   `At most ${AI_REVIEW_LIMITS.findings} findings, most severe first. critical: will break production, lose data or open a security hole. warning: likely bug. suggestion: worth a look. An empty findings list with verdict no_concerns is a good answer.`,
   "risk is how likely this change is to cause a production incident or regression if merged without a human reading it, judged from what the diff does and what it touches:",
   "0-10 trivial (docs, copy, tests only, isolated styling). 11-30 low (small, contained logic change). 31-60 moderate (shared code paths, data handling, behaviour users will notice). 61-85 high (auth, payments, migrations, concurrency, infrastructure, broad refactors). 86-100 severe (a critical finding, or a change that will very likely break production).",
-  "riskReason is one sentence naming what drives the score. Score the change, not the quality of the code: a clean change to a dangerous area still scores high." 
+  "riskReason is one sentence naming what drives the score. Score the change, not the quality of the code: a clean change to a dangerous area still scores high.",
+  "",
+  "riskSignals (at most " + AI_REVIEW_LIMITS.riskSignals + ") name what this change does that a file name alone would not reveal. Report one only when an added or changed line actually does it, and cite that line like a finding. Kinds:",
+  "auth_access: changes who can sign in, see or do what (permission checks, tenant or workspace scoping, roles, tokens, secrets), wherever the file lives.",
+  "data_change: changes stored data or its shape outside a migrations directory (a backfill, a column or key format, a destructive write, a data retention or deletion rule).",
+  "payments: changes how much anyone is charged or credited, or usage metering that feeds billing.",
+  "deploy_config: changes what is deployed or how it runs (environment, feature flags defaulting on in production, build or release scripts, infrastructure definitions).",
+  "public_contract: changes an API, event, webhook, export format or schema that another service or client consumes.",
+  "concurrency: changes locking, transactions, queues, retries, caching or ordering in a way that can race or duplicate work.",
+  "An empty riskSignals list is a good answer: most changes have none. Never report a signal for tests, docs or comments.",
+  '{"riskSignals": [{"kind": one of the kinds above, "path": string, "line": integer, "reason": string (at most ' + AI_REVIEW_LIMITS.riskSignalReason + " characters)}]} is part of the same JSON object."
 ].join("\n");
 
 /** The user message: every reviewed file's numbered patch between delimiters the diff cannot forge. */

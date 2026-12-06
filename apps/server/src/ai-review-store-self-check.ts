@@ -13,12 +13,13 @@ import type { SuiteRegistryStore } from "./suite-registry-store.js";
 const migration = (await Promise.all(["0059_ai_reviews.sql", "0060_ai_review_claims.sql"]
   .map(file => readFile(new URL(`../../../migrations/${file}`, import.meta.url), "utf8")))).join("\n");
 // 0061 adds columns, so it runs once (the local server uses ensureColumn instead).
-const riskMigration = await readFile(new URL("../../../migrations/0061_ai_review_risk.sql", import.meta.url), "utf8");
+const riskMigration = [await readFile(new URL("../../../migrations/0061_ai_review_risk.sql", import.meta.url), "utf8"),
+  await readFile(new URL("../../../migrations/0071_ai_review_signals.sql", import.meta.url), "utf8")].join("\n");
 const head = "a".repeat(40), other = "b".repeat(40), third = "c".repeat(40);
 const finding = { severity: "critical", path: "src/a.ts", line: 3, title: "Null deref", body: "x may be null" } as const;
 const reviewed: AiReviewResult = {
   status: "reviewed", provider: "cloudflare-workers-ai", model: "@cf/openai/gpt-oss-120b", tier: "small", summary: "One issue", risk: 90, riskReason: "Null dereference on the hot path.", verdict: "critical",
-  findings: [finding], droppedFindings: 1, reviewedFiles: ["src/a.ts"], stripped: [], usage: { promptTokens: 1200, completionTokens: 80 }
+  findings: [finding], droppedFindings: 1, signals: [{ kind: "data_change", path: "src/a.ts", line: 3, reason: "Rewrites stored keys." }], reviewedFiles: ["src/a.ts"], stripped: [], usage: { promptTokens: 1200, completionTokens: 80 }
 };
 const skipped: AiReviewResult = { status: "not_reviewed", reason: "diff_too_large", detail: "too big", stripped: [] };
 const failed: AiReviewResult = { status: "failed", reason: "output_invalid", provider: "cloudflare-workers-ai", model: "@cf/moonshotai/kimi-k2.6", tier: "large", usage: { promptTokens: 5, completionTokens: 7 } };
@@ -34,7 +35,7 @@ async function checkStore(store: SuiteRegistryStore, label: string) {
   await reviews.record("Acme/App", 7, head, reviewed);
   const read = await reviews.read("ACME/app", 7, head);
   assert.deepEqual(read, {
-    repository: "acme/app", pr: 7, headSha: head, status: "reviewed", reason: null, verdict: "critical", summary: "One issue", risk: 90, riskReason: "Null dereference on the hot path.", findings: [finding],
+    repository: "acme/app", pr: 7, headSha: head, status: "reviewed", reason: null, verdict: "critical", summary: "One issue", risk: 90, riskReason: "Null dereference on the hot path.", findings: [finding], signals: reviewed.status === "reviewed" ? reviewed.signals : [],
     provider: "cloudflare-workers-ai", model: "@cf/openai/gpt-oss-120b", tier: "small", promptTokens: 1200, completionTokens: 80,
     createdAt: "2026-11-17T10:00:00.000Z", updatedAt: "2026-11-17T10:00:00.000Z"
   }, `${label}: a review round-trips, keyed case-insensitively by repository`);

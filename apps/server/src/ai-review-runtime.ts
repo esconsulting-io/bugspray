@@ -13,16 +13,17 @@ import type { SuiteRegistryStore } from "./suite-registry-store.js";
 // from its own queue message ("ai-review") once merge risk has scored the head. The model call can take
 // minutes, far past merge risk's 20 s budget, so it never runs inside the suites publication:
 //
-//   suites settle -> merge risk scores the head (valid planned ticket) -> queue "ai-review" -> this runner
+//   suites settle -> merge risk scores the head -> queue "ai-review" -> this runner
 //     -> claim the head -> read the head's diff from GitHub -> check in progress -> model -> record -> check result
-//     -> linked mode only: re-score merge risk for the head, which applies the raise or releases the wait.
+//     -> re-score merge risk for the head: its risk signals reach the check, and a linked review applies its
+//        raise or releases its wait.
 //
 // Shadow and on both publish the always-neutral check; only `on` with block_on_critical in enforce mode
 // links it to merge risk (aiReviewLinkApplies). Every head is reviewed at most once: a recorded outcome is
 // final unless it is `failed`, and a claim keeps duplicate deliveries from calling the model twice.
 
 export type AiReviewRunOutcome =
-  | "off" | "not_planned" | "not_current" | "already_reviewed" | "claimed_elsewhere" | "reviewed" | "not_reviewed" | "failed";
+  | "off" | "not_scored" | "not_current" | "already_reviewed" | "claimed_elsewhere" | "reviewed" | "not_reviewed" | "failed";
 
 export type AiReviewRunner = { run(pr: number, candidate: string): Promise<AiReviewRunOutcome> };
 
@@ -79,20 +80,24 @@ export function createAiReviewRunner(options: {
   }
 
   /**
-   * Linked mode: the completed review must reach merge risk, or the head waits for it forever. A re-score
-   * that failed throws, so the message is retried; the retry finds the review recorded and re-scores again.
+   * The completed review reaches merge risk through a re-score. Linked mode depends on it (the head waits for
+   * it forever otherwise), so a failed re-score throws and the message is retried; the retry finds the review
+   * recorded and re-scores again. Otherwise it only refreshes the shown signals, so a failure is logged.
    */
   async function applyToMergeRisk(pr: number, candidate: string, settings: Awaited<ReturnType<typeof readMergeRiskSettings>>) {
-    if (!aiReviewLinkApplies(settings) || !options.rescore) return;
-    if (await options.rescore(pr, candidate) === "failed") throw new Error("ai_review_rescore_failed");
+    if (!options.rescore) return;
+    const outcome = await options.rescore(pr, candidate);
+    if (outcome !== "failed") return;
+    if (aiReviewLinkApplies(settings)) throw new Error("ai_review_rescore_failed");
+    console.warn("AI review signals not applied to merge risk", { kind: "ai_review_rescore_failed", pr });
   }
 
   async function run(pr: number, candidate: string): Promise<AiReviewRunOutcome> {
     const settings = await readMergeRiskSettings(options.store, repository);
-    // The review rides merge risk: it needs the planned ticket merge risk verified for this head.
+    // The review rides merge risk: it reviews a head merge risk scored, planned or not.
     if (settings.mode === "off" || settings.aiReview.mode === "off") return "off";
     const head = await options.heads.read(pr, candidate);
-    if (head?.check.ticket.status !== "valid") return "not_planned";
+    if (!head) return "not_scored";
     const existing = await reviews.read(repository, pr, candidate);
     if (existing && existing.status !== "failed") { await applyToMergeRisk(pr, candidate, settings); return "already_reviewed"; }
     if (!await reviews.claim(repository, pr, candidate)) return "claimed_elsewhere";
