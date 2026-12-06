@@ -15,12 +15,12 @@ export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("standing-policy") }).strict(),
   // The suite manifest at the exact runner commit: it names the standing job the runner verifies.
   z.object({ kind: z.literal("standing-manifest"), commit: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
+  // Files the exact candidate changes against main (three-dot, as the PR diff). Read-only.
+  z.object({ kind: z.literal("candidate-files"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   // Only the exact Records run URL is linked from this public check.
   suiteCheckOperationSchema("SynclyUS/snc-spa"),
   z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
   z.object({ kind: z.literal("runs") }).strict(),
-  // Files the exact candidate changes against main (three-dot, as the PR diff). Read-only.
-  z.object({ kind: z.literal("candidate-files"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   z.object({ kind: z.literal("baseline"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   z.object({ kind: z.literal("run"), runId: id }).strict(),
   z.object({ kind: z.literal("artifact"), runId: id, artifactId: id, file: z.enum(["approval.json", "result.json", "outcomes.json", "bugspray-preview.json"]) }).strict(),
