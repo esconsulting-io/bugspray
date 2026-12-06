@@ -45,6 +45,7 @@ function world(options: { mode?: MergeRiskMode; aiReview?: AiReviewSettings; pla
     if (operation.kind === "coverage") return { status: "missing" };
     if (state.head !== operation.candidate || !state.open) throw new Error("merge_risk_pr_not_current");
     if (operation.kind === "pr-diff") return { status: "ok", files: [{ filename: file, status: "added", additions: 3, deletions: 0, patch }] };
+    if (operation.kind === "ticket-guidance") return { comment: "none" };
     log.push(operation);
     return { accepted: true };
   };
