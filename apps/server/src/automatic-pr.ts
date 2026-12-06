@@ -5,9 +5,10 @@ import type { SuiteCiDeliveryPolicy } from "../../shared/suite-ci-delivery.js";
 import type { SuitePlan } from "../../shared/suite-planning.js";
 import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registry.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
-import { PLANNER_FALLBACK_BLOCKERS, planningDigest } from "./suite-planning.js";
+import { changedPaths, PLANNER_FALLBACK_BLOCKERS, planningDigest } from "./suite-planning.js";
+import { matchesSelectionPath } from "../../shared/suite-planning.js";
 import { createSuitePlanStore } from "./suite-plan-store.js";
-import { plannerDetail, receiptSuites } from "./suite-check-output.js";
+import { NO_RUNTIME_CHANGE, noSuitesPlannerDetail, plannerDetail, receiptSuites } from "./suite-check-output.js";
 import { createSuiteCiDelivery, type SuiteCiTransport } from "./suite-ci-delivery.js";
 import { suiteCiRequestId, type SuiteCiCurrent } from "./suite-ci.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
@@ -58,6 +59,16 @@ const RUNNER_MOVED = "standing_runner_main_changed";
 const catalogContextBlockers = new Set(["catalog_budget_exhausted", "catalog_reference_unavailable", "catalog_reference_budget_exhausted"]);
 const runsTrustedFallback = (plan: SuitePlan) =>
   plan.fallback && plan.policy.fallbackSuiteIds.every(id => plan.selectedSuites.some(s => s.suiteId === id));
+// A change needs no registered suite when the reviewed standing policy lists every changed path as non-runtime,
+// model_final narrowing found nothing that stops it, and the model itself asked for no suite.
+// The broker re-verifies the PR's files from GitHub before it publishes the pass.
+function nonRuntimeChange(p: { policy: AutomaticPrPolicy }, plan: SuitePlan) {
+  const paths = "nonRuntimePaths" in p.policy ? p.policy.nonRuntimePaths ?? [] : [];
+  const n = plan.narrowing;
+  return paths.length > 0 && n?.mode === "model_final" && !n.notApplied.length && plan.input.changes.length > 0
+    && !plan.selectedSuites.some(s => s.reasons.some(r => r.source === "planner"))
+    && changedPaths(plan.input.changes).every(path => paths.some(pattern => matchesSelectionPath(path, pattern)));
+}
 const retryablePlanBlockers = new Set(["stale_candidate_input_inventory_or_policy", "current_identity_unavailable"]);
 class AutomaticPlanRejected extends Error {
   readonly blockers: string[];
@@ -184,6 +195,13 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       const plan = results[0].status === "fulfilled" ? results[0].value : null;
       const preview = results[1].status === "fulfilled" ? results[1].value : null;
       if (!plan && providers.planningBlockers?.(pr,candidate).some(b=>/^inventory_(missing|invalid|not_imported)$/.test(b))) throw new AutomaticPrEvidenceError("candidate_inventory_missing_or_invalid");
+      if (results[0].status === "rejected") throw results[0].reason;
+      // A non-runtime change that model_final cleared needs no preview and no CI run.
+      if (plan && nonRuntimeChange(p, plan)) {
+        await providers.publish(pr, candidate, p.digest, "passed", undefined, undefined, { cause: NO_RUNTIME_CHANGE, planner: noSuitesPlannerDetail(plan, [...p.policy.observationSuiteIds]) });
+        await update(p, pr, candidate, token, "passed", NO_RUNTIME_CHANGE);
+        return;
+      }
       const rejected=results.find(r=>r.status==="rejected");
       if (rejected?.status==="rejected") throw rejected.reason;
       if (!plan || !preview) {

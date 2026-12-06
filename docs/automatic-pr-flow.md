@@ -64,6 +64,26 @@ Rollout: release Bugspray (broker first, then tenant workers, since the tenant's
 
 Promoted suites own records beyond private views (Accounts, Opportunities, Tasks, dashboards and cards, workflow drafts and triggers). Their result envelope adds `fixtures.runOwned`: one fixed-shape receipt per test with suite, run UUID, the `E2E Test` name marker, actual identity and CRM observation, `ready`, and reserved/cleaned counts. A pass needs every selected promoted suite to have receipts, all ready and fully cleaned, with unique run IDs and the dedicated identity. Lease prefixes are `E2E Test Syncly Pilot <lease>`; the bare historical `Syncly Pilot <lease>` stays admissible for runners that predate the marker.
 
+## Model-led suite selection
+
+By default the planner's model can only **add** registered suites: every suite whose manifest `changePaths` match a changed file runs, plus the trusted smoke, dependency and fallback suites. Broad `changePaths` (shared component or data directories) therefore run most suites for one-line changes.
+
+The planning policy's optional `selection` lets the model narrow that set:
+
+```json
+"selection": { "mode": "shadow", "protectedPaths": ["package.json", "src/router/**", ".bugspray/**"] }
+```
+
+- `additive` (the default when `selection` is absent): unchanged behaviour.
+- `shadow`: the model may return `exclusions`, path-matched suites it judges the diff cannot affect, each with a reason and diff evidence. The plan records them in `narrowing.droppedSuites` and the check shows "would have dropped", but every suite still runs. Use it to compare the model's calls with real outcomes before trusting them.
+- `model_final`: excluded suites are removed from the selection and listed as **Dropped** with the model's reason on the check.
+
+Narrowing fails closed. It never removes trusted smoke, dependency or fallback suites, or a suite the model itself selected, and it is skipped entirely (`narrowing.notApplied` says why) when: the model did not answer validly, the catalog is unavailable, the change has renames or deletions, change retrieval was incomplete, a per-change uncertainty such as `hub_barrier` is present, or any changed path matches `protectedPaths`. The coordinator's standing `unknown_impact`/`missing_service` and the `policy_change` filename heuristic (any test file, `.github`, `package.json`) do not stop narrowing; `protectedPaths` is the explicit list for that. Patterns are an exact file, `directory/**` or `**/*.ext`.
+
+**Changes that need no suite.** The reviewed standing policy on `main` (schema v2) may list `nonRuntimePaths`. Under `model_final`, when narrowing was allowed, the model selected nothing, and every changed path matches that list, the flow publishes a passing check ("No registered suites needed") without waiting for a preview or dispatching CI. That is the only pass without a suite run: the provider, in the tenant and again in the broker, reads GitHub's own diff of the exact candidate (`main...<sha>`) and refuses unless every file, including a rename's former path, matches the reviewed list. A truncated diff (300+ files) or a missing list refuses.
+
+Rollout: deploy the broker first (the check detail and the `candidate-files` read are new broker contract), then the tenant; only then add `selection` to the tenant manifest or `nonRuntimePaths` to the repository policy, since older code rejects both keys.
+
 ## Registered suites for any repository
 
 The flow above is not Syncly-specific: only its provider is. A tenant can run its own repository's registered suites through the same `automatic_pr_work` / `suite_plans` / `suite_ci_deliveries` ledger and the same `Bugspray / registered suites` check, using the registered-suites provider (`apps/server/src/registered-suites.ts`). The Syncly pilot keeps its standing v1/v2 policy, preview qualification and human-approval path unchanged; a tenant without a registered-suites policy keeps that path.

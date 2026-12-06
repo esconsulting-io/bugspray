@@ -1,3 +1,4 @@
+import { selectionPathsSchema } from "./suite-planning.js";
 import { z } from "zod";
 import { registryScopeSchema } from "./suite-registry.js";
 import { devNextBackendSchema, sharedRecordsDeclarationSchema } from "./devnext-default.js";
@@ -31,7 +32,10 @@ export const standingExecutionPolicyV2Schema = z.object({ ...defaultPolicyFields
   defaultBackend: devNextBackendSchema.extend({ fixtureProfile: z.literal("shared-dev-next-existing-records/v1"), deploymentPath: z.literal("/.well-known/syncly-deployment.json") }),
   apiPrFixtureProfile: z.literal("owned-search-preview-api-crud/v1"), allowedApiPrs: z.union([z.literal("selected-ready"), standingExecutionPolicyV1Schema.shape.allowedApiPrs]),
   minimumApiPrRemainingSeconds: z.literal(720),
-  tenant: standingExecutionPolicyV1Schema.shape.tenant, userId: standingExecutionPolicyV1Schema.shape.userId
+  tenant: standingExecutionPolicyV1Schema.shape.tenant, userId: standingExecutionPolicyV1Schema.shape.userId,
+  // Reviewed on main: a PR whose every changed file matches runs no registered suite. The broker re-reads the
+  // PR's files from GitHub against this list before it publishes that pass.
+  nonRuntimePaths: selectionPathsSchema.optional()
 }).strict().refine(p => p.scope.workspaceId === "syncly" && p.scope.repository === "synclyus/snc-spa" && p.scope.productId === "87f62a55-8d3a-4a29-bad8-bbf07da8328e", "Policy must bind the registered Syncly product.");
 export const standingExecutionPolicySchema = z.union([standingExecutionPolicyV1Schema, standingExecutionPolicyV2Schema]);
 export function standingPolicyReady(p: z.infer<typeof standingExecutionPolicySchema>, now: number) {

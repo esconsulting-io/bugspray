@@ -1,7 +1,7 @@
 import type { PlannerOutcome } from "../../shared/suite-plan-bridge.js";
 import { planningCatalogSchema, type PlanningCatalog } from "../../shared/suite-planning-catalog.js";
-import { planningInputSchema, suitePlanningPolicySchema, suiteProposalSchema, suitePlanSchema, type PlanningIdentity, type SuitePlan } from "../../shared/suite-planning.js";
-import type { RegistryBinding, SuiteInventory } from "../../shared/suite-registry.js";
+import { matchesSelectionPath, planningInputSchema, suitePlanningPolicySchema, suiteProposalSchema, suitePlanSchema, type PlanningIdentity, type SuiteNarrowing, type SuitePlan, type SuitePlanningInput } from "../../shared/suite-planning.js";
+import type { RegistryBinding, SuiteInventory, SuiteManifest } from "../../shared/suite-registry.js";
 import { registryDigest, SuiteRegistryError } from "./suite-registry.js";
 
 // Hash canonical JSON so object insertion order never changes a plan's identity.
@@ -26,6 +26,24 @@ export function freezePlanningSnapshot<T>(value: T): T {
 // No model, source commands, locators, routes or dispatch are executed here.
 // Plan blockers that only mean the planner fell back to trusted policy; a fallback plan with these alone may run.
 export const PLANNER_FALLBACK_BLOCKERS: ReadonlySet<string> = new Set(["observation_execution_not_authorized", "planner_unavailable", "planner_budget_exhausted", "invalid_planner_output", "sampling_host_unavailable", "request_budget_exhausted", "response_budget_exhausted", "model_timeout", "model_incomplete_response", "model_or_input_failure"]);
+
+// Every path a change touches, including a rename's former path.
+export const changedPaths = (changes: SuitePlanningInput["changes"]) => [...new Set(changes.flatMap(c => [c.path, ...(c.oldPath ? [c.oldPath] : [])]))];
+
+/** Registered suites whose declared change paths match the change, with the paths that matched. */
+export function registeredChangeMatches(changes: SuitePlanningInput["changes"], suites: Pick<SuiteManifest["suites"][number], "id" | "changePaths">[]) {
+  const paths = changedPaths(changes);
+  return suites.flatMap(suite => {
+    const matches = paths.filter(path => suite.changePaths?.some(pattern => matchesSelectionPath(path, pattern)));
+    return matches.length ? [{ suiteId: suite.id, paths: matches }] : [];
+  });
+}
+
+// Uncertainties that do not stop narrowing. unknown_impact and missing_service are added to every plan by the
+// coordinator and carry no per-change signal. policy_change is a filename heuristic (any test file, .github,
+// package.json); under shadow/model_final the tenant's explicit protectedPaths decide instead. Any other
+// uncertainty stops narrowing. All of them still add the trusted fallback suites as before.
+const NARROWING_NEUTRAL_UNCERTAINTIES: ReadonlySet<string> = new Set(["unknown_impact", "missing_service", "policy_change"]);
 
 export async function planSuites(options: {
   input: unknown; policy: unknown;
@@ -87,7 +105,11 @@ export async function planSuites(options: {
   if (proposal) {
     if (canonical(proposal.identity) !== canonical(identity)) plannerIssues.push("stale_candidate_input_inventory_or_policy");
     for (const selection of proposal.selections) if (!suites.has(selection.suiteId)) plannerIssues.push(`unknown_suite:${selection.suiteId}`);
-    for (const item of [...proposal.selections, ...proposal.advisoryScenarios]) {
+    for (const exclusion of proposal.exclusions ?? []) {
+      if (!suites.has(exclusion.suiteId)) plannerIssues.push(`unknown_suite:${exclusion.suiteId}`);
+      if (proposal.selections.some(s => s.suiteId === exclusion.suiteId)) plannerIssues.push(`selected_and_excluded:${exclusion.suiteId}`);
+    }
+    for (const item of [...proposal.selections, ...proposal.advisoryScenarios, ...(proposal.exclusions ?? [])]) {
       for (const id of item.evidenceIds) if (!evidence.has(id)) plannerIssues.push(`unknown_evidence:${id}`);
     }
     if (plannerIssues.length) proposal = undefined;
@@ -119,13 +141,35 @@ export async function planSuites(options: {
   // The immutable imported declaration can only add registered suites. Matching
   // is deterministic even when sampling fails or proposes an empty selection.
   // Renames retain former consumers; deleted paths still trigger their suites.
-  for (const suite of suites.values()) {
-    const matches = input.changes.flatMap(change => [change.path, ...(change.oldPath ? [change.oldPath] : [])])
-      .filter(path => suite.changePaths?.some(pattern => pattern.endsWith('/**') ? path.startsWith(pattern.slice(0, -2)) : path === pattern));
-    if (matches.length) select(suite.id, "registered_change_match", `Registered change paths matched: ${[...new Set(matches)].slice(0, 8).join(', ')}`);
-  }
+  for (const match of registeredChangeMatches(input.changes, [...suites.values()])) select(match.suiteId, "registered_change_match", `Registered change paths matched: ${match.paths.slice(0, 8).join(', ')}`);
   if (fallback) policy.fallbackSuiteIds.forEach(id => select(id, "trusted_conservative_fallback", "Trusted broader validation required; see recorded uncertainty and broadening decisions."));
   proposal?.selections.forEach(s => select(s.suiteId, "planner", s.reason, s.evidenceIds));
+  const narrowing = narrow();
+  if (narrowing?.applied) {
+    for (const dropped of narrowing.droppedSuites) selected.delete(dropped.suiteId);
+    decisions.push("narrow:model_final");
+  }
+  // Decides what model_final drops. Fails closed: any doubt leaves the additive selection untouched.
+  function narrow(): SuiteNarrowing | undefined {
+    const mode = policy.selection?.mode ?? "additive";
+    if (mode === "additive") return undefined;
+    const notApplied: string[] = [];
+    if (!input.changes.length) notApplied.push("no_changed_paths");
+    if (input.changes.some(c => c.status === "renamed" || c.status === "deleted")) notApplied.push("renamed_or_deleted_paths");
+    if (input.providerSources && !input.providerSources.complete) notApplied.push("incomplete_change_retrieval");
+    if (!catalog) notApplied.push("catalog_unavailable");
+    if (blockers.some(b => b !== "observation_execution_not_authorized" && !PLANNER_FALLBACK_BLOCKERS.has(b))) notApplied.push("plan_blocked");
+    for (const u of new Set(uncertainties)) if (!NARROWING_NEUTRAL_UNCERTAINTIES.has(u)) notApplied.push(`uncertainty_${u}`);
+    if (changedPaths(input.changes).some(p => policy.selection!.protectedPaths.some(pattern => matchesSelectionPath(p, pattern)))) notApplied.push("protected_path_changed");
+    if (!proposal) notApplied.push("planner_output_unavailable");
+    const droppedSuites: SuiteNarrowing["droppedSuites"] = [];
+    if (!notApplied.length) for (const exclusion of proposal!.exclusions ?? []) {
+      const entry = selected.get(exclusion.suiteId);
+      // Trusted smoke, dependency, fallback and the model's own selections are never dropped.
+      if (entry && entry.reasons.every(r => r.source === "registered_change_match")) droppedSuites.push({ suiteId: exclusion.suiteId, reason: exclusion.reason, evidenceIds: exclusion.evidenceIds });
+    }
+    return { mode, applied: mode === "model_final" && droppedSuites.length > 0, droppedSuites, notApplied: [...new Set(notApplied)].slice(0, 30) };
+  }
   if (!suites.size) blockers.push("empty_or_unavailable_inventory");
   for (const suite of suites.values()) {
     if (!suite.workflowIds.length) gaps.push(`missing_workflow_mapping:${suite.id}`);
@@ -138,7 +182,7 @@ export async function planSuites(options: {
     gaps: [...new Set([...gaps, ...(proposal?.missingCoverage ?? [])])], exactDefinitions: catalog ? catalog.items.filter(i => i.definition).map(i => ({ workflowId: i.workflowId, definitionId: i.definitionId! })) : input.exactDefinitions,
     advisoryScenarios: proposal?.advisoryScenarios ?? [], modelVersion: parsed?.success ? parsed.data.modelVersion : options.planner.status !== "available" ? options.planner.modelVersion ?? null : null,
     promptVersion: parsed?.success ? parsed.data.promptVersion : options.planner.status !== "available" ? options.planner.promptVersion ?? null : null,
-    budgets: input.budgets, canSkip: false as const, canAutoMerge: false as const, executionEvidence: "not_run" as const
+    budgets: input.budgets, ...(narrowing ? { narrowing } : {}), canSkip: false as const, canAutoMerge: false as const, executionEvidence: "not_run" as const
   };
   return freezePlanningSnapshot(suitePlanSchema.parse({ ...body, id: await planningDigest(body) }));
 }

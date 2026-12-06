@@ -15,6 +15,8 @@ export const recordsActionsOperationSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("standing-policy") }).strict(),
   // The suite manifest at the exact runner commit: it names the standing job the runner verifies.
   z.object({ kind: z.literal("standing-manifest"), commit: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
+  // Files the exact candidate changes against main (three-dot, as the PR diff). Read-only.
+  z.object({ kind: z.literal("candidate-files"), candidate: z.string().regex(/^[a-f0-9]{40}$/) }).strict(),
   // Only the exact Records run URL is linked from this public check.
   suiteCheckOperationSchema("SynclyUS/snc-spa"),
   z.object({ kind: z.literal("dispatch-standing"), request: suiteCiRequestSchema, authorization: standingAuthorizationSchema }).strict(),
@@ -44,6 +46,7 @@ export function directRecordsActions(config: GitHubAppConfig, installationId: nu
     switch (operation.kind) {
       case "main": return json("/git/ref/heads/main");
       case "pr": return json(`/pulls/${operation.pr}`);
+      case "candidate-files": return json(`/compare/main...${operation.candidate}?per_page=1`);
       case "open-prs": return json(`/pulls?state=open&base=main&per_page=25&page=${operation.page}&sort=created&direction=asc`);
       case "selection": {
         const commentSchema = z.object({ id, body: z.string().max(262144).nullable(), created_at: z.iso.datetime(), user: z.object({ login: z.string().regex(/^[a-zA-Z0-9-]{1,39}(?:\[bot\])?$/) }) });

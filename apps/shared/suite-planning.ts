@@ -7,6 +7,24 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const commit = registryBindingSchema.shape.candidateCommit;
 const id = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,99}$/);
 const ids = z.array(id).max(100).refine(v => new Set(v).size === v.length, "Duplicate suite IDs.");
+// An exact file, a directory/** or a **/*.ext suffix. Matched by matchesSelectionPath.
+const selectionPath = z.string().trim().min(1).max(300).refine(v => {
+  const base = v.startsWith("**/*.") ? null : v.endsWith("/**") ? v.slice(0, -3) : v;
+  return base === null ? /^\*\*\/\*\.[A-Za-z0-9]{1,20}$/.test(v) : registryPath.safeParse(base).success;
+}, "Use an exact file, directory/** or **/*.ext.");
+export function matchesSelectionPath(path: string, pattern: string) {
+  if (pattern.startsWith("**/*.")) return path.endsWith(pattern.slice(4));
+  return pattern.endsWith("/**") ? path.startsWith(pattern.slice(0, -2)) : path === pattern;
+}
+export const selectionPathsSchema = z.array(selectionPath).max(100).refine(v => new Set(v).size === v.length, "Duplicate paths.");
+// How far the model may narrow the registered selection. additive (default): the model can only add suites.
+// shadow: compute what model_final would drop and record it, but run the additive selection.
+// model_final: the model may drop path-matched suites it explicitly excludes. A protectedPaths change disables it.
+// (Running no suite at all for a non-runtime change is the standing repository policy's nonRuntimePaths.)
+export const suiteSelectionPolicySchema = z.object({
+  mode: z.enum(["additive", "shadow", "model_final"]),
+  protectedPaths: selectionPathsSchema
+}).strict();
 export const planningIdentitySchema = z.object({
   scope: registryScopeSchema,
   candidate: z.object({ baseCommit: commit, headCommit: commit }).strict(),
@@ -43,7 +61,8 @@ export const suitePlanningPolicySchema = z.object({
   schemaVersion: z.literal(1), version: text, revision: commit, scope: registryScopeSchema,
   smokeSuiteIds: ids.refine(v => v.length > 0, "Mandatory smoke cannot be empty."),
   dependencySuiteIds: ids,
-  fallbackSuiteIds: ids.refine(v => v.length > 0, "Fallback cannot be empty.")
+  fallbackSuiteIds: ids.refine(v => v.length > 0, "Fallback cannot be empty."),
+  selection: suiteSelectionPolicySchema.optional()
 }).strict();
 export const suiteProposalSchema = z.object({
   schemaVersion: z.literal(1), identity: planningIdentitySchema,
@@ -51,7 +70,20 @@ export const suiteProposalSchema = z.object({
   selections: z.array(z.object({ suiteId: id, reason: text, evidenceIds: z.array(text).min(1).max(30) }).strict()).max(100)
     .refine(v => new Set(v.map(s => s.suiteId)).size === v.length, "Duplicate selections."),
   advisoryScenarios: z.array(z.object({ description: text, evidenceIds: z.array(text).min(1).max(30) }).strict()).max(30),
-  missingCoverage: z.array(text).max(100)
+  missingCoverage: z.array(text).max(100),
+  // Path-matched suites the model judges unaffected. Only model_final applies them, and only to suites
+  // whose sole reason is a registered change-path match.
+  exclusions: z.array(z.object({ suiteId: id, reason: text, evidenceIds: z.array(text).min(1).max(30) }).strict()).max(100)
+    .refine(v => new Set(v.map(s => s.suiteId)).size === v.length, "Duplicate exclusions.").optional()
+}).strict();
+export const suiteNarrowingSchema = z.object({
+  mode: z.enum(["shadow", "model_final"]),
+  // True only when model_final removed suites from selectedSuites.
+  applied: z.boolean(),
+  // Suites removed (model_final) or that would have been removed (shadow).
+  droppedSuites: z.array(z.object({ suiteId: id, reason: text, evidenceIds: z.array(text) }).strict()).max(100),
+  // Why narrowing was not allowed; empty when it was.
+  notApplied: z.array(text).max(30)
 }).strict();
 export const suitePlanSchema = z.object({
   schemaVersion: z.literal(1), id: digest, identity: planningIdentitySchema,
@@ -65,9 +97,11 @@ export const suitePlanSchema = z.object({
   advisoryScenarios: suiteProposalSchema.shape.advisoryScenarios,
   modelVersion: text.nullable(), promptVersion: text.nullable(),
   budgets: planningInputSchema.shape.budgets,
+  narrowing: suiteNarrowingSchema.optional(),
   canSkip: z.literal(false), canAutoMerge: z.literal(false), executionEvidence: z.literal("not_run")
 }).strict();
 export type SuitePlanningInput = z.infer<typeof planningInputSchema>;
 export type SuitePlanningPolicy = z.infer<typeof suitePlanningPolicySchema>;
 export type PlanningIdentity = z.infer<typeof planningIdentitySchema>;
 export type SuitePlan = z.infer<typeof suitePlanSchema>;
+export type SuiteNarrowing = z.infer<typeof suiteNarrowingSchema>;

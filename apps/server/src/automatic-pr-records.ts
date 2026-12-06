@@ -1,3 +1,4 @@
+import { isNoSuitesNeededPass } from "./suite-check-output.js";
 import { recordsBrokerOperationMs } from "./records-ci-timing.js";
 import { AutomaticPrEvidenceError, type AutomaticPrCheckDetail, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEnvelopeSchema } from "../../shared/devnext-default.js";
@@ -9,6 +10,7 @@ import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, recordsRunnerBindings, standingRe
 import { suiteManifestSchema } from "../../shared/suite-registry.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
 import { planningDigest } from "./suite-planning.js";
+import { matchesSelectionPath } from "../../shared/suite-planning.js";
 import { boundedBytes } from "./github-actions-artifact.js";
 import type { RecordsActions } from "./records-github-actions.js";
 import { suiteCiRequestId } from "./suite-ci.js";
@@ -107,6 +109,17 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
     const [raw, p] = await settled<[unknown, z.infer<typeof standingExecutionPolicySchema>]>([actions({ kind: "pr", pr }, signal()), policyRead]);
     const v = automaticPrSnapshotSchema.parse(raw);
     if (v.number !== pr || v.state !== "open" || v.draft || v.base.ref !== "main" || v.base.repo.id !== p.repositoryId || v.head.repo?.id !== p.repositoryId || v.head.sha !== candidate) throw new Error("standing_pr_not_current_or_eligible");
+  }
+  // The one pass without a suite run: GitHub's own diff of the exact candidate must touch only the reviewed
+  // main policy's nonRuntimePaths. Any doubt (no list, truncated or oversized diff) refuses the pass.
+  async function verifyNoRuntimeChange(candidate: string, policyRead: Promise<z.infer<typeof standingExecutionPolicySchema>>) {
+    const p = await policyRead, patterns = p.schemaVersion === 2 ? p.nonRuntimePaths ?? [] : [];
+    if (!patterns.length) throw new Error("standing_non_runtime_policy_missing");
+    const files = z.object({ files: z.array(z.object({ filename: z.string(), previous_filename: z.string().optional() })).max(300) })
+      .parse(await actions({ kind: "candidate-files", candidate }, signal())).files;
+    if (!files.length || files.length >= 300) throw new Error("standing_non_runtime_unverified");
+    if (files.some(f => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])].some(path => !patterns.some(pattern => matchesSelectionPath(path, pattern)))))
+      throw new Error("standing_non_runtime_unverified");
   }
   async function readPublic(url: string, max = 128 * 1024) {
     const response = await fetcher(url, { signal: signal(), redirect: "manual", cache: "no-store" });
@@ -246,7 +259,8 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
       const policyRead = policy();
       await current(pr, candidate, policyRead);
       if (await planningDigest(await policyRead) !== policyDigest) throw new Error("standing_policy_changed");
-      if (state === "passed") {
+      if (isNoSuitesNeededPass(state, request, detail)) await verifyNoRuntimeChange(candidate, policyRead);
+      else if (state === "passed") {
         if (!request) throw new Error("standing_receipt_required");
         await verify(request);
         const json = await provider.transport.readResult(request);
