@@ -33,7 +33,7 @@ globalThis.fetch = async (input, init) => {
     if (mode === "utf8") return new Response(new Uint8Array([255]));
     if (mode === "unknown-range") throw new RangeError("unrelated-range-failure");
     if (mode.startsWith("raw-limit") && fileReads === 3) {
-      let remaining = 300_000;
+      let remaining = 4 * 1024 * 1024 + 300_000;
       return new Response(new ReadableStream({ pull(controller) {
         if (!remaining) { controller.close(); return; }
         const size = Math.min(16_384, remaining); remaining -= size; controller.enqueue(new Uint8Array(size));
@@ -41,7 +41,10 @@ globalThis.fetch = async (input, init) => {
     }
     const row = { filename: "src/new.ts", previous_filename: "src/old.ts", status: "renamed", patch: mode === "patch-large" ? "x".repeat(3501) : "@@ -1 +1 @@\n-old\n+new", additions: 1, deletions: 1 };
     if (mode === "binary") delete (row as { patch?: string }).patch;
-    return Response.json((mode === "pages" || mode.startsWith("raw-limit")) ? Array.from({ length: 25 }, (_, i) => ({ ...row, filename: `src/page${fileReads}-${i}.ts` })) : [row]);
+    const perPage = Number(url.searchParams.get("per_page"));
+    // "large-pr": 340 changed files, every patch oversized; "pages": a list longer than the 1,000-path cap.
+    if (mode === "large-pr") return Response.json(Array.from({ length: fileReads < 4 ? perPage : 40 }, (_, i) => ({ ...row, status: "modified", filename: `src/large${fileReads}-${i}.ts`, patch: "x".repeat(3501) })));
+    return Response.json((mode === "pages" || mode.startsWith("raw-limit")) ? Array.from({ length: perPage }, (_, i) => ({ ...row, filename: `src/page${fileReads}-${i}.ts` })) : [row]);
   }
   metadataReads++;
   if (mode === "metadata-limit") return new Response("x".repeat(256 * 1024 + 1));
@@ -54,12 +57,17 @@ try {
   assert.match(source.sourceDigest!, /^[a-f0-9]{64}$/); assert.ok(source.acceptanceSources[1].source.endsWith(":body"));
   for (const state of ["binary", "patch-large", "acceptance-large", "pages"]) {
     const partial = await read(state); assert.equal(partial.complete, false); assert.ok(partial.gaps!.length > 0);
-    if (state === "pages") { assert.equal(fileReads, 4); assert.equal(partial.changes.length, 100); }
+    if (state === "pages") { assert.equal(fileReads, 10); assert.equal(partial.changes.length, 1000); assert.ok(partial.gaps!.includes("changed_file_budget_exhausted")); }
     if (state === "patch-large") assert.equal(partial.patches.length, 0);
   }
+  // A large PR reads its whole file list; oversized patches are summarized within the gap limit, never a cut-off list.
+  const large = await read("large-pr");
+  assert.equal(fileReads, 4); assert.equal(large.changes.length, 340); assert.equal(large.patches.length, 0);
+  assert.ok(large.gaps!.length <= 200); assert.ok(large.gaps!.includes("patch_gaps_omitted:150"));
+  assert.ok(!large.gaps!.some(g => g.startsWith("changed_file_")));
   const partial = await read("raw-limit");
   assert.equal(partial.complete, false); assert.ok(partial.gaps!.includes("changed_file_response_budget_exhausted"));
-  assert.equal(partial.changes.length, 50); assert.equal(fileReads, 3); assert.equal(metadataReads, 2); assert.equal(cancelled, true);
+  assert.equal(partial.changes.length, 200); assert.equal(fileReads, 3); assert.equal(metadataReads, 2); assert.equal(cancelled, true);
   assert.notEqual(partial.sourceDigest, source.sourceDigest);
   // Real provider evidence must reach the existing conservative planning policy,
   // not become an unavailable-candidate error or authorize narrower execution.
