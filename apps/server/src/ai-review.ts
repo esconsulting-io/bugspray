@@ -1,5 +1,6 @@
-// "Bugspray / AI review": a second-opinion model review of a pull request's diff, published as its own
-// always-neutral GitHub check beside "Bugspray / merge risk".
+// The AI review: a model's merge-risk judgment of a pull request's diff, folded into the one
+// "Bugspray / merge risk" score (aiReviewAdjustment, aiReviewRaise, aiReviewSignalRaises). The legacy
+// "Bugspray / AI review" check renderer below is kept only for the broker route old tenants still call.
 //
 //   planAiReview (ai-review-diff.ts)  ->  provider.review  ->  validated findings  ->  renderAiReviewCheck
 //
@@ -370,15 +371,44 @@ export function aiReviewSignalRaises(result: ReviewedSignals): MergeRiskRaise[] 
     ({ signal: `ai:${kind}`, evidence, impact: raise.impact, ...(raise.floor !== undefined ? { floor: raise.floor } : {}) }));
 }
 
+/** How far the review's own 0-100 risk may move the formula's score, either way. */
+export const AI_REVIEW_MAX_ADJUSTMENT = 15;
+/** At most this many of the review's warnings are shown as rows on the merge risk check. */
+export const AI_REVIEW_FINDING_ROWS = 5;
+export const AI_REVIEW_ADJUSTMENT_SIGNAL = "ai:adjustment";
+
+type ScoredResult = { score: number; floor: number };
+type ReviewedRisk = { status: AiReviewResult["status"]; risk?: number | null; riskReason?: string | null; findings?: readonly AiReviewFinding[] | null };
+
 /**
- * Zero-point reasons that show a review's signals on the merge risk check without counting them: what
- * shadow mode, and a repository that does not score AI signals yet, publish so the signals can be judged
- * against outcomes before they move any score.
+ * The review's say in the one merge risk score: its 0-100 risk pulls the formula's score towards it by at most
+ * AI_REVIEW_MAX_ADJUSTMENT points either way, and never below the floor (a high-risk area stays high however
+ * the model reads it). Applied after the formula, signals and a critical raise, so the reason's points are the
+ * exact difference and the reasons still sum to the score. Null when the review leaves the score as it is.
  */
-export function aiReviewSignalShadowReasons(result: ReviewedSignals): { signal: string; evidence: string; points: 0; detail: string }[] {
-  return reviewedSignals(result).map(({ kind, raise, evidence }) => ({ signal: `ai:${kind}:not_counted`, evidence, points: 0 as const,
-    detail: `AI review: ${raise.label}; would raise impact to ${raise.impact}${raise.floor !== undefined ? ` and the floor to ${raise.floor}` : ""}` }));
+export function aiReviewAdjustment(result: ScoredResult, review: ReviewedRisk): { signal: string; evidence: string; points: number; detail: string } | null {
+  if (review.status !== "reviewed" || typeof review.risk !== "number" || !Number.isFinite(review.risk)) return null;
+  const pull = Math.max(-AI_REVIEW_MAX_ADJUSTMENT, Math.min(AI_REVIEW_MAX_ADJUSTMENT, Math.round(review.risk) - result.score));
+  const adjusted = Math.min(100, Math.max(result.floor, result.score + pull));
+  if (adjusted === result.score) return null;
+  return { signal: AI_REVIEW_ADJUSTMENT_SIGNAL, evidence: evidenceText(review.riskReason ?? "", 300),
+    points: adjusted - result.score, detail: `AI review rates this change ${Math.round(review.risk)}/100; it moves the score at most ${AI_REVIEW_MAX_ADJUSTMENT} points, never below the floor` };
 }
+
+/**
+ * Zero-point rows for the review's warnings, so what the model found is read on the one check. A critical
+ * finding already shows as its raise; suggestions are code review, not risk, and are left out.
+ */
+export function aiReviewFindingReasons(review: ReviewedRisk): { signal: string; evidence: string; points: 0; detail: string }[] {
+  if (review.status !== "reviewed") return [];
+  return (review.findings ?? []).filter(finding => finding.severity === "warning").slice(0, AI_REVIEW_FINDING_ROWS)
+    .map(finding => ({ signal: "ai:warning", evidence: evidenceText(`${finding.path}:${finding.line} ${finding.title}`, 300), points: 0 as const,
+      detail: "AI review: likely bug; shown, not scored" }));
+}
+
+/** The zero-point row while the review has not finished: the score may still move when it does. */
+export const AI_REVIEW_PENDING_REASON = Object.freeze({ signal: "ai:pending", evidence: "AI review is still running for this commit", points: 0 as const,
+  detail: `the score updates when it finishes (at most ${AI_REVIEW_MAX_ADJUSTMENT} points either way, more if it finds a critical problem)` });
 
 /**
  * Whether a linked review still holds a head back from auto-merge: the link applies and the head has no
@@ -386,7 +416,7 @@ export function aiReviewSignalShadowReasons(result: ReviewedSignals): { signal: 
  * diff); a failed one or none at all is not, and fails closed.
  */
 export function aiReviewAwaited(settings: Pick<MergeRiskSettings, "mode" | "aiReview">, review: { status: AiReviewResult["status"] } | null): boolean {
-  return aiReviewLinkApplies(settings) && (review === null || review.status === "failed");
+  return settings.mode === "enforce" && aiReviewLinkApplies(settings) && (review === null || review.status === "failed");
 }
 
 // --- Check rendering ---

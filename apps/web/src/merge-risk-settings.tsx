@@ -1,7 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { Check, GitPullRequestArrow, Plus } from "lucide-react";
 import {
-  AI_REVIEW_LINKS,
   AI_REVIEW_MODES,
   DEFAULT_MERGE_RISK_THRESHOLD,
   MERGE_RISK_MODES,
@@ -27,15 +26,9 @@ export const mergeRiskModeOptions: ReadonlyArray<{ value: MergeRiskMode; label: 
 ];
 
 export const aiReviewModeOptions: ReadonlyArray<{ value: AiReviewMode; label: string; description: string }> = [
-  { value: "off", label: "Off", description: "No model review." },
-  { value: "shadow", label: "Shadow", description: "Post a “Bugspray / AI review” check on every pull request and show its risk signals on the merge risk check without counting them. It never affects merging." },
-  { value: "on", label: "On", description: "Post the same check, and apply the link below." }
-];
-
-export const aiReviewLinkOptions: ReadonlyArray<{ value: AiReviewLink; label: string; description: string }> = [
-  { value: "independent", label: "Independent", description: "The review never changes the merge risk score." },
-  { value: "block_on_critical", label: "Block on critical", description: "In enforce mode with the review on, a critical finding lifts the score above the threshold so a human decides." },
-  { value: "score_signals", label: "Score risk signals", description: "Block on critical, and the review's risk signals (auth, data, payments, deploy, contract, concurrency changes the path rules missed) raise the merge risk score. They can only raise it." }
+  { value: "off", label: "Off", description: "No model review: the merge risk score comes from the changed files and tests alone." },
+  { value: "shadow", label: "Shadow", description: "Run the review and show what it would change on the merge risk check, at zero points. It never affects the score or merging." },
+  { value: "on", label: "On", description: "The review is part of the one merge risk score: its risk signals and critical findings raise it, and its own judgment moves it by at most 15 points, never below the path-rule floor." }
 ];
 
 export type MergeRiskDraft = {
@@ -141,7 +134,6 @@ export function MergeRiskRepositoryForm({ initial, canManage }: { initial: Merge
 
   const mode = mergeRiskModeOptions.find(option => option.value === draft.mode);
   const aiMode = aiReviewModeOptions.find(option => option.value === draft.aiMode);
-  const aiLink = aiReviewLinkOptions.find(option => option.value === draft.aiLink);
   return (
     <section className="space-y-4 border-t border-slate-200 pt-5" data-testid={`merge-risk-repository-${slug}`} aria-labelledby={`${uid}-title`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -202,7 +194,7 @@ export function MergeRiskRepositoryForm({ initial, canManage }: { initial: Merge
           </label>
         )}
       </div>
-      <div className="grid gap-4 sm:grid-cols-[12rem_12rem_minmax(0,1fr)_minmax(0,1fr)]" data-testid="ai-review-settings">
+      <div className="grid gap-4 sm:grid-cols-[12rem_minmax(0,1fr)_minmax(0,1fr)]" data-testid="ai-review-settings">
         <div className="space-y-2">
           <span className="block text-sm font-medium text-slate-700">AI review</span>
           <MenuSelect
@@ -215,19 +207,6 @@ export function MergeRiskRepositoryForm({ initial, canManage }: { initial: Merge
             onValueChange={value => edit({ aiMode: AI_REVIEW_MODES.find(candidate => candidate === value) ?? draft.aiMode })}
           />
           <span className="block text-xs leading-5 text-slate-500">{aiMode?.description}</span>
-        </div>
-        <div className="space-y-2">
-          <span className="block text-sm font-medium text-slate-700">Link to merge risk</span>
-          <MenuSelect
-            data-testid="ai-review-link"
-            aria-label={`AI review link for ${current.repository}`}
-            className="w-full"
-            value={draft.aiLink}
-            disabled={!editable}
-            options={aiReviewLinkOptions.map(({ value, label }) => ({ value, label }))}
-            onValueChange={value => edit({ aiLink: AI_REVIEW_LINKS.find(candidate => candidate === value) ?? draft.aiLink })}
-          />
-          <span className="block text-xs leading-5 text-slate-500">{aiLink?.description}</span>
         </div>
         <label className="block space-y-2" htmlFor={`${uid}-ai-small`}>
           <span className="block text-sm font-medium text-slate-700">Small-diff model</span>

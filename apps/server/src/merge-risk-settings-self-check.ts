@@ -36,7 +36,7 @@ const rule: MergeRiskAreaRule = { id: "billing", pattern: "^apps/server/src/bill
 const valid = { mode: "enforce", threshold: 45, allowedLinearTeamKeys: ["es", "OPS"], areaRules: [rule] } as const;
 
 // Validation and defaults are pure; check them once.
-assert.deepEqual(DEFAULT_MERGE_RISK_SETTINGS, { mode: "shadow", threshold: 30, allowedLinearTeamKeys: [], areaRules: null, aiReview: { mode: "shadow", link: "independent" } });
+assert.deepEqual(DEFAULT_MERGE_RISK_SETTINGS, { mode: "shadow", threshold: 30, allowedLinearTeamKeys: [], areaRules: null, aiReview: { mode: "on", link: "score_signals" } });
 assert.ok(Object.isFrozen(DEFAULT_MERGE_RISK_SETTINGS));
 assert.ok(Object.isFrozen(DEFAULT_MERGE_RISK_SETTINGS.aiReview));
 assert.deepEqual(mergeRiskSettingsSchema.parse(valid).aiReview, DEFAULT_AI_REVIEW_SETTINGS, "settings saved before the AI review read back its defaults");
@@ -45,11 +45,12 @@ assert.deepEqual(mergeRiskSettingsSchema.parse({ ...valid, aiReview: aiOn }).aiR
 for (const aiReview of [{ ...aiOn, mode: "enforce" }, { ...aiOn, link: "always" }, { ...aiOn, smallModel: "gpt-4o" }, { ...aiOn, largeModel: "@cf/" }, { ...aiOn, extra: 1 }, { link: "independent" }]) {
   assert.equal(mergeRiskSettingsSchema.safeParse({ ...valid, aiReview }).success, false, `invalid aiReview ${JSON.stringify(aiReview)} is rejected`);
 }
-// The link applies only when both sides are live: enforce merge risk and a published review. Shadow never links.
+// A review that is on counts in the one score whenever merge risk runs; the legacy link is no longer read.
 assert.equal(aiReviewLinkApplies({ mode: "enforce", aiReview: aiOn }), true);
-assert.equal(aiReviewLinkApplies({ mode: "shadow", aiReview: aiOn }), false);
-assert.equal(aiReviewLinkApplies({ mode: "enforce", aiReview: { ...aiOn, mode: "shadow" } }), false);
-assert.equal(aiReviewLinkApplies({ mode: "enforce", aiReview: { ...aiOn, link: "independent" } }), false);
+assert.equal(aiReviewLinkApplies({ mode: "shadow", aiReview: aiOn }), true, "shadow merge risk shows the score it would gate on");
+assert.equal(aiReviewLinkApplies({ mode: "off", aiReview: aiOn }), false);
+assert.equal(aiReviewLinkApplies({ mode: "enforce", aiReview: { ...aiOn, mode: "shadow" } }), false, "a shadow review is shown at zero points");
+assert.equal(aiReviewLinkApplies({ mode: "enforce", aiReview: { ...aiOn, link: "independent" } }), true, "the legacy link is ignored");
 assert.deepEqual(mergeRiskSettingsSchema.parse(valid).allowedLinearTeamKeys, ["ES", "OPS"], "team keys are normalized to upper case");
 for (const [label, value] of [
   ["unknown mode", { ...valid, mode: "block" }],

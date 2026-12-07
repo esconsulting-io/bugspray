@@ -28,7 +28,6 @@ import { createMergeRiskHeads, mergeRiskCoverageWakes } from "./merge-risk-heads
 import { workerMergeRiskMergeActions, workerMergeRiskRoute } from "./merge-risk-auto-merge.js";
 import { createLinearIssueReader } from "./merge-risk-ticket.js";
 import { linearApiUrl, workerLinearAuthorization } from "./worker-linear.js";
-import { createAiReviewPublisher, directAiReviewActions, type AiReviewActions } from "./ai-review-github.js";
 import { createAiReviewStore } from "./ai-review-store.js";
 import { createAiReviewRunner } from "./ai-review-runtime.js";
 import type { WorkersAiReviewInvoker } from "./ai-review.js";
@@ -86,15 +85,16 @@ function workerAiReviewInvoke(env: BugsprayBindings): WorkersAiReviewInvoker | u
 async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof createD1SuiteRegistryStore>, connection: { installationId: number; repository: GitHubRepositoryRef }, repository: string) {
   try {
     const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
-    const reviews = createAiReviewStore(store), repositoryId = connection.repository.id;
+    const reviews = createAiReviewStore(store), repositoryId = connection.repository.id, invoke = workerAiReviewInvoke(env);
     const mergeRisk = createMergeRiskPublisher({ actions, store, repositoryId, repository, autoMerge: await workerMergeRiskMergeActions(env, connection),
       linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }),
-      aiReviews: reviews,
-      requestAiReview: (pr, candidate) => env.REPRO_QUEUE.send({ kind: "ai-review", tenantId: env.BUGSPRAY_TENANT_ID, repositoryId, pullRequestNumber: pr, candidate }) });
-    const reviewActions = await workerMergeRiskRoute<Parameters<AiReviewActions>[0]>(env, connection, "/internal/github/ai-review", directAiReviewActions);
-    const aiReview = reviewActions ? createAiReviewRunner({ actions, publisher: createAiReviewPublisher({ actions: reviewActions }), reviews,
-      heads: createMergeRiskHeads(store, repository), store, repository, invoke: workerAiReviewInvoke(env),
-      rescore: (pr, candidate) => mergeRisk.rescoreAiReview(pr, candidate) }) : undefined;
+      // Without Workers AI no review can run: the score stands without it and nothing waits for one.
+      ...(invoke ? { aiReviews: reviews,
+        requestAiReview: (pr: number, candidate: string) => env.REPRO_QUEUE.send({ kind: "ai-review", tenantId: env.BUGSPRAY_TENANT_ID, repositoryId, pullRequestNumber: pr, candidate }) } : {}) });
+    // The review is part of the one merge risk score: it reads through the merge-risk route and publishes nothing itself.
+    const aiReview = createAiReviewRunner({ actions, reviews,
+      heads: createMergeRiskHeads(store, repository), store, repository, invoke,
+      rescore: (pr, candidate) => mergeRisk.rescoreAiReview(pr, candidate) });
     return { mergeRisk, aiReview };
   } catch (error) {
     console.warn("Merge risk check disabled for this pass", { kind: "merge_risk_setup_failed", cause: failureCode(error) });

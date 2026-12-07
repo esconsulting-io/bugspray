@@ -1,5 +1,5 @@
 import { failureCode } from "./automatic-pr-evidence.js";
-import { computeMergeRisk, mergeRiskEligibility, routeImpactReach, type MergeRiskCoverage, type MergeRiskInput, type MergeRiskReason } from "./merge-risk.js";
+import { computeMergeRisk, mergeRiskEligibility, routeImpactReach, type MergeRiskCoverage, type MergeRiskInput, type MergeRiskRaise, type MergeRiskReason } from "./merge-risk.js";
 import {
   MERGE_RISK_FILE_PAGES, MERGE_RISK_FILES_PER_PAGE, mergeRiskCoverageSchema, mergeRiskFilesSchema, mergeRiskPrSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
   type MergeRiskActions, type MergeRiskPrFile, type MergeRiskTestSources
@@ -11,9 +11,9 @@ import { MERGE_RISK_OVERRIDE_POLL_MS, MERGE_RISK_RETRY_INTERVAL_MS, MERGE_RISK_S
 import type { MergeRiskMergeActions } from "./merge-risk-merge.js";
 import { verifyPlannedTicket, type LinearIssueReader, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
-import { aiReviewAwaited, aiReviewRaise, aiReviewSignalRaises, aiReviewSignalShadowReasons } from "./ai-review.js";
+import { AI_REVIEW_PENDING_REASON, aiReviewAdjustment, aiReviewAwaited, aiReviewFindingReasons, aiReviewRaise, aiReviewSignalRaises } from "./ai-review.js";
 import type { AiReviewStore } from "./ai-review-store.js";
-import { aiReviewLinkApplies, aiReviewSignalsApply } from "../../shared/merge-risk-settings.js";
+import { aiReviewLinkApplies } from "../../shared/merge-risk-settings.js";
 
 // The tenant side of the "Bugspray / merge risk" check. It follows the registered-suites check: while the
 // suites run the check is in progress with no score; once they settle it completes with one score. It is
@@ -37,7 +37,7 @@ export type MergeRiskPublisher = {
   rescoreCoverage(pr: number, candidate: string): Promise<MergeRiskRescore>;
   /** One reconcile pass in enforce mode: late overrides and retryable merge failures, bounded. */
   sweep(): Promise<void>;
-  /** The head's AI review completed in linked mode: re-scores it so the review's raise or release applies. */
+  /** The head's AI review completed: re-scores it so the review's part of the score (or its release) applies. */
   rescoreAiReview(pr: number, candidate: string): Promise<MergeRiskRescore>;
 };
 export type MergeRiskRescore = "off" | "not_waiting" | "not_current" | "still_pending" | "claimed_elsewhere" | "rescored" | "failed";
@@ -53,9 +53,9 @@ export function createMergeRiskPublisher(options: {
   /** The merge step (merge-risk-merge.ts); without it nothing merges and no override is read. */
   autoMerge?: MergeRiskMergeActions;
   /**
-   * The "Bugspray / AI review" (ai-review-runtime.ts): the head's stored review, read in linked mode for
-   * its raise or its wait, and the queue request for a scored head with a valid planned ticket. Without
-   * them no review is requested, and a linked repository waits.
+   * The AI review (ai-review-runtime.ts): the head's stored review, read for its part of the score and,
+   * in enforce mode, its wait; and the queue request for a scored head. Without them (no Workers AI) no
+   * review is requested and nothing waits for one.
    */
   aiReviews?: Pick<AiReviewStore, "read">;
   requestAiReview?: (pr: number, candidate: string) => Promise<unknown>;
@@ -155,14 +155,16 @@ export function createMergeRiskPublisher(options: {
         { allowedTeamKeys: settings.allowedLinearTeamKeys, signal }),
       passed ? (preread ?? readCoverage(pr, candidate, signal)) : null
     ]);
-    // Linked mode: a critical finding raises the score above the threshold, and no completed review yet holds auto-merge.
-    // score_signals: the review's risk signals raise impact and floor too; otherwise they are shown at zero points.
+    // One score: with the review on, its risk signals raise impact and floor, a critical finding lifts the score
+    // above the threshold, and its own risk then pulls the result at most 15 points (aiReviewAdjustment). In
+    // shadow the same rows are shown at zero points. In enforce mode, no completed review yet holds auto-merge.
     const review = await readAiReview(pr, candidate, settings);
     const linked = aiReviewLinkApplies(settings);
-    const critical = linked && review ? aiReviewRaise(review, settings.threshold) : null;
-    const signalRaises = review && aiReviewSignalsApply(settings) ? aiReviewSignalRaises(review) : [];
-    const raises = [...(critical ? [critical] : []), ...signalRaises];
-    const awaited = linked && ticket.status === "valid" && aiReviewAwaited(settings, review);
+    const reviewRaises = review ? [aiReviewRaise(review, settings.threshold), ...aiReviewSignalRaises(review)].flatMap(r => r ? [r] : []) : [];
+    const raises = linked ? reviewRaises : [];
+    const reviewing = Boolean(options.aiReviews && options.requestAiReview);
+    // A runtime that cannot review (no Workers AI) never waits for one.
+    const awaited = reviewing && ticket.status === "valid" && aiReviewAwaited(settings, review);
     const route = passed ? await readRouteImpact(pr, candidate, files) : null;
     const computed = computeMergeRisk({
       files: files.map(f => ({ path: f.filename, status: f.status, additions: f.additions, deletions: f.deletions, ...(f.previous_filename ? { previousPath: f.previous_filename } : {}) })),
@@ -174,7 +176,7 @@ export function createMergeRiskPublisher(options: {
     });
     // A 0-point reason says why coverage earned nothing when it was there to read but could not be.
     let result = coverage?.cause ? withReason(computed, { signal: "tests:coverage_unavailable", evidence: `coverage artifact not read: ${coverage.cause}`, points: 0 }) : computed;
-    if (review && !signalRaises.length) for (const reason of aiReviewSignalShadowReasons(review)) result = withReason(result, reason);
+    result = withAiReview(result, settings, review, reviewRaises, linked, reviewing);
     const tests = coverage && route ? { routeImpact: route.source, coverage: coverage.source } : undefined;
     const eligibility = mergeRiskEligibility({ score: result.score, threshold: settings.threshold, suites: { state: suites }, ticket, override: false, aiReviewAwaited: awaited });
     // Publishes the check, applying a human override to the threshold gate, and in enforce mode requests the merge.
@@ -255,24 +257,17 @@ export function createMergeRiskPublisher(options: {
   }
 
   // The review finished after the score: the same publisher path runs with the stored suites state and the
-  // ticket verdict already published, now reading the review, so its signals reach the check (counted with
-  // score_signals, shown at zero points otherwise) and a linked review applies its raise or releases its wait.
+  // ticket verdict already published, now reading the review, so the one score takes it in (on) or shows it at
+  // zero points (shadow). Counted, the new score is the head's decision; a shadow republish never merges.
   async function rescoreAiReview(pr: number, candidate: string): Promise<MergeRiskRescore> {
     const signal = budget();
     const settings = await readMergeRiskSettings(store, repository);
     if (settings.mode === "off") return "off";
     if (settings.aiReview.mode === "off") return "not_waiting";
-    const linked = aiReviewLinkApplies(settings);
-    // Unlinked, a review changes the check only when it has signals to show (or count, with score_signals);
-    // that republish never merges: the decision it shows is the one already published.
-    if (!linked) {
-      const review = await options.aiReviews?.read(repository, pr, candidate);
-      if (!review || review.status !== "reviewed" || review.signals.length === 0) return "not_waiting";
-    }
     const head = await heads.read(pr, candidate);
     if (!head) return "not_waiting";
     if (!await currentHead(pr, candidate, signal)) { await heads.forget(pr, candidate); return "not_current"; }
-    await complete(pr, candidate, head.suites, settings, signal, undefined, head.check.ticket, !linked);
+    await complete(pr, candidate, head.suites, settings, signal, undefined, head.check.ticket, !aiReviewLinkApplies(settings));
     return "rescored";
   }
 
@@ -367,6 +362,25 @@ export function createMergeRiskPublisher(options: {
       return attempt;
     }
   };
+}
+
+/**
+ * The review's rows on the one score. Counted (on): the adjustment moves the score by its points; shadow: the
+ * raises and the adjustment are shown at zero points with what they would have done. Either way the review's
+ * warnings are shown, and a review not yet finished says the score may still move.
+ */
+function withAiReview(result: ReturnType<typeof computeMergeRisk>, settings: { aiReview: { mode: string } }, review: Awaited<ReturnType<AiReviewStore["read"]>>,
+  raises: MergeRiskRaise[], counted: boolean, reviewing: boolean): ReturnType<typeof computeMergeRisk> {
+  if (settings.aiReview.mode === "off") return result;
+  if (!review) return reviewing ? withReason(result, AI_REVIEW_PENDING_REASON) : result;
+  const adjustment = aiReviewAdjustment(result, review);
+  let next = result;
+  if (counted && adjustment) next = withReason({ ...next, score: next.score + adjustment.points }, adjustment);
+  else if (adjustment) next = withReason(next, { ...adjustment, signal: `${adjustment.signal}:not_counted`, points: 0, detail: `${adjustment.detail}; would move it ${adjustment.points > 0 ? "+" : ""}${adjustment.points}` });
+  if (!counted) for (const raise of raises) next = withReason(next, { signal: `${raise.signal}:not_counted`, evidence: raise.evidence, points: 0,
+    detail: `AI review${raise.impact !== undefined ? `; would raise impact to ${raise.impact}` : ""}${raise.floor !== undefined ? `; would raise the floor to ${raise.floor}` : ""}` });
+  for (const reason of aiReviewFindingReasons(review)) next = withReason(next, reason);
+  return next;
 }
 
 /** Adds a reason in the engine's order; a 0-point reason leaves the sum, and so the score, unchanged. */

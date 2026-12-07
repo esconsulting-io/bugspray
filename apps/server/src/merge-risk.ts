@@ -504,11 +504,14 @@ export function renderMergeRiskCheck(
     : `needs human review: ${eligibility.failedGate === "threshold" && threshold !== undefined ? `score above threshold ${threshold}` : GATE_LABEL[eligibility.failedGate ?? "threshold"]}`;
   const title = `Merge risk ${result.score}/100 (${mergeRiskBand(result.score, threshold)}) · ${verdict}`.slice(0, CHECK_TITLE_MAX);
 
+  // The AI review's adjustment (ai-review.ts aiReviewAdjustment) is the one reason applied after the formula.
+  const ai = result.reasons.find(reason => reason.signal === "ai:adjustment")?.points ?? 0;
+  const formula = `max(floor ${result.floor}, round(impact ${result.impact} × (1 − test confidence ${Math.round(result.testConfidence * 100)}%)))`;
   const summary = [
-    `**Merge risk ${result.score}/100** = max(floor ${result.floor}, round(impact ${result.impact} × (1 − test confidence ${Math.round(result.testConfidence * 100)}%)))`,
+    `**Merge risk ${result.score}/100** = ${ai ? `${formula} ${ai > 0 ? "+" : "−"} AI review ${Math.abs(ai)}` : formula}`,
     threshold !== undefined ? `Auto-merge threshold: ${threshold}.` : null,
     eligibility.eligible ? "Eligible for auto-merge."
-      : eligibility.failedGate === "ai_review" ? "Waiting for AI review: auto-merge waits for the Bugspray / AI review check to complete for this commit."
+      : eligibility.failedGate === "ai_review" ? "Waiting for AI review: auto-merge waits for the AI review of this commit, which can still move the score."
       : `Needs human review: ${verdict.replace(/^needs human review: /, "")}.`,
   ]
     .filter(Boolean)
