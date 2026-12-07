@@ -178,7 +178,7 @@ try {
   assert.ok((await run(output, partial)).decisions.includes("broaden:incomplete_retrieval"), "a changed-file list that was cut off is doubt");
   const oversized = { ...partial, providerSources: { ...partial.providerSources, gaps: ["patch_unavailable_or_oversized:app/big.py", "aggregate_patch_budget_exhausted"] } };
   assert.ok((await run(output, oversized)).decisions.includes("noted:incomplete_retrieval"), "an oversized patch with a complete file list is not doubt");
-  for (const [path, doubt] of [["src/a.test.ts", false], ["package.json", true], ["pnpm-lock.yaml", true], [".github/workflows/ci.yml", true], ["apps/web/playwright.config.ts", true]] as const) {
+  for (const [path, doubt] of [["src/a.test.ts", false], ["package.json", true], ["pnpm-lock.yaml", true], [".github/workflows/ci.yml", false], [".github/workflows/e2e.yml", true], [".github/actions/setup/action.yml", true], [".github/CODEOWNERS", false], ["apps/web/playwright.config.ts", true]] as const) {
     const changed = await run(output, { ...input, uncertainties: ["policy_change"], changes: [{ status: "modified", path }] });
     assert.equal(changed.decisions.includes("broaden:policy_change"), doubt, path);
   }

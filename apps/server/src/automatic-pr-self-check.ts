@@ -97,6 +97,19 @@ for (const mutate of [(x:Awaited<ReturnType<typeof fixture>>)=>{x.snapshot.draft
   const x=await fixture(); try {mutate(x);assert.equal((await x.flow.onEvent(x.event,"pull_request")).status,"ineligible_or_superseded");await x.flow.reconcile();assert.equal(x.metrics().dispatched,0);}finally{x.db.close();}
 }
 {
+  // A saved plan whose input changed (e.g. acceptance text edited on the same commit) is planned with the model again,
+  // up to three model plans per candidate, instead of dropping to the whole trusted fallback.
+  const x=await fixture();try{
+    await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();
+    x.providers.isCurrent=async()=>false;await x.flow.reconcile(x.snapshot.number);
+    assert.deepEqual(x.calls,[true,true],"a stale plan is replanned with the model");
+    const insert=x.db.prepare("INSERT INTO suite_plans (workspace_id,repository,product_id,pull_request_number,plan_id,candidate_commit,plan_json,created_at,record_token) VALUES (?,?,?,?,?,?,?,?,?)");
+    for(const i of [1,2,3])insert.run(x.f.scope.workspaceId,x.f.scope.repository,x.f.scope.productId,x.snapshot.number,String(i).repeat(64),x.snapshot.head.sha,JSON.stringify({modelVersion:"synthetic-model"}),new Date(0).toISOString(),`t${i}`);
+    await x.flow.reconcile(x.snapshot.number);
+    assert.deepEqual(x.calls,[true,true,false],"after three model plans for one candidate, replanning is deterministic");
+  }finally{x.db.close();}
+}
+{
   const x=await fixture();try{x.failPlan();await x.flow.onEvent(x.event,"pull_request");await x.flow.reconcile();x.preview();await x.flow.reconcile(x.snapshot.number);assert.deepEqual(x.calls,[true,false],"interrupted planning cannot reserve a second model call");assert.equal(x.metrics().dispatched,1);}finally{x.db.close();}
 }
 {

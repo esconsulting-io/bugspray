@@ -41,6 +41,12 @@ export function createSuitePlanStore(store: SuiteRegistryStore, rawScope: unknow
       const claim = (await store.all(`SELECT record_token FROM suite_plans WHERE ${where} AND pull_request_number=? AND plan_id=?`, [...values, number, plan.id]))[0];
       return { status: claim?.record_token !== token ? "duplicate" as const : "stored" as const, planId: plan.id, createdAt: saved.createdAt };
     },
+    // Saved plans for one candidate that came from the model, so replanning after an input change stays bounded.
+    async modelPlanCount(number: number, candidate: string) {
+      pr(number);
+      const row = (await store.all(`SELECT COUNT(*) AS n FROM suite_plans WHERE ${where} AND pull_request_number=? AND candidate_commit=? AND json_extract(plan_json,'$.modelVersion') IS NOT NULL`, [...values, number, candidate]))[0];
+      return Number(row?.n ?? 0);
+    },
     async list(number: number) {
       pr(number);
       const rows = await store.all(`SELECT plan_id,candidate_commit,created_at FROM suite_plans WHERE ${where} AND pull_request_number=? ORDER BY created_at DESC,plan_id LIMIT 31`, [...values, number]);

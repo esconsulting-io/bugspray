@@ -454,7 +454,8 @@ export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installati
       break;
     }
     if (!Array.isArray(rows) || rows.length > FILE_PAGE_SIZE) throw new Error("invalid_file_page");
-    rawPages.push(rows);
+    // Only what reaches the plan: GitHub's row metadata (URLs, blob SHAs) is not planning input.
+    rawPages.push(rows.map(({ filename, previous_filename, status, patch, additions, deletions }) => ({ filename, previous_filename, status, patch, additions, deletions })));
     for (const row of rows) {
       const status = row.status === "removed" ? "deleted" : row.status === "copied" ? "added" : row.status;
       if (!["added", "modified", "renamed", "deleted"].includes(status ?? "")) throw new Error("unknown_file_status");
@@ -480,7 +481,9 @@ export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installati
     if (text.length <= 3500) result.acceptanceSources.push({ source: `github:${repository.fullName}:pr:${pullRequestNumber}:${name}`, text });
     else { result.complete = false; result.gaps!.push(`acceptance_${name}_budget_exhausted`); }
   }
-  result.sourceDigest = await registryDigest(JSON.stringify({ metadata: before, pages: rawPages }));
+  // The digest covers what the planner reads. PR title/body enter it only as the acceptance text actually used, so editing
+  // a description the planner never saw (over budget) does not make a saved plan stale and rerun its suites.
+  result.sourceDigest = await registryDigest(JSON.stringify({ candidate: before.candidate, acceptance: result.acceptanceSources, pages: rawPages }));
   // Preserve statuses/paths; discard oversized aggregate text explicitly, never silently shorten it.
   if (new TextEncoder().encode(JSON.stringify(result)).length > 60 * 1024) {
     result.patches = []; result.complete = false; result.gaps!.push("aggregate_patch_budget_exhausted");

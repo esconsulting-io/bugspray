@@ -13,6 +13,7 @@ import { createSuiteCiDelivery, type SuiteCiTransport } from "./suite-ci-deliver
 import { suiteCiRequestId, type SuiteCiCurrent } from "./suite-ci.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
 
+const MODEL_PLANS_PER_CANDIDATE = 3;
 export type AutomaticPrProviders = {
   installationId: number;
   /** Scopes one advance: identical evidence reads inside it are shared, never across passes. */
@@ -272,8 +273,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
           const stored=await plans.read(String(row.plan_id),pr);
           if (stored && await providers.isCurrent(stored.plan,pr)) return stored.plan;
         }
-        const allowModel = !row.planning_claim && !row.plan_id;
-        if (allowModel) await store.batch([{ sql: `UPDATE automatic_pr_work SET planning_claim=?,planning_started_at=? WHERE ${where} AND lease_token=? AND planning_claim IS NULL`, values: [token, time, ...key(p, pr, candidate), token] }]);
+        // A saved plan that is no longer current means the planning input changed (new acceptance text, a re-read diff):
+        // plan it with the model again, up to MODEL_PLANS_PER_CANDIDATE, rather than running the whole trusted fallback.
+        // An interrupted first reservation (claim without a plan) still recovers deterministically and never resamples.
+        const allowModel = row.plan_id ? await plans.modelPlanCount(pr, candidate) < MODEL_PLANS_PER_CANDIDATE : !row.planning_claim;
+        if (allowModel && !row.planning_claim) await store.batch([{ sql: `UPDATE automatic_pr_work SET planning_claim=?,planning_started_at=? WHERE ${where} AND lease_token=? AND planning_claim IS NULL`, values: [token, time, ...key(p, pr, candidate), token] }]);
         // An interrupted model reservation is never sampled again: recover with deterministic fallback.
         const plan = await providers.plan(pr, candidate, allowModel);
         if (!plan) return null;
