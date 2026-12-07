@@ -44,6 +44,16 @@ const excludeAll = [{ suiteId: "records", reason: "Badge copy only; records flow
   { suiteId: "tasks", reason: "Badge copy only; tasks flow never renders it", evidenceIds: ["provider-diff-0"] },
   { suiteId: "smoke", reason: "Trying to drop smoke", evidenceIds: ["provider-diff-0"] }];
 
+// Fallback runs only on real doubt: the coordinator's always-present unknown_impact/missing_service, missing acceptance
+// criteria and test-file changes leave a trusted plan alone; global changes, renames, hub barriers and planner failures do not.
+const fallbackOf = async (options: Parameters<typeof plan>[0]) => (await plan(options)).fallback;
+assert.equal(await fallbackOf({}), false, "a trusted plan runs smoke, path matches and the model's picks");
+assert.equal(await fallbackOf({ uncertainties: ["unknown_impact", "missing_service", "incomplete_retrieval"] }), false);
+assert.equal(await fallbackOf({ uncertainties: ["unknown_impact", "policy_change"], changes: changed("src/components/Badge.test.ts") }), false);
+for (const doubt of [{ uncertainties: ["unknown_impact", "policy_change"], changes: changed("package.json") }, { uncertainties: ["hub_barrier"] },
+  { changes: [{ status: "renamed" as const, path: "src/components/New.vue", oldPath: "src/components/Old.vue" }] as unknown as ReturnType<typeof changed> },
+  { model: false }]) assert.equal(await fallbackOf(doubt), true, JSON.stringify(doubt));
+
 // Path patterns: exact, directory/** and **/*.ext.
 assert.ok(matchesSelectionPath("src/a/b.ts", "src/**")); assert.ok(!matchesSelectionPath("srcx/b.ts", "src/**"));
 assert.ok(matchesSelectionPath("docs/x/README.md", "**/*.md")); assert.ok(!matchesSelectionPath("docs/readme.mdx", "**/*.md"));
