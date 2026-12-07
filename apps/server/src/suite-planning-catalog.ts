@@ -6,7 +6,9 @@ export type PlanningCatalogReader = {
   resolveCurrentWorkflows(input: { productId: string; workflowIds: string[] }): Promise<CurrentWorkflowBatch>;
   resolveWorkflowDefinitions(input: { productId: string; references: { workflowId: string; definitionId: string }[] }): Promise<ExactDefinitionBatch>;
 };
-export const CATALOG_PLANNING_LIMITS = { workflows: 100, definitions: 20, bytes: 24 * 1024, calls: 6 } as const;
+// Sized for the 128k-token planning model (suite-planning-workers-ai-host.ts): agentflow maps 55 workflows, whose
+// summaries and saved definitions overflowed the old 24 KB / 20-definition budget, so every plan lost its whole catalog.
+export const CATALOG_PLANNING_LIMITS = { workflows: 100, definitions: 60, bytes: 96 * 1024, totalBytes: 128 * 1024, calls: 14 } as const;
 // Read the real shared service, summaries first. Each bounded exact read preserves the requested
 // ID even after edits/archival. Missing and out-of-product references remain indistinguishable.
 export async function readPlanningCatalog(reader: PlanningCatalogReader, inventory: SuiteInventory,
@@ -58,7 +60,7 @@ export async function readPlanningCatalog(reader: PlanningCatalogReader, invento
       }
     }
   } catch { result.status = "unavailable"; }
-  if (new TextEncoder().encode(JSON.stringify(result)).length > CATALOG_PLANNING_LIMITS.bytes) {
+  if (new TextEncoder().encode(JSON.stringify(result)).length > CATALOG_PLANNING_LIMITS.totalBytes) {
     return { scope, status: "budget_exhausted", items: [], omittedWorkflowCount: ids.length };
   }
   return planningCatalogSchema.parse(result);

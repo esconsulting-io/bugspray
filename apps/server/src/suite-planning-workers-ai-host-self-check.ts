@@ -27,6 +27,13 @@ assert.equal(host.evidence.attempts[0].status, "accepted");
 assert.match(host.evidence.attempts[0].requestDigest, /^[a-f0-9]{64}$/);
 assert.deepEqual(host.evidence.attempts[0].usage, usage);
 await assert.rejects(host.sampler.createMessage(request as any), /call_budget/); assert.equal(calls, 1);
+// gpt-oss answers in the OpenAI-style envelope (no total_tokens), sometimes inside one code fence.
+for (const content of [JSON.stringify(body), "```json\n" + JSON.stringify(body) + "\n```"]) {
+  const chat = await run(async () => ({ choices: [{ finish_reason: "stop", message: { role: "assistant", content } }], usage: { prompt_tokens: usage.prompt_tokens, completion_tokens: usage.completion_tokens } }));
+  assert.deepEqual(JSON.parse((chat.content as { text: string }).text), body);
+}
+for (const choice of [{ finish_reason: "length", message: { content: JSON.stringify(body) } }, { finish_reason: "stop", message: { content: null } }, { finish_reason: "stop", message: { content: "Sure! " + JSON.stringify(body) } }])
+  await assert.rejects(run(async () => ({ choices: [choice], usage })), /^Error: workers_ai_sampling_unavailable_or_invalid$/);
 // The API has no tool executor: even a tool-shaped response is only rejected data.
 for (const response of [
   { response: body, usage, tool_calls: [{ name: "shell", arguments: { command: "read credentials" } }] },
@@ -39,8 +46,8 @@ for (const response of [
 ]) await assert.rejects(run(async () => response), /^Error: workers_ai_sampling_unavailable_or_invalid$/);
 assert.equal(calls, 1);
 for (const bad of [
-  { ...request, tools: [{ name: "shell" }] }, { ...request, includeContext: "allServers" }, { ...request, maxTokens: 2049 },
-  { ...request, messages: [{ ...request.messages[0], content: { type: "text", text: "x".repeat(32000) } }] }
+  { ...request, tools: [{ name: "shell" }] }, { ...request, includeContext: "allServers" }, { ...request, maxTokens: 8193 },
+  { ...request, messages: [{ ...request.messages[0], content: { type: "text", text: "x".repeat(300_000) } }] }
 ]) await assert.rejects(run(invoke, bad));
 assert.equal(calls, 1);
 await assert.rejects(run(async () => { throw new Error("private provider secret"); }), /^Error: workers_ai_sampling_unavailable_or_invalid$/);

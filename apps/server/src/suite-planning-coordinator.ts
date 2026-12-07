@@ -52,7 +52,7 @@ export function createSuitePlanningCoordinator(context: {
         candidate: source.candidate, inventory: { candidateCommit: inventory.candidateCommit, manifestPath: inventory.manifestPath, manifestDigest: inventory.manifestDigest },
         inventoryId: inventory.id, changes: [], acceptanceCriteria: [], evidence: [...impact.evidence, { id: "repository-binding", summary: `Trusted installation ${connection.installationId}, repository ${connection.repository.id}: ${scope.repository}` }, { id: "static-suite-impact", summary: "Existing route analysis does not establish suite or cross-service completeness; former consumers and shared dependencies remain unknown." }],
         uncertainties: ["unknown_impact", "missing_service", ...impact.uncertainties], exactDefinitions, catalog,
-        budgets: { planningTokens: 32000, explorationSeconds: 0 } }, source: { ...source, gaps: [...(source.gaps ?? []), ...impact.gaps] } });
+        budgets: { planningTokens: 120000, explorationSeconds: 0 } }, source: { ...source, gaps: [...(source.gaps ?? []), ...impact.gaps] } });
       return preparedPlanningSchema.parse({ status: "ready", input, policy, inventory });
     } catch { return blocked("candidate_evidence_unavailable_or_changed"); }
   } };

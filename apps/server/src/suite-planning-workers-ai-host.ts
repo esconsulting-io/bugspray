@@ -1,11 +1,14 @@
 import { z } from "zod";
-import { MODEL_LIMITS, suiteProposalBodySchema, type SuiteSampler } from "./suite-planning-model.js";
+import { MODEL_LIMITS, estimatedTokens, suiteProposalBodySchema, type SuiteSampler } from "./suite-planning-model.js";
 import { planningDigest } from "./suite-planning.js";
 
 // This endpoint's current documented schema supports bounded text generation.
 // Do not silently change the model, endpoint or price assumptions.
-export const WORKERS_AI_SUITE_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
-const contextTokens = 24_000;
+// 2026-12-07: moved from llama-3.3-70b-instruct-fp8-fast (24k context: the agentflow suite catalog alone did not
+// fit, so every plan fell back to all suites) to gpt-oss-120b, which AI review already runs live: 128k context,
+// JSON mode, $0.35/M in, $0.75/M out. It answers in the OpenAI-style { choices } envelope.
+export const WORKERS_AI_SUITE_MODEL = "@cf/openai/gpt-oss-120b";
+const contextTokens = 128_000;
 export type WorkersAiSuiteRequest = {
   messages: { role: "system" | "user"; content: string }[];
   max_tokens: number; temperature: 0; stream: false;
@@ -19,14 +22,24 @@ const samplingRequestSchema = z.object({ systemPrompt: z.string().min(1), includ
   modelPreferences: z.object({ costPriority: z.number(), speedPriority: z.number() }).strict().optional() }).strict();
 // The real endpoint also returns cache/neuron accounting. Whitelist just the
 // required numeric counters; unknown accounting never becomes public metadata.
-const usageSchema = z.object({ prompt_tokens: z.number().int().nonnegative(), completion_tokens: z.number().int().positive(), total_tokens: z.number().int().positive() });
+export const workersAiUsageSchema = z.object({ prompt_tokens: z.number().int().nonnegative(), completion_tokens: z.number().int().positive(), total_tokens: z.number().int().positive().optional() });
+const usageSchema = workersAiUsageSchema;
+/** One OpenAI-style choice; a tool call is rejected outright (nothing here can execute one). Shared with AI review. */
+export const workersAiChoicesSchema = z.array(z.object({ finish_reason: z.string().nullable().optional(),
+  message: z.object({ content: z.string().nullable().optional(), tool_calls: z.array(z.unknown()).max(0).nullable().optional() }).optional() })).min(1).max(1);
 // The supported JSON Mode endpoint includes an OpenAI-style envelope in
 // addition to response/usage. Whitelist metering/provenance; keep the proposal
 // itself strict rather than rejecting legitimate transport metadata.
-const resultSchema = z.object({ response: z.union([z.string(), suiteProposalBodySchema]), usage: usageSchema,
+const resultSchema = z.object({ response: z.union([z.string(), suiteProposalBodySchema]).optional(), usage: usageSchema,
   model: z.string().trim().min(1).max(200).optional(), id: z.string().min(1).max(200).optional(),
-  choices: z.array(z.object({ finish_reason: z.string() })).min(1).max(1).optional(),
+  choices: workersAiChoicesSchema.optional(),
   tool_calls: z.array(z.unknown()).max(0).optional() });
+
+// The answer is `response` (legacy envelope) or the single choice's message content (OpenAI-style envelope).
+const answerOf = (record: { response?: unknown; choices?: unknown }): unknown => record.response
+  ?? (Array.isArray(record.choices) ? (record.choices[0] as { message?: { content?: unknown } } | undefined)?.message?.content : undefined);
+// JSON mode answers are bare JSON; exactly one surrounding code fence is tolerated, nothing else.
+const decodeAnswer = (text: string) => JSON.parse(/^\s*```(?:json)?\s*\n([\s\S]*?)\n\s*```\s*$/.exec(text)?.[1] ?? text);
 
 // The caller supplies an authorized binding/transport, never credentials in model
 // input. This is direct text generation, not an agent harness: no tools/functions
@@ -48,9 +61,9 @@ export function createWorkersAiSuiteSampler(options: { invoke: WorkersAiSuiteInv
     const body: WorkersAiSuiteRequest = { messages: [{ role: "system", content: request.systemPrompt }, { role: "user", content: request.messages[0].content.text }],
       max_tokens: request.maxTokens, temperature: 0, stream: false, response_format: { type: "json_object" } };
     const requestBytes = new TextEncoder().encode(JSON.stringify(body)).length;
-    // Charge every UTF-8 byte (including JSON schema/transport overhead) as one
-    // input-token unit. Reject oversized input, never truncate evidence.
-    if (requestBytes > MODEL_LIMITS.requestBytes || requestBytes + request.maxTokens > contextTokens) throw new Error("workers_ai_input_budget_exhausted");
+    // Estimate input tokens from UTF-8 bytes (including JSON schema/transport
+    // overhead). Reject oversized input, never truncate evidence.
+    if (requestBytes > MODEL_LIMITS.requestBytes || estimatedTokens(requestBytes) + request.maxTokens > contextTokens) throw new Error("workers_ai_input_budget_exhausted");
     const signal = extra?.signal ? AbortSignal.any([extra.signal, AbortSignal.timeout(MODEL_LIMITS.timeoutMs)]) : AbortSignal.timeout(MODEL_LIMITS.timeoutMs);
     signal.throwIfAborted();
     // Reserve synchronously before hashing: concurrent requests cannot both
@@ -90,11 +103,12 @@ export function createWorkersAiSuiteSampler(options: { invoke: WorkersAiSuiteInv
         const record = value as Record<string, unknown>;
         const usage = record.usage && typeof record.usage === "object" ? record.usage as Record<string, unknown> : {};
         let proposalSchemaValid = false;
-        try { proposalSchemaValid = suiteProposalBodySchema.safeParse(typeof record.response === "string" ? JSON.parse(record.response) : record.response).success; } catch { /* Syntax failures are diagnostic data only. */ }
-        attempt.responseShape = { keys: Object.keys(record).filter(key => /^[a-z_]{1,30}$/.test(key)).slice(0,20), responseType: typeof record.response, usageType: typeof record.usage,
+        const answer = answerOf(record);
+        try { proposalSchemaValid = suiteProposalBodySchema.safeParse(typeof answer === "string" ? decodeAnswer(answer) : answer).success; } catch { /* Syntax failures are diagnostic data only. */ }
+        attempt.responseShape = { keys: Object.keys(record).filter(key => /^[a-z_]{1,30}$/.test(key)).slice(0,20), responseType: typeof answer, usageType: typeof record.usage,
           usageKeys: Object.keys(usage).filter(key => /^[a-z_]{1,30}$/.test(key)).slice(0,20),
           numericUsage: Object.fromEntries(["prompt_tokens", "completion_tokens", "total_tokens"].flatMap(key => typeof usage[key] === "number" && Number.isFinite(usage[key]) ? [[key, usage[key] as number]] : [])),
-          ...(typeof record.response === "string" ? { responseBytes: new TextEncoder().encode(record.response).length } : {}), proposalSchemaValid };
+          ...(typeof answer === "string" ? { responseBytes: new TextEncoder().encode(answer).length } : {}), proposalSchemaValid };
       }
       const result = resultSchema.parse(value);
       attempt.usage = result.usage;
@@ -104,9 +118,11 @@ export function createWorkersAiSuiteSampler(options: { invoke: WorkersAiSuiteInv
       // Check the envelope's terminal reason when supplied; legacy binding
       // responses expose only text/usage. Complete JSON below the cap is always
       // required, and generation-limit hits fail closed.
-      if (result.choices?.some(choice => choice.finish_reason !== "stop") || result.usage.completion_tokens >= request.maxTokens || result.usage.prompt_tokens > requestBytes || result.usage.total_tokens !== result.usage.prompt_tokens + result.usage.completion_tokens) throw new Error("workers_ai_usage_or_completion_invalid");
+      if (result.choices?.some(choice => choice.finish_reason !== "stop") || result.usage.completion_tokens >= request.maxTokens || result.usage.prompt_tokens > requestBytes || (result.usage.total_tokens !== undefined && result.usage.total_tokens !== result.usage.prompt_tokens + result.usage.completion_tokens)) throw new Error("workers_ai_usage_or_completion_invalid");
       stage = "proposal";
-      const proposal = suiteProposalBodySchema.parse(typeof result.response === "string" ? JSON.parse(result.response) : result.response);
+      const answer = answerOf(result);
+      if (answer === undefined || answer === null) throw new Error("workers_ai_response_missing");
+      const proposal = suiteProposalBodySchema.parse(typeof answer === "string" ? decodeAnswer(answer) : answer);
       const text = JSON.stringify(proposal);
       if (new TextEncoder().encode(text).length > Math.min(MODEL_LIMITS.responseBytes, request.maxTokens)) throw new Error("workers_ai_response_budget_exhausted");
       attempt.responseDigest = await planningDigest(proposal);

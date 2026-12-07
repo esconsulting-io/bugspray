@@ -54,7 +54,7 @@ export const planningInputSchema = z.object({
   uncertainties: z.array(z.enum(["shared_dependency", "hub_barrier", "unknown_impact", "missing_mapping", "missing_service", "incomplete_retrieval", "policy_change"])).max(30),
   evidence: z.array(z.object({ id: text, summary: text }).strict()).max(200).refine(v => new Set(v.map(e => e.id)).size === v.length, "Duplicate evidence IDs."),
   exactDefinitions: z.array(z.object({ workflowId: z.uuid(), definitionId: z.uuid() }).strict()).max(100),
-  budgets: z.object({ planningTokens: z.number().int().min(1).max(32000), explorationSeconds: z.number().int().min(0).max(3600) }).strict()
+  budgets: z.object({ planningTokens: z.number().int().min(1).max(128000), explorationSeconds: z.number().int().min(0).max(3600) }).strict()
 }).strict();
 // Load from trusted configuration/revision, separately from candidate source and model output.
 export const suitePlanningPolicySchema = z.object({
