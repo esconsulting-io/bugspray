@@ -68,7 +68,7 @@ export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; 
 export type MergeRiskCoverageQueueMessage = { kind: "merge-risk-coverage"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
 /** Runs the AI review for one scored merge-risk head (ai-review-runtime.ts). */
 export type AiReviewQueueMessage = { kind: "ai-review"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
-export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
+export type SlackActionQueueMessage = { kind: "slack-action" | "slack-retest"; tenantId: string; actionId: string; jobId?: never; token?: never };
 /** Re-checks a gate run holding its replays for the preview; `poll` messages schedule the next check. */
 export type PrGatePreviewQueueMessage = { kind: "pr-gate-preview"; tenantId: string; prRunId: string; poll: boolean; jobId?: never; token?: never };
 /** Settles a gate run again after a replay report left it open. */

@@ -43,6 +43,7 @@ export function requiredServiceTokenScope(method: string, pathname: string): Ser
     return null;
   }
   if (method === "POST" && pathname === "/mcp") return "mcp";
+  if (method === "POST" && pathname === "/api/slack-retests") return "mcp";
   if (method === "POST" && ["/api/agent-feedback", "/api/findings", "/api/uploads"].includes(pathname)) return "submit";
   if (method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return "submit";
   if (method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return "submit";

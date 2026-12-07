@@ -71,6 +71,8 @@ for (const adapter of ["sqlite", "d1"] as const) {
     assert.equal(forwarded.body, signed().body, "Forward the exact signed bytes, including whitespace");
     assert.equal(forwarded.headers.get("x-slack-signature"), "v0=verified-by-broker");
     assert.equal(forwarded.headers.get("authorization"), null, "Never send the Bugspray bot token to AgentFlow");
+    const remembered = db.prepare("SELECT thread_ts,user_id FROM slack_retest_requests WHERE message_ts='123.456'").get();
+    assert.deepEqual(remembered && { ...remembered }, { thread_ts: "123.456", user_id: "UALEX" }, "Persist only ingress-verified request destinations");
     assert.equal(calls[0]!.headers.get("authorization"), "Bearer bot-token");
     await assert.rejects(relay.accept({ ...signed(), body: " ".repeat(65537) }), e => e instanceof Error && "status" in e && e.status === 413);
     const before = calls.length;

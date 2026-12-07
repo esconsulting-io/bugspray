@@ -184,7 +184,8 @@ async function slackFetch<T = Record<string, unknown>>(apiUrl: string, pathname:
   });
   const body = await response.json().catch(() => null) as (T & { ok?: boolean; error?: string }) | null;
   if (!response.ok || body?.ok === false) {
-    throw new SlackApiError(`Slack rejected the request${body?.error ? `: ${body.error}` : ` with HTTP ${response.status}`}.`);
+    throw new SlackApiError(`Slack rejected the request${body?.error ? `: ${body.error}` : ` with HTTP ${response.status}`}.`,
+      response.status === 429 || (response.status < 500 && body?.ok === false && !["fatal_error", "internal_error"].includes(body.error || "")));
   }
   if (!body) throw new SlackApiError("Slack returned an invalid response.");
   return body;
@@ -204,6 +205,8 @@ export async function slackCall<T = Record<string, unknown>>(apiUrl: string, acc
     body: formEncoded ? body : JSON.stringify(body) });
 }
 
-class SlackApiError extends Error {
+export class SlackApiError extends Error {
   status = 502;
+  /** A definitive rejection is safe to retry; transport failures can follow an accepted post. */
+  constructor(message: string, readonly definitelyRejected = false) { super(message); }
 }

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { slackRetestSchema } from "./slack-retests.js";
 import { DESCRIPTION_SECTION_LABELS, missingDescriptionSections } from "../../shared/descriptions.js";
 import { FINDING_SEVERITY_BUCKETS, type FindingSeverityLevel } from "../../shared/severity.js";
 import {
@@ -827,6 +828,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     },
     async ({ findingId }) => toolResult(await api(`/findings/${encodeURIComponent(findingId)}/validation-draft`, {
       method: "DELETE"
+    }))
+  );
+
+  server.registerTool(
+    "retest_slack_finding",
+    {
+      title: "Retest a finding and reply in Slack",
+      description: "Queue a canonical retest from the current verified Slack mention. Copy team_id, channel_id and message_ts from slack_context into slackMessage. Bugspray tracks completion durably and posts each attempt's actual outcome in the original thread even after the agent finishes. Repeating the same Slack request does not start another run. Never invent request identifiers.",
+      inputSchema: slackRetestSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    },
+    async (input) => toolResult(await api("/slack-retests", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input)
     }))
   );
 

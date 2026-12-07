@@ -20,6 +20,7 @@ import {
   completeWorkerReproValidation,
   createWorkerApp,
   workerSlackFindingActions,
+  workerSlackRetests,
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
   markDiscoverySessionRunning,
@@ -231,9 +232,12 @@ export default {
     await Promise.all(batch.messages.filter(message => AUTOMATIC_KINDS.has(String(message.body?.kind))).map(message => handleAutomaticMessage(message, requestBindings, tenant.id)));
     for (const message of batch.messages) {
       if (AUTOMATIC_KINDS.has(String(message.body?.kind))) continue;
-      if (message.body?.kind === "slack-action") {
+      if (message.body?.kind === "slack-action" || message.body?.kind === "slack-retest") {
         if (message.body.tenantId !== tenant.id) { message.ack(); continue; }
-        try { await workerSlackFindingActions(requestBindings).process(message.body.actionId); message.ack(); }
+        try {
+          const handler = message.body.kind === "slack-retest" ? workerSlackRetests(requestBindings) : workerSlackFindingActions(requestBindings);
+          await handler.process(message.body.actionId); message.ack();
+        }
         catch (error) { console.error("Slack action queue failed", error); message.retry({ delaySeconds: 60 }); }
         continue;
       }
@@ -449,6 +453,7 @@ export default {
     if (requestBindings.BUGSPRAY_SUSPENDED?.trim() === "1") return;
     // Recover interactive actions without waiting for cleanup or provider-heavy PR checks.
     context.waitUntil(Promise.resolve().then(() => workerSlackFindingActions(requestBindings).reconcile()));
+    context.waitUntil(Promise.resolve().then(() => workerSlackRetests(requestBindings).reconcile()));
     context.waitUntil(runScheduledMaintenance(requestBindings));
   }
 } satisfies ExportedHandler<WorkerBindings, ReproQueueMessage>;

@@ -2,9 +2,11 @@ import { missingDescriptionSections } from "../../shared/descriptions.js";
 import {
   FINDING_ANALYSIS_CONFIDENCES,
   type Finding,
-  type FindingAnalysisConfidence
+  type FindingAnalysisConfidence,
+  type ReproRun
 } from "../../shared/types.js";
 import { z } from "zod";
+import { REPEATED_INCONCLUSIVE_REPRO_MESSAGE, shouldPauseCanonicalRepro } from "../../shared/video.js";
 import { reproScriptErrorDetails, validateReproScript } from "./repro-script-preflight.js";
 
 type FindingMetadata = Pick<
@@ -108,6 +110,11 @@ export class HttpError extends Error {
   ) {
     super(message);
   }
+}
+
+/** Stops repeated inconclusive canonical retests in both local and hosted entrypoints. */
+export function enforceCanonicalReproPause(latest: ReproRun | null, previous: ReproRun | null) {
+  if (shouldPauseCanonicalRepro(latest, previous)) throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
 }
 
 export function apiErrorResponse(

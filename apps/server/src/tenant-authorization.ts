@@ -37,6 +37,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return "read_only";
   if (
     routePath === "/api/settings" ||
+    routePath === "/api/slack-retests" ||
     routePath === "/api/suite-discovery" ||
     routePath.startsWith("/api/merge-risk-settings/") ||
     routePath.startsWith("/api/auth-profiles/") ||

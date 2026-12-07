@@ -42,6 +42,8 @@ import {
   linearWorkflowStates
 } from "./self-check-utils.js";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
+import { createD1CatalogStore } from "./catalog-d1.js";
+import { rememberSlackRetestOrigin } from "./slack-retests.js";
 import { assertSeverityFilters, seedSeverityFilterFindings } from "./severity-filter-self-check-helpers.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import { assertNextOpenFindingNavigation } from "./finding-navigation-self-check-helpers.js";
@@ -55,7 +57,8 @@ import {
   createWorkerMcpApiRequest,
   markDiscoverySessionRunning,
   pruneExpiredReproLogs,
-  resolveTenantMember
+  resolveTenantMember,
+  workerSlackRetests
 } from "./worker-app.js";
 
 for (const error of [
@@ -2828,6 +2831,11 @@ try {
     refreshedState
   );
   const outageFailure = "Application unavailable during authentication validation: request to https://api.example.com failed (net::ERR_FAILED).";
+  const outageRun = database.prepare("SELECT repro_run_id FROM runner_jobs WHERE id='runner_auth_outage'").get()!;
+  database.prepare(`INSERT INTO slack_retest_requests
+    (id,team_id,channel_id,message_ts,thread_ts,user_id,authorized_at,finding_id,repro_run_id,state)
+    VALUES ('slack-platform-retry','TTEAM','CISSUES','900.000001','900.000001','UQA',?, 'finding_auth_repro',?,'waiting')`)
+    .run(new Date().toISOString(), String(outageRun.repro_run_id));
   const outageCompletionResponse = await fetch(
     `http://127.0.0.1:${authWorkerAddress.port}/api/internal/repro-runs/runner_auth_outage/complete`,
     {
@@ -2849,6 +2857,11 @@ try {
   assert.equal(outageCompletionResponse.status, 200, await outageCompletionResponse.text());
   assert.equal(database.prepare(`SELECT COUNT(*) AS count FROM repro_runs
     WHERE finding_id = 'finding_auth_repro' AND platform_retry = 1`).get()?.count, 1);
+  const trackedRetry = database.prepare("SELECT repro_run_id,state FROM slack_retest_requests WHERE id='slack-platform-retry'").get()!;
+  assert.equal(trackedRetry.state, "waiting");
+  assert.equal(trackedRetry.repro_run_id, database.prepare(`SELECT id FROM repro_runs
+    WHERE finding_id='finding_auth_repro' AND platform_retry=1`).get()!.id,
+  "The automatic retry must remain attached to the original Slack completion request");
   // Read by job rather than as the last message: a completion also wakes other queued jobs.
   const newestAuthRetryMessage = () => {
     const retry = database.prepare(`SELECT runner_jobs.id FROM runner_jobs
@@ -3670,6 +3683,36 @@ try {
   assert.ok(objects.has(String(persistedRepair.object_key)), "Committed repair artifacts survive a queue-status write failure");
 } finally {
   bindings.REPRO_QUEUE.send = originalRepairQueueSend;
+}
+// A committed canonical run survives a queue outage without creating a second run/job.
+database.exec("UPDATE runner_jobs SET status='finished'; UPDATE discovery_sessions SET status='finished'");
+database.exec("UPDATE settings SET slack_team_id='TTEAM',slack_channel_id='CWORKER' WHERE id=1");
+database.prepare(`INSERT OR REPLACE INTO tenant_memberships (email,role,created_at,updated_at)
+  VALUES ('slack-recovery@example.com','reviewer',?,?)`).run(new Date().toISOString(), new Date().toISOString());
+const recoveryOrigin = { team_id: "TTEAM", channel_id: "CWORKER", message_ts: "901.000001" };
+await rememberSlackRetestOrigin(createD1CatalogStore(bindings.DB), {
+  ...recoveryOrigin, thread_ts: recoveryOrigin.message_ts, user_id: "URECOVERY"
+});
+globalThis.fetch = async input => {
+  assert.match(String(input), /users.info$/);
+  return Response.json({ ok: true, user: { profile: { email: "slack-recovery@example.com" } } });
+};
+try {
+  const retests = workerSlackRetests(bindings);
+  // This fixture has no Slack queue binding; persisted intent must still be recoverable.
+  await assert.rejects(retests.request({ findingId: repairDraft.id, slackMessage: recoveryOrigin }));
+  const request = database.prepare("SELECT id,repro_run_id FROM slack_retest_requests WHERE message_ts=?").get(recoveryOrigin.message_ts)!;
+  queueSendFailure = true;
+  await assert.rejects(retests.process(String(request.id)), /queue/i);
+  queueSendFailure = false;
+  await retests.process(String(request.id));
+  assert.equal(database.prepare("SELECT state FROM slack_retest_requests WHERE id=?").get(String(request.id))!.state, "waiting");
+  assert.equal(database.prepare("SELECT COUNT(*) AS count FROM repro_runs WHERE id=?").get(String(request.repro_run_id))!.count, 1);
+  const job = database.prepare("SELECT id FROM runner_jobs WHERE repro_run_id=?").get(String(request.repro_run_id))!;
+  assert.ok(queuedJobs.some(message => message.jobId === job.id), "The existing canonical job must be re-enqueued after recovery");
+} finally {
+  queueSendFailure = false;
+  globalThis.fetch = originalFetch;
 }
 database.close();
 console.log("Worker MCP adapter self-check passed");

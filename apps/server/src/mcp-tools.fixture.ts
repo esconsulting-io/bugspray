@@ -44,6 +44,7 @@ export const expectedRemoteMcpToolNames = [
   "plan_and_save_pr_suites",
   "plan_pr_suites",
   "replace_repro_script",
+  "retest_slack_finding",
   "replace_workflow_video",
   "resolve_current_workflows",
   "resolve_workflow_definitions",
