@@ -113,8 +113,8 @@ export class HttpError extends Error {
 }
 
 /** Stops repeated inconclusive canonical retests in both local and hosted entrypoints. */
-export function enforceCanonicalReproPause(latest: ReproRun | null, previous: ReproRun | null) {
-  if (shouldPauseCanonicalRepro(latest, previous)) throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
+export function enforceCanonicalReproPause(recentRuns: ReproRun[]) {
+  if (shouldPauseCanonicalRepro(recentRuns[0], recentRuns[1])) throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
 }
 
 export function apiErrorResponse(

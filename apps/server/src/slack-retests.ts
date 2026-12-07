@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Finding, ReproRun } from "../../shared/types.js";
 import { findingPath } from "../../shared/findings.js";
 import type { CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
-import { requireSlackReviewer } from "./slack-finding-actions.js";
+import { requireSlackReviewer, type SlackFindingDependencies } from "./slack-finding-actions.js";
 import { escapeSlack, slackCall, SlackApiError } from "./slack.js";
 import { HttpError } from "./validation.js";
 
@@ -29,12 +29,7 @@ export async function rememberSlackRetestOrigin(store: CatalogStore, input: Orig
   values: [requestId(origin), origin.team_id, origin.channel_id, origin.message_ts, input.thread_ts, input.user_id, new Date().toISOString()] }]);
 }
 
-type Dependencies = {
-  store: CatalogStore;
-  apiUrl: string;
-  publicUrl: string;
-  token: () => Promise<string>;
-  getFinding: (id: string) => Finding | null | Promise<Finding | null>;
+type Dependencies = SlackFindingDependencies & {
   startRepro: (findingId: string, reproRunId: string) => Promise<unknown>;
   getRun: (id: string) => Pick<ReproRun, "id" | "findingId" | "finishedAt" | "outcome" | "summary"> | null |
     Promise<Pick<ReproRun, "id" | "findingId" | "finishedAt" | "outcome" | "summary"> | null>;

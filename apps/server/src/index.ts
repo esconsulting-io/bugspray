@@ -3090,8 +3090,7 @@ app.post("/api/findings/:id/github", async (req, res, next) => {
 });
 
 async function startLocalFindingRepro(findingId: string, reservedRunId?: string) {
-  const finding = getFinding(findingId);
-  if (!finding) throw new HttpError(404, "Finding not found.");
+  const finding = requireFinding(findingId);
   const reproRunId = reservedRunId ?? makeId("repro");
   if (reservedRunId) {
     const existing = db.prepare("SELECT id, finding_id, runner_status FROM repro_runs WHERE id=?").get(reservedRunId);
@@ -3114,10 +3113,7 @@ async function startLocalFindingRepro(findingId: string, reservedRunId?: string)
       AND finished_at IS NOT NULL
     ORDER BY finished_at DESC, started_at DESC
     LIMIT 2`).all(finding.id, script.id) as Record<string, unknown>[];
-  enforceCanonicalReproPause(
-    recentRuns[0] ? asReproRun(recentRuns[0]) : null,
-    recentRuns[1] ? asReproRun(recentRuns[1]) : null
-  );
+  enforceCanonicalReproPause(recentRuns.map(asReproRun));
   db.prepare(
     `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts, repro_script_artifact_id, runner_status)
      VALUES (?, ?, ?, '[]', ?, 'queued')`

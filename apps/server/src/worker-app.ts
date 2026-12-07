@@ -4946,7 +4946,6 @@ async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestU
 async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string, reservedRunId?: string) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
-  const reproRunId = reservedRunId ?? makeId("repro");
   if (reservedRunId) {
     const existing = await first(env.DB, "SELECT id, finding_id, runner_status FROM repro_runs WHERE id=?", [reservedRunId]);
     if (existing) {
@@ -4967,13 +4966,9 @@ async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string,
       AND finished_at IS NOT NULL
     ORDER BY finished_at DESC, started_at DESC
     LIMIT 2`, [finding.id, String(script.id)]);
-  enforceCanonicalReproPause(
-    recentRuns[0] ? asReproRun(recentRuns[0]) : null,
-    recentRuns[1] ? asReproRun(recentRuns[1]) : null
-  );
+  enforceCanonicalReproPause(recentRuns.map(asReproRun));
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
-  const timestamp = nowIso();
-  const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
+  const { reproRunId, timestamp, job } = await prepareQueuedReproJob(env, reservedRunId);
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id)
@@ -5703,6 +5698,13 @@ async function createRunnerJob(
     );
   }
   return { jobId, token, tokenHash, expiresAt };
+}
+
+/** Prepares a run identity and credentials without writing outside its caller's atomic batch. */
+async function prepareQueuedReproJob(env: BugsprayBindings, reproRunId = makeId("repro")) {
+  const timestamp = nowIso();
+  const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
+  return { reproRunId, timestamp, job };
 }
 
 /** Keep repro job creation in the same atomic batch as its run and script artifact. */
@@ -6569,12 +6571,10 @@ async function queueWorkerValidationRun(
   previousRun: Record<string, unknown>,
   options: { delaySeconds?: number; platformRetry?: boolean } = {}
 ) {
-  const reproRunId = makeId("repro");
-  const timestamp = nowIso();
+  const { reproRunId, timestamp, job } = await prepareQueuedReproJob(env);
   const retryAt = options.delaySeconds
     ? new Date(Date.parse(timestamp) + options.delaySeconds * 1_000).toISOString()
     : null;
-  const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
