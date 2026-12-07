@@ -1,7 +1,7 @@
 {
   "name": "bugspray",
-  "version": "0.3.0",
-  "description": "Build UI from blueprints, turn recurring UI issues into reliable checks, review changes, and report reproducible bugs.",
+  "version": "0.3.1",
+  "description": "Build UI from blueprints, propose consistency fixes and checks, review changes, and report reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
     "url": "https://bugspray.io"
