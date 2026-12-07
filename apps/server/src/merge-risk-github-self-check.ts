@@ -47,7 +47,7 @@ assert.deepEqual(mergeRiskEligibility({ score: 70, threshold: 30, suites: { stat
 const awaitedCheck = { ...waiting, aiReviewAwaited: true as const, eligibility: { eligible: false, failedGate: "ai_review" as const } };
 assert.equal(mergeRiskOperationSchema.safeParse(awaitedCheck).success, true);
 assert.match(mergeRiskCheckOutput(awaitedCheck).title, /^Merge risk \d+\/100 \((low|medium|high)\) · waiting for AI review$/);
-assert.match(mergeRiskCheckOutput(awaitedCheck).summary, /Waiting for AI review: auto-merge waits for the Bugspray \/ AI review check/);
+assert.match(mergeRiskCheckOutput(awaitedCheck).summary, /Waiting for AI review: auto-merge waits for the AI review of this commit/);
 assert.match(mergeRiskCheckOutput(awaitedCheck).text ?? "", / eligible=false /, "the merge marker reads not eligible, so the broker refuses to merge");
 
 // --- Bounding helpers keep the score explainable and nothing private. ---

@@ -5,9 +5,9 @@ import { MergeRiskRepositoryForm, mergeRiskDraft, mergeRiskUpdate } from "./merg
 
 const defaults = mergeRiskDraft({ ...DEFAULT_MERGE_RISK_SETTINGS, allowedLinearTeamKeys: [] });
 assert.deepEqual(defaults, { mode: "shadow", threshold: "30", teamKeys: "", useDefaultAreaRules: true, areaRulesJson: "[]",
-  aiMode: "shadow", aiLink: "independent", aiSmallModel: "", aiLargeModel: "" });
+  aiMode: "on", aiLink: "score_signals", aiSmallModel: "", aiLargeModel: "" });
 assert.deepEqual(mergeRiskUpdate(defaults, 0), { body: { mode: "shadow", threshold: 30, allowedLinearTeamKeys: [], areaRules: null,
-  aiReview: { mode: "shadow", link: "independent" }, expectedVersion: 0 } });
+  aiReview: { mode: "on", link: "score_signals" }, expectedVersion: 0 } });
 const ai = mergeRiskUpdate({ ...defaults, aiMode: "on", aiLink: "block_on_critical", aiSmallModel: " @cf/openai/gpt-oss-20b ", aiLargeModel: "" }, 1);
 assert.ok("body" in ai);
 assert.deepEqual(ai.body.aiReview, { mode: "on", link: "block_on_critical", smallModel: "@cf/openai/gpt-oss-20b" }, "blank model overrides use the defaults");
@@ -47,7 +47,7 @@ assert.match(admin, /provisional until the backtest tunes it/);
 assert.match(admin, /data-testid="merge-risk-area-rules"/, "custom area rules show the JSON editor");
 assert.match(admin, /Saved · v2/);
 assert.match(admin, /aria-label="AI review mode for acme\/app"/);
-assert.match(admin, /data-testid="ai-review-link"/);
+assert.doesNotMatch(admin, /data-testid="ai-review-link"/, "the legacy link is no longer a setting");
 assert.match(admin, /value="@cf\/moonshotai\/kimi-k2.6"/, "a saved model override is shown");
 assert.match(admin, /data-testid="merge-risk-save"/);
 const viewer = renderToStaticMarkup(<MergeRiskRepositoryForm initial={{ ...repository, settings: DEFAULT_MERGE_RISK_SETTINGS, source: "default", version: 0, gated: false }} canManage={false} />);

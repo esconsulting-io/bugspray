@@ -66,7 +66,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
 export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; repositoryId?: number; wake?: number; jobId?: never; token?: never };
 /** Re-scores one merge-risk head whose score read CI coverage as pending, after a workflow run for it completed. */
 export type MergeRiskCoverageQueueMessage = { kind: "merge-risk-coverage"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
-/** Runs the "Bugspray / AI review" for one merge-risk head with a valid planned ticket (ai-review-runtime.ts). */
+/** Runs the AI review for one scored merge-risk head (ai-review-runtime.ts). */
 export type AiReviewQueueMessage = { kind: "ai-review"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
 export type SlackActionQueueMessage = { kind: "slack-action"; tenantId: string; actionId: string; jobId?: never; token?: never };
 /** Re-checks a gate run holding its replays for the preview; `poll` messages schedule the next check. */

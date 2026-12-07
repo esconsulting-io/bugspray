@@ -1,7 +1,6 @@
 import { failureCode } from "./automatic-pr-evidence.js";
-import { createWorkersAiReviewProvider, renderAiReviewCheck, runAiReview, type AiReviewResult, type WorkersAiReviewInvoker } from "./ai-review.js";
+import { createWorkersAiReviewProvider, runAiReview, type AiReviewResult, type WorkersAiReviewInvoker } from "./ai-review.js";
 import { AI_REVIEW_MAX_FILES, type AiReviewFile } from "./ai-review-diff.js";
-import type { AiReviewPublisher } from "./ai-review-github.js";
 import type { AiReviewStore } from "./ai-review-store.js";
 import { aiReviewDiffPageSchema, mergeRiskPrSchema, MERGE_RISK_FILES_PER_PAGE, type MergeRiskActions } from "./merge-risk-github.js";
 import type { MergeRiskHeads } from "./merge-risk-heads.js";
@@ -9,18 +8,17 @@ import { readMergeRiskSettings } from "./merge-risk-settings.js";
 import { aiReviewLinkApplies } from "../../shared/merge-risk-settings.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
-// The tenant side of "Bugspray / AI review": one second-opinion model review per pull request head, run
-// from its own queue message ("ai-review") once merge risk has scored the head. The model call can take
-// minutes, far past merge risk's 20 s budget, so it never runs inside the suites publication:
+// The tenant side of the AI review: one model review per pull request head, run from its own queue message
+// ("ai-review") once merge risk has scored the head. It is part of the one "Bugspray / merge risk" score and
+// publishes no check of its own. The model call can take minutes, far past merge risk's 20 s budget, so it
+// never runs inside the suites publication:
 //
-//   suites settle -> merge risk scores the head -> queue "ai-review" -> this runner
-//     -> claim the head -> read the head's diff from GitHub -> check in progress -> model -> record -> check result
-//     -> re-score merge risk for the head: its risk signals reach the check, and a linked review applies its
-//        raise or releases its wait.
+//   suites settle -> merge risk scores the head ("AI review still running") -> queue "ai-review" -> this runner
+//     -> claim the head -> read the head's diff from GitHub -> model -> record
+//     -> re-score merge risk for the head, which takes the review into the one score (aiReviewLinkApplies).
 //
-// Shadow and on both publish the always-neutral check; only `on` with block_on_critical in enforce mode
-// links it to merge risk (aiReviewLinkApplies). Every head is reviewed at most once: a recorded outcome is
-// final unless it is `failed`, and a claim keeps duplicate deliveries from calling the model twice.
+// Every head is reviewed at most once: a recorded outcome is final unless it is `failed`, and a claim keeps
+// duplicate deliveries from calling the model twice.
 
 export type AiReviewRunOutcome =
   | "off" | "not_scored" | "not_current" | "already_reviewed" | "claimed_elsewhere" | "reviewed" | "not_reviewed" | "failed";
@@ -30,19 +28,18 @@ export type AiReviewRunner = { run(pr: number, candidate: string): Promise<AiRev
 export function createAiReviewRunner(options: {
   /** Merge-risk operations for the gated repository: `pr` and `pr-diff` reads. */
   actions: MergeRiskActions;
-  publisher: AiReviewPublisher;
   reviews: AiReviewStore;
   heads: Pick<MergeRiskHeads, "read">;
   store: SuiteRegistryStore;
   repository: string;
   /** The Workers AI binding's transport; absent when the tenant has no `AI` binding. */
   invoke?: WorkersAiReviewInvoker;
-  /** Linked mode: re-scores merge risk for a head whose review completed (MergeRiskPublisher.rescoreAiReview). */
+  /** Re-scores merge risk for a head whose review completed (MergeRiskPublisher.rescoreAiReview). */
   rescore?: (pr: number, candidate: string) => Promise<string>;
   dailyCap?: number;
   timeoutMs?: number;
 }): AiReviewRunner {
-  const { actions, publisher, reviews, repository } = options;
+  const { actions, reviews, repository } = options;
 
   async function currentPr(pr: number, candidate: string) {
     const details = mergeRiskPrSchema.parse(await actions({ kind: "pr", pr }, AbortSignal.timeout(15_000)));
@@ -71,8 +68,6 @@ export function createAiReviewRunner(options: {
   async function review(pr: number, candidate: string, changedFiles: number, settings: Awaited<ReturnType<typeof readMergeRiskSettings>>): Promise<AiReviewResult> {
     const files = await readDiff(pr, candidate, changedFiles);
     if (!Array.isArray(files)) return files;
-    // The check opens only once there is a diff to review: a GitHub outage before this retries the message instead.
-    await publisher.publishInProgress({ number: pr, headSha: candidate });
     if (!options.invoke) return { status: "not_reviewed", reason: "ai_unavailable", detail: "this Bugspray deployment has no Workers AI binding", stripped: [] };
     return runAiReview({ files, areaRules: settings.areaRules, settings: settings.aiReview, provider: createWorkersAiReviewProvider({ invoke: options.invoke }),
       reviewsToday: await reviews.countToday(), ...(options.dailyCap !== undefined ? { dailyCap: options.dailyCap } : {}),
@@ -80,9 +75,9 @@ export function createAiReviewRunner(options: {
   }
 
   /**
-   * The completed review reaches merge risk through a re-score. Linked mode depends on it (the head waits for
-   * it forever otherwise), so a failed re-score throws and the message is retried; the retry finds the review
-   * recorded and re-scores again. Otherwise it only refreshes the shown signals, so a failure is logged.
+   * The completed review reaches the one score through a re-score. When it counts, the head's score and its
+   * auto-merge wait depend on it, so a failed re-score throws and the message is retried; the retry finds the
+   * review recorded and re-scores again. In shadow it only refreshes the shown rows, so a failure is logged.
    */
   async function applyToMergeRisk(pr: number, candidate: string, settings: Awaited<ReturnType<typeof readMergeRiskSettings>>) {
     if (!options.rescore) return;
@@ -113,9 +108,6 @@ export function createAiReviewRunner(options: {
       if (failureCode(error) === "merge_risk_pr_not_current") return "not_current";
       throw error;
     }
-    // The broker publishes only the current open head, so a head that moved meanwhile is refused there.
-    const published = await publisher.publishResult({ number: pr, headSha: candidate }, renderAiReviewCheck(result));
-    if (!published.ok && published.cause === "ai_review_pr_not_current") return "not_current";
     if (result.status === "failed") {
       await reviews.release(repository, pr, candidate);
       return "failed";

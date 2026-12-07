@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DEFAULT_MERGE_RISK_SETTINGS } from "../../shared/merge-risk-settings.js";
 import {
-  aiReviewSignalRaises, aiReviewSignalShadowReasons, validateAiRiskSignals,
+  aiReviewSignalRaises, aiReviewAdjustment, aiReviewFindingReasons, validateAiRiskSignals, AI_REVIEW_MAX_ADJUSTMENT,
   AI_REVIEW_DAILY_CAP_PER_TENANT,
   AI_REVIEW_DEFAULT_MODELS,
   AI_REVIEW_MAX_OUTPUT_TOKENS,
@@ -248,7 +248,26 @@ console.log("AI review self-check passed: provider validation, finding validatio
   const base = computeMergeRisk({ files: [{ path: "src/a.ts", status: "modified", additions: 5, deletions: 0 }], suites: { state: "passed" }, coverage: [{ path: "src/a.ts", changedLines: 5, coveredChangedLines: 5 }] });
   const raised = computeMergeRisk({ files: [{ path: "src/a.ts", status: "modified", additions: 5, deletions: 0 }], suites: { state: "passed" }, coverage: [{ path: "src/a.ts", changedLines: 5, coveredChangedLines: 5 }], raises });
   assert.ok(base.score < 50 && raised.score === 50, `a well-tested change the model flags as auth is high risk (${base.score} -> ${raised.score})`);
-  const shadow = aiReviewSignalShadowReasons({ status: "reviewed", signals: [{ kind: "data_change", path: "src/a.ts", line: 3, reason: "Rewrites\nkeys\u0007." }] });
-  assert.deepEqual(shadow.map(r => [r.signal, r.points, r.evidence]), [["ai:data_change:not_counted", 0, "src/a.ts:3 Rewrites keys ."]], "model text is flattened to plain evidence");
+  const [flagged] = aiReviewSignalRaises({ status: "reviewed", signals: [{ kind: "data_change", path: "src/a.ts", line: 3, reason: "Rewrites\nkeys\u0007." }] });
+  assert.equal(flagged.evidence, "src/a.ts:3 Rewrites keys .", "model text is flattened to plain evidence");
   console.log("AI review risk signals verified");
+}
+
+// One score: the review's own risk pulls the formula's score at most AI_REVIEW_MAX_ADJUSTMENT either way, never below the floor.
+{
+  const reviewed = (risk: number) => ({ status: "reviewed" as const, risk, riskReason: "Touches\nshared retry logic." });
+  assert.equal(aiReviewAdjustment({ score: 40, floor: 0 }, reviewed(40)), null, "agreement changes nothing");
+  assert.deepEqual(aiReviewAdjustment({ score: 40, floor: 0 }, reviewed(30)), { signal: "ai:adjustment", evidence: "Touches shared retry logic.", points: -10,
+    detail: `AI review rates this change 30/100; it moves the score at most ${AI_REVIEW_MAX_ADJUSTMENT} points, never below the floor` });
+  assert.equal(aiReviewAdjustment({ score: 40, floor: 0 }, reviewed(0))!.points, -AI_REVIEW_MAX_ADJUSTMENT, "a low rating lowers at most 15");
+  assert.equal(aiReviewAdjustment({ score: 20, floor: 0 }, reviewed(90))!.points, AI_REVIEW_MAX_ADJUSTMENT, "a high rating raises at most 15");
+  assert.equal(aiReviewAdjustment({ score: 89, floor: 50 }, reviewed(10))!.points, -15, "a high-risk area can come down");
+  assert.equal(aiReviewAdjustment({ score: 55, floor: 50 }, reviewed(10))!.points, -5, "but never below its floor");
+  assert.equal(aiReviewAdjustment({ score: 50, floor: 50 }, reviewed(10)), null);
+  assert.equal(aiReviewAdjustment({ score: 95, floor: 0 }, reviewed(100))!.points, 5, "never above 100");
+  for (const status of ["not_reviewed", "failed"] as const) assert.equal(aiReviewAdjustment({ score: 40, floor: 0 }, { status }), null, status);
+  const finding = (severity: "critical" | "warning" | "suggestion", line: number) => ({ severity, path: "src/a.ts", line, title: `t${line}`, body: "b" });
+  const rows = aiReviewFindingReasons({ status: "reviewed", findings: [finding("critical", 1), ...Array.from({ length: 7 }, (_, i) => finding("warning", i + 2)), finding("suggestion", 20)] });
+  assert.deepEqual(rows.map(r => [r.signal, r.points, r.evidence]), [2, 3, 4, 5, 6].map(l => ["ai:warning", 0, `src/a.ts:${l} t${l}`]), "warnings only, at most five, zero points");
+  console.log("AI review adjustment verified");
 }
