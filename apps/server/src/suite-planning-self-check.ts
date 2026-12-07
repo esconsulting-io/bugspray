@@ -175,7 +175,9 @@ try {
     assert.ok(noted.decisions.includes(`noted:${uncertainty}`) && !noted.decisions.includes(`broaden:${uncertainty}`), uncertainty);
   }
   const partial = { ...input, uncertainties: ["incomplete_retrieval"], providerSources: { patches: [], acceptanceSources: [], sourceDigest: "e".repeat(64), gaps: ["changed_file_budget_exhausted"], complete: false } };
-  assert.ok((await run(output, partial)).decisions.includes("broaden:incomplete_retrieval"), "a diff that was not fully read is doubt");
+  assert.ok((await run(output, partial)).decisions.includes("broaden:incomplete_retrieval"), "a changed-file list that was cut off is doubt");
+  const oversized = { ...partial, providerSources: { ...partial.providerSources, gaps: ["patch_unavailable_or_oversized:app/big.py", "aggregate_patch_budget_exhausted"] } };
+  assert.ok((await run(output, oversized)).decisions.includes("noted:incomplete_retrieval"), "an oversized patch with a complete file list is not doubt");
   for (const [path, doubt] of [["src/a.test.ts", false], ["package.json", true], ["pnpm-lock.yaml", true], [".github/workflows/ci.yml", true], ["apps/web/playwright.config.ts", true]] as const) {
     const changed = await run(output, { ...input, uncertainties: ["policy_change"], changes: [{ status: "modified", path }] });
     assert.equal(changed.decisions.includes("broaden:policy_change"), doubt, path);
