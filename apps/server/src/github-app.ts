@@ -416,14 +416,17 @@ export async function listGitHubPullRequestFiles(
 }
 
 /** Bounded planner-only evidence. Does not change authoritative route-impact collection. */
+const FILE_PAGE_SIZE = 100, FILE_PAGES = 10, FILE_PAGE_BYTES = 4 * 1024 * 1024;
+// Per-file patch gaps stop here so the summary and the list-level gaps always fit the 200-gap schema limit.
+const PATCH_GAP_LIMIT = 190;
 export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installationId: number,
   repository: GitHubRepositoryRef, pullRequestNumber: number, candidate: string): Promise<SuiteEvidence> {
   registryBindingSchema.shape.candidateCommit.parse(candidate);
   const token = await pullRequestReadToken(config, installationId, repository.id, pullRequestNumber);
   const signal = AbortSignal.timeout(15_000);
   const base = `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`;
-  const read = async (path: string) => JSON.parse(await boundedGitHubText(await githubFetch(config, path,
-    { headers: { Authorization: `Bearer ${token}` }, signal }), 256 * 1024));
+  const read = async (path: string, limit = 256 * 1024) => JSON.parse(await boundedGitHubText(await githubFetch(config, path,
+    { headers: { Authorization: `Bearer ${token}` }, signal }), limit));
   const metadata = async () => {
     const raw = await read(base) as { base?: { sha?: string; repo?: { id?: number; full_name?: string } }; head?: { sha?: string }; title?: string; body?: string | null; state?: string };
     const baseCommit = registryBindingSchema.shape.candidateCommit.parse(raw.base?.sha);
@@ -435,34 +438,41 @@ export async function getGitHubSuiteEvidence(config: GitHubAppConfig, installati
   const before = await metadata();
   const result: SuiteEvidence = { candidate: before.candidate, changes: [], patches: [], acceptanceSources: [], gaps: [], complete: true };
   const rawPages: unknown[] = [];
-  for (let page = 1; page <= 4; page++) {
+  // Read the whole changed-file list (up to the planning input's 1,000 paths): a cut-off list is the one retrieval
+  // gap that runs the full fallback, so large PRs must not hit it. Patch text stays bounded and only gets noted.
+  let patchGapsOmitted = 0;
+  const patchGap = (gap: string) => {
+    if (result.gaps!.length < PATCH_GAP_LIMIT) result.gaps!.push(gap.slice(0, 400)); else patchGapsOmitted++;
+  };
+  for (let page = 1; page <= FILE_PAGES; page++) {
     let rows: { filename?: string; previous_filename?: string; status?: string; patch?: string; additions?: number; deletions?: number }[];
-    try { rows = await read(`${base}/files?per_page=25&page=${page}`); }
+    try { rows = await read(`${base}/files?per_page=${FILE_PAGE_SIZE}&page=${page}`, FILE_PAGE_BYTES); }
     catch (error) {
       if (!(error instanceof ResponseReadLimitError)) throw error;
       result.complete = false; result.gaps!.push("changed_file_response_budget_exhausted");
       rawPages.push({ page, gap: "changed_file_response_budget_exhausted" });
       break;
     }
-    if (!Array.isArray(rows) || rows.length > 25) throw new Error("invalid_file_page");
+    if (!Array.isArray(rows) || rows.length > FILE_PAGE_SIZE) throw new Error("invalid_file_page");
     rawPages.push(rows);
     for (const row of rows) {
       const status = row.status === "removed" ? "deleted" : row.status === "copied" ? "added" : row.status;
       if (!["added", "modified", "renamed", "deleted"].includes(status ?? "")) throw new Error("unknown_file_status");
       result.changes.push({ status: status as SuiteEvidence["changes"][number]["status"], path: row.filename!, ...(status === "renamed" ? { oldPath: row.previous_filename } : {}) });
-      if (typeof row.patch === "string" && row.patch.length <= 3500) {
+      if (typeof row.patch === "string" && row.patch.length <= 3500 && result.patches.length < 100) {
         result.patches.push({ path: row.filename!, patch: row.patch });
         const lines = row.patch.split("\n");
         if (lines.filter(line => line.startsWith("+") && !line.startsWith("+++" )).length !== row.additions ||
           lines.filter(line => line.startsWith("-") && !line.startsWith("---")).length !== row.deletions) {
-          result.complete = false; result.gaps!.push(`patch_completeness_unverified:${row.filename}`.slice(0, 400));
+          result.complete = false; patchGap(`patch_completeness_unverified:${row.filename}`);
         }
       }
-      else { result.complete = false; result.gaps!.push(`patch_unavailable_or_oversized:${row.filename}`.slice(0, 400)); }
+      else { result.complete = false; patchGap(`patch_unavailable_or_oversized:${row.filename}`); }
     }
-    if (rows.length < 25) break;
-    if (page === 4) { result.complete = false; result.gaps!.push("changed_file_budget_exhausted"); }
+    if (rows.length < FILE_PAGE_SIZE) break;
+    if (page === FILE_PAGES) { result.complete = false; result.gaps!.push("changed_file_budget_exhausted"); }
   }
+  if (patchGapsOmitted) result.gaps!.push(`patch_gaps_omitted:${patchGapsOmitted}`);
   const after = await metadata();
   if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("candidate_or_acceptance_changed_during_collection");
   for (const [name, text] of [["title", before.title], ["body", before.body]]) {
