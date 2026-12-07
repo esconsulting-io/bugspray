@@ -3,7 +3,7 @@ import { recordsBrokerOperationMs } from "./records-ci-timing.js";
 import { AutomaticPrEvidenceError, type AutomaticPrCheckDetail, type AutomaticPrFailure } from "./automatic-pr-evidence.js";
 import { defaultPublicationSchema, devNextDeploymentSchema, DEV_NEXT_ORIGIN, selectedBackendSchema, sharedFixtureEnvelopeSchema } from "../../shared/devnext-default.js";
 import { requireReadonlySharedFixtureCleanup } from "./shared-fixture-evidence.js";
-import { AsyncLocalStorage } from "node:async_hooks";
+import { createPassReads } from "./pass-reads.js";
 import { z } from "zod";
 import { standingAuthorizationSchema, standingExecutionPolicySchema, standingPolicyReady, automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
 import { RECORDS_REPOSITORY, RECORDS_WORKFLOW, recordsRunnerBindings, standingRecordsJob, type RecordsStandingJob } from "../../shared/records-pilot.js";
@@ -23,41 +23,12 @@ const runSchema = z.object({ id: positive, path: z.string(), event: z.string(), 
   repository: z.object({ id: positive, full_name: z.string() }),
   actor: z.object({ id: positive, login: z.string(), type: z.string() }), triggering_actor: z.object({ id: positive, login: z.string(), type: z.string() }) });
 const publicationSchema=z.union([defaultPublicationSchema,z.object({schemaVersion:z.literal(1),candidate:z.string().regex(/^[a-f0-9]{40}$/),pullRequestNumber:positive,previewRunId:positive,apiPr:positive}).strict()]);
-// One evaluation pass verifies the same preview a dozen times (readiness, attestation, collection,
-// report, publication), and each verification was ~11 serial broker reads. Inside a pass:
-// - evidence lookups (run listings, artifacts, the selection comment, the baseline) are read once
-//   and shared, until a barrier: the verifications that dispatch a run or publish a passed check
-//   drop them and read everything first-hand again;
-// - main, the PR and the standing policy are never reused once settled, so every verification still
-//   sees a merge, a push or a policy edit. Concurrent identical reads share one request, which
-//   observes the same moment either read would have;
-// - the served preview (HTML, API manifest, Dev Next proof) is plain fetch, never shared.
-// Writes always go straight through and drop shared evidence; the broker re-verifies on its own before each.
-const EVIDENCE_READS = new Set(["preview-runs", "selection", "artifacts", "artifact", "baseline", "runs"]);
-const HEAD_READS = new Set(["main", "pr", "standing-policy"]);
-type PassReads = { evidence: Map<string, Promise<unknown>>; inFlight: Map<string, Promise<unknown>> };
-const passReads = new AsyncLocalStorage<PassReads>();
-function shared(actions: RecordsActions): RecordsActions {
-  return (operation, signal) => {
-    const pass = passReads.getStore(), memo = !pass ? undefined : EVIDENCE_READS.has(operation.kind) ? pass.evidence : HEAD_READS.has(operation.kind) ? pass.inFlight : undefined;
-    if (!memo) {
-      // A write changes what the listings show (a dispatched run appears), so nothing read before it is reused.
-      // (The runner commit's manifest is immutable and cached by the provider itself, see `standingJob`.)
-      if (pass && !HEAD_READS.has(operation.kind) && !["run", "open-prs", "standing-manifest"].includes(operation.kind)) pass.evidence.clear();
-      return actions(operation, signal);
-    }
-    const key = JSON.stringify(operation), found = memo.get(key);
-    if (found) return found;
-    const read = actions(operation, signal);
-    memo.set(key, read);
-    // A failed read is never reused, and a head read is only shared while it is in flight.
-    const forget = () => { if (memo.get(key) === read) memo.delete(key); };
-    read.then(memo === pass!.inFlight ? forget : () => {}, forget);
-    return read;
-  };
-}
-/** Drop shared evidence: what follows dispatches a run or publishes success, so it reads first-hand. */
-function firstHand() { passReads.getStore()?.evidence.clear(); }
+// Read sharing per evaluation pass (see pass-reads.ts). The served preview (HTML, API manifest, Dev Next proof) is
+// plain fetch, never shared. The runner commit's manifest is immutable and cached by the provider (`standingJob`).
+const passReads = createPassReads({ evidence: ["preview-runs", "selection", "artifacts", "artifact", "baseline", "runs"],
+  head: ["main", "pr", "standing-policy"], neutral: ["main", "pr", "standing-policy", "run", "open-prs", "standing-manifest"] });
+const { firstHand } = passReads;
+const shared = (actions: RecordsActions): RecordsActions => passReads.shared(actions) as RecordsActions;
 
 // Tenant and broker independently read reviewed main policy, source state and preview before dispatch.
 export function createAutomaticRecordsProvider(options: { actions: RecordsActions; now?: () => number; fetch?: typeof fetch; signal?: AbortSignal; reportUrl?: (pr: number, candidate: string) => string | undefined }) {
@@ -228,7 +199,7 @@ export function createAutomaticRecordsProvider(options: { actions: RecordsAction
   }
   const provider = {
     /** Runs one evaluation pass with its own shared evidence reads (see `shared`). */
-    pass: <T>(evaluate: () => Promise<T>) => passReads.run({ evidence: new Map(), inFlight: new Map() }, evaluate),
+    pass: passReads.pass,
     // A signed workflow_run delivery already carries the run, so a wake needs no GitHub read
     // (a rate-limited read used to drop the wake, leaving dispatch to the cron rotation).
     workflowReference: async (runId: number, delivered?: unknown) => {

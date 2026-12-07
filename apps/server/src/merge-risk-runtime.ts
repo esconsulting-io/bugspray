@@ -377,13 +377,18 @@ function withReason(result: ReturnType<typeof computeMergeRisk>, reason: MergeRi
 
 /** Wraps a suites `publish` so the merge-risk check follows each successful publication, best-effort. */
 export function withMergeRisk<A extends [number, string, string, MergeRiskSuitesState, ...unknown[]]>(
-  publish: (...args: A) => Promise<void>, mergeRisk: Pick<MergeRiskPublisher, "onSuitesPublished"> | undefined
+  publish: (...args: A) => Promise<void>, mergeRisk: Pick<MergeRiskPublisher, "onSuitesPublished"> | undefined,
+  /** Runs the follow-up later instead of inside the caller (which holds the suites lease); default: now. */
+  defer?: (followUp: () => Promise<void>) => void
 ): (...args: A) => Promise<void> {
   if (!mergeRisk) return publish;
   return async (...args: A) => {
     // A failed suites publication throws to the flow as before and is retried there; only a published state is followed.
     await publish(...args);
-    try { await mergeRisk.onSuitesPublished(args[0], args[1], args[3]); }
-    catch (error) { console.warn("Merge risk check failed", { kind: "merge_risk_failed", pr: args[0], cause: failureCode(error) }); }
+    const followUp = async () => {
+      try { await mergeRisk.onSuitesPublished(args[0], args[1], args[3]); }
+      catch (error) { console.warn("Merge risk check failed", { kind: "merge_risk_failed", pr: args[0], cause: failureCode(error) }); }
+    };
+    if (defer) defer(followUp); else await followUp();
   };
 }
