@@ -47,6 +47,9 @@ const NARROWING_NEUTRAL_UNCERTAINTIES: ReadonlySet<string> = new Set(["unknown_i
 
 // Changed paths that can affect every suite at once: dependencies, CI and Bugspray's own config, and the test
 // runner setup. Unlike test files (also policy_change), these keep the conservative fallback.
+const FILE_LIST_GAPS = new Set(["changed_file_budget_exhausted", "changed_file_response_budget_exhausted"]);
+const fileListCutOff = (input: SuitePlanningInput) => (input.providerSources?.gaps ?? []).some(g => FILE_LIST_GAPS.has(g));
+
 const GLOBAL_CHANGE = /(^|\/)(\.github|\.bugspray)\/|(^|\/)(package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|[^/]*lockfile[^/]*|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|(vitest|playwright|jest)\.config\.[cm]?[jt]s)$/;
 
 /**
@@ -59,8 +62,9 @@ export function fallbackDoubts(input: SuitePlanningInput, uncertainties: readonl
   const doubts = new Set<string>();
   for (const u of uncertainties) {
     if (u === "unknown_impact" || u === "missing_service") continue;
-    // incomplete_retrieval also means "no acceptance criteria"; only a diff that was not fully read is doubt.
-    if (u === "incomplete_retrieval" && input.providerSources?.complete !== false) continue;
+    // incomplete_retrieval also means "no acceptance criteria" or "a patch too large to quote"; only a changed-file
+    // list that was cut off is doubt, because then path matching cannot see every change.
+    if (u === "incomplete_retrieval" && !fileListCutOff(input)) continue;
     // policy_change also fires on test files; only a change that can reach every suite is doubt.
     if (u === "policy_change" && !changedPaths(input.changes).some(p => GLOBAL_CHANGE.test(p))) continue;
     doubts.add(u);
