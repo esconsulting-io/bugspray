@@ -17,7 +17,10 @@ try {
   initializeSuiteRegistry(db);
   const scope = { workspaceId: "synthetic", repository: "example/synthetic-app", productId: "11111111-1111-4111-8111-111111111111" };
   const registry = createSuiteRegistry(createSqliteSuiteRegistryStore(db), { scope, canImport: true });
-  const manifest = readFileSync(new URL("../../../docs/examples/suite-manifest.v1.json", import.meta.url), "utf8");
+  // One suite carries change-path globs, so the model payload is checked to leave them out.
+  const example = JSON.parse(readFileSync(new URL("../../../docs/examples/suite-manifest.v1.json", import.meta.url), "utf8"));
+  example.suites[example.suites.length - 1].changePaths = ["docs/never-changed/**"];
+  const manifest = JSON.stringify(example);
   const binding = { candidateCommit: "a".repeat(40), manifestPath: ".bugspray/suites.json", manifestDigest: await registryDigest(manifest) };
   const inventory = await registry.importManifest(binding, manifest);
   const input: SuitePlanningInput = {
@@ -59,7 +62,9 @@ try {
   assert.throws(() => collectSuitePlanningInput({ input, source: { ...boundedSource, candidate: { ...input.candidate, baseCommit: "d".repeat(40) } } }), /stale_provider_candidate/);
   assert.throws(() => collectSuitePlanningInput({ input, source: { ...boundedSource, patches: [{ path: "src/other.ts", patch: "diff" }] } }), /patch_without_changed_path/);
   assert.throws(() => collectSuitePlanningInput({ input, source: { ...boundedSource, patches: [{ path: "src/view.ts", patch: "x".repeat(3501) }] } }));
-  assert.throws(() => collectSuitePlanningInput({ input, source: { ...boundedSource, acceptanceSources: Array.from({ length: 20 }, (_, i) => ({ source: `source-${i}`, text: "x".repeat(3500) })) } }), /source_budget_exhausted/);
+  const bulky = Array.from({ length: 80 }, (_, i) => `src/bulk-${i}.ts`);
+  assert.throws(() => collectSuitePlanningInput({ input, source: { ...boundedSource, changes: bulky.map(path => ({ status: "modified", path })),
+    patches: bulky.map(path => ({ path, patch: "x".repeat(3500) })) } }), /source_budget_exhausted/);
   const modelInput = { ...collected, budgets: { ...input.budgets, planningTokens: 32000 } };
   let calls = 0;
   const sampler = (body: unknown, delay = false): SuiteSampler => ({ createMessage: async (request: any) => {
@@ -67,6 +72,7 @@ try {
     assert.equal(request.includeContext, "none"); assert.equal(request.tools, undefined);
     assert.ok(request.maxTokens <= MODEL_LIMITS.outputTokens);
     assert.ok(!request.messages[0].content.text.includes('"runner"'));
+    assert.ok(!request.messages[0].content.text.includes('"changePaths"'), "change-path globs are matched deterministically, never sent");
     if (delay) return new Promise(() => {});
     return { role: "assistant", model: "synthetic-host", stopReason: "endTurn", content: { type: "text", text: JSON.stringify(body) } };
   } } as SuiteSampler);
@@ -90,8 +96,8 @@ try {
   assert.ok(unavailable.diagnostics.includes("sampling_host_unavailable"));
   assert.equal(unavailable.proposal, null);
   assert.ok((await withModel(sampler(body, true))).diagnostics.includes("model_timeout"));
-  assert.equal(MODEL_LIMITS.timeoutMs, 45_000, "one finite inference deadline; input/approval/provider deadlines stay separate");
-  await assert.rejects(planSuitesWithModel({ input: modelInput, policy, readInventory: registry.read, readCurrentIdentity: () => suitePlanningIdentity(modelInput, policy), sampler: sampler(body), timeoutMs: 45_001 }), /Invalid model deadline/);
+  assert.equal(MODEL_LIMITS.timeoutMs, 100_000, "one finite inference deadline; input/approval/provider deadlines stay separate");
+  await assert.rejects(planSuitesWithModel({ input: modelInput, policy, readInventory: registry.read, readCurrentIdentity: () => suitePlanningIdentity(modelInput, policy), sampler: sampler(body), timeoutMs: 100_001 }), /Invalid model deadline/);
   const beforeBudget = calls;
   const exhausted = await withModel(sampler(body), { ...modelInput, budgets: { ...modelInput.budgets, planningTokens: 1 } });
   assert.equal(calls, beforeBudget); assert.ok(exhausted.plan.decisions.includes("budget_exhausted"));

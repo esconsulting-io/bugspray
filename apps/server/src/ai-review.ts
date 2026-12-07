@@ -29,7 +29,7 @@ import {
 } from "./ai-review-diff.js";
 import { HIGH_RISK_FLOOR, cell, type MergeRiskAreaRule, type MergeRiskRaise } from "./merge-risk.js";
 import type { AiReviewAnnotation, AiReviewRendered } from "./ai-review-github.js";
-import type { WorkersAiSuiteRequest } from "./suite-planning-workers-ai-host.js";
+import { workersAiChoicesSchema, workersAiUsageSchema, type WorkersAiSuiteRequest } from "./suite-planning-workers-ai-host.js";
 
 // Default Workers AI models, checked against the Workers AI catalog on 2026-11-17 and smoke-tested live
 // through this provider. Served through the OpenAI-compatible chat envelope with response_format; the
@@ -141,17 +141,12 @@ export type WorkersAiReviewInvoker = (model: string, body: WorkersAiReviewBody, 
 
 const RESPONSE_MAX_BYTES = 256 * 1024;
 // Only the counters are read; cache and neuron accounting are ignored.
-const usageSchema = z.object({
-  prompt_tokens: z.number().int().nonnegative(), completion_tokens: z.number().int().positive(), total_tokens: z.number().int().positive().optional()
-});
+const usageSchema = workersAiUsageSchema;
 // Either envelope Workers AI returns: legacy { response, usage } or OpenAI-style { choices, usage }. A
 // tool call in either is rejected outright: nothing here can execute one.
 const envelopeSchema = z.object({
   response: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
-  choices: z.array(z.object({
-    finish_reason: z.string().nullable().optional(),
-    message: z.object({ content: z.string().nullable().optional(), tool_calls: z.array(z.unknown()).max(0).nullable().optional() }).optional()
-  })).min(1).max(1).optional(),
+  choices: workersAiChoicesSchema.optional(),
   tool_calls: z.array(z.unknown()).max(0).optional(),
   usage: usageSchema,
   model: z.string().trim().min(1).max(200).optional()

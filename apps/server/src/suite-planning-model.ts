@@ -7,7 +7,10 @@ import { planningIdentitySchema, planningInputSchema, suitePlanningPolicySchema,
 import { planSuites, planningDigest, registeredChangeMatches, suitePlanningIdentity } from "./suite-planning.js";
 
 export const SUITE_PROMPT_VERSION = "registered-suites-v4";
-export const MODEL_LIMITS = { requestBytes: 64 * 1024, responseBytes: 16 * 1024, timeoutMs: 45_000, outputTokens: 2048 } as const;
+// gpt-oss-120b (128k context) reasons before answering: output room covers reasoning plus the proposal, and a
+// call takes 18-75 s live. Input is estimated at 3 UTF-8 bytes per token (code and JSON run 3.5-4).
+export const MODEL_LIMITS = { requestBytes: 256 * 1024, responseBytes: 16 * 1024, timeoutMs: 100_000, outputTokens: 8192, bytesPerToken: 3 } as const;
+export const estimatedTokens = (bytes: number) => Math.ceil(bytes / MODEL_LIMITS.bytesPerToken);
 class SamplingFailure extends Error {
   constructor(public code: "model_timeout" | "response_budget_exhausted" | "model_incomplete_response") { super(code); }
 }
@@ -60,12 +63,14 @@ export async function planSuitesWithModel(options: Omit<Parameters<typeof planSu
       const inventory = await options.readInventory(input.inventory);
       // Exact saved expectations come only from the trusted, verified catalog snapshot.
       // Never send runner locators, fixture credentials or the whole manifest to the model.
-      const summaries = inventory.manifest.suites.map(({ id, name, description, workflowIds, changePaths }) => ({ id, name, description, workflowIds, ...(changePaths ? { changePaths } : {}) }));
+      // Change paths are matched deterministically below (pathMatchedSuiteIds); sending the globs too would spend the
+      // whole budget on them (agentflow: 774 globs, 39 KB) before any diff.
+      const summaries = inventory.manifest.suites.map(({ id, name, description, workflowIds }) => ({ id, name, description, workflowIds }));
       const pathMatchedSuiteIds = registeredChangeMatches(input.changes, inventory.manifest.suites).map(m => m.suiteId);
       const payload = JSON.stringify({ identity, input: suiteModelInputSnapshot(input), trustedPolicy: policy, suites: summaries, pathMatchedSuiteIds, catalog: options.readCatalog ? input.catalog : { status: "unavailable", reason: "catalog_reader_unconfigured" } });
       const requestBytes = encoder.encode(instruction).length + encoder.encode(payload).length;
-      // UTF-8 bytes are conservatively charged as input token units. No truncation or retries.
-      const maxTokens = Math.min(MODEL_LIMITS.outputTokens, input.budgets.planningTokens - requestBytes);
+      // Input tokens are estimated from UTF-8 bytes. No truncation or retries.
+      const maxTokens = Math.min(MODEL_LIMITS.outputTokens, input.budgets.planningTokens - estimatedTokens(requestBytes));
       if (requestBytes > MODEL_LIMITS.requestBytes || maxTokens < 1) {
         planner = { status: "budget_exhausted" }; diagnostics.push("request_budget_exhausted");
       } else {
