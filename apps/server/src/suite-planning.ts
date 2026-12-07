@@ -45,6 +45,31 @@ export function registeredChangeMatches(changes: SuitePlanningInput["changes"], 
 // uncertainty stops narrowing. All of them still add the trusted fallback suites as before.
 const NARROWING_NEUTRAL_UNCERTAINTIES: ReadonlySet<string> = new Set(["unknown_impact", "missing_service", "policy_change"]);
 
+// Changed paths that can affect every suite at once: dependencies, CI and Bugspray's own config, and the test
+// runner setup. Unlike test files (also policy_change), these keep the conservative fallback.
+const GLOBAL_CHANGE = /(^|\/)(\.github|\.bugspray)\/|(^|\/)(package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|[^/]*lockfile[^/]*|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|(vitest|playwright|jest)\.config\.[cm]?[jt]s)$/;
+
+/**
+ * Whether the trusted fallback runs. It answers "can the plan be trusted?", not "is anything uncertain?": the
+ * coordinator marks every plan unknown_impact and missing_service, and most PRs carry no ticket acceptance criteria,
+ * so treating those as doubt ran every fallback suite on every PR. Without real doubt the plan runs smoke,
+ * dependencies, registered path matches and the model's own picks.
+ */
+export function fallbackDoubts(input: SuitePlanningInput, uncertainties: readonly string[]): string[] {
+  const doubts = new Set<string>();
+  for (const u of uncertainties) {
+    if (u === "unknown_impact" || u === "missing_service") continue;
+    // incomplete_retrieval also means "no acceptance criteria"; only a diff that was not fully read is doubt.
+    if (u === "incomplete_retrieval" && input.providerSources?.complete !== false) continue;
+    // policy_change also fires on test files; only a change that can reach every suite is doubt.
+    if (u === "policy_change" && !changedPaths(input.changes).some(p => GLOBAL_CHANGE.test(p))) continue;
+    doubts.add(u);
+  }
+  // Former consumers cannot be inferred from head-only analysis: renames, deletions and an empty change list stay doubt.
+  if (!input.changes.length || input.changes.some(c => c.status === "renamed" || c.status === "deleted")) doubts.add("unknown_impact");
+  return [...doubts];
+}
+
 export async function planSuites(options: {
   input: unknown; policy: unknown;
   readInventory: (binding: RegistryBinding) => Promise<SuiteInventory>;
@@ -124,8 +149,11 @@ export async function planSuites(options: {
   // Former consumers cannot be inferred from head-only analysis in this foundation.
   if (!input.changes.length || input.changes.some(c => c.status === "renamed" || c.status === "deleted")) uncertainties.push("unknown_impact");
   if (!proposal) decisions.push(options.planner.status === "available" ? "invalid_planner_output" : options.planner.status);
-  uncertainties.forEach(u => decisions.push(`broaden:${u}`));
-  const fallback = !proposal || uncertainties.length > 0 || !catalog || blockers.some(b => b !== "observation_execution_not_authorized");
+  const doubts = fallbackDoubts(input, uncertainties);
+  // Uncertainties that are not doubt are still recorded, as notes rather than broadening.
+  new Set(uncertainties).forEach(u => decisions.push(doubts.includes(u) ? `broaden:${u}` : `noted:${u}`));
+  doubts.forEach(u => decisions.push(`broaden:${u}`));
+  const fallback = !proposal || doubts.length > 0 || !catalog || blockers.some(b => b !== "observation_execution_not_authorized");
   if (!catalog) decisions.push("broaden:catalog_unavailable");
   if (blockers.some(b => b.startsWith("catalog_"))) decisions.push("broaden:catalog_gaps");
   // A plan proposes observation only; CI coordination owns any later execution authorization.

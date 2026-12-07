@@ -165,9 +165,20 @@ try {
     const unavailable = await planSuites({ input, policy, readInventory: registry.read, planner: { status } });
     assert.ok(unavailable.decisions.includes(status)); assert.equal(unavailable.fallback, true);
   }
-  for (const uncertainty of ["shared_dependency", "hub_barrier", "unknown_impact", "missing_mapping", "missing_service", "incomplete_retrieval", "policy_change"]) {
+  // Real doubt broadens to the trusted fallback; the always-present uncertainties are only noted.
+  for (const uncertainty of ["shared_dependency", "hub_barrier", "missing_mapping"]) {
     const broadened = await run(output, { ...input, uncertainties: [uncertainty] });
     assert.ok(broadened.decisions.includes(`broaden:${uncertainty}`)); assert.equal(broadened.fallback, true);
+  }
+  for (const uncertainty of ["unknown_impact", "missing_service", "incomplete_retrieval", "policy_change"]) {
+    const noted = await run(output, { ...input, uncertainties: [uncertainty] });
+    assert.ok(noted.decisions.includes(`noted:${uncertainty}`) && !noted.decisions.includes(`broaden:${uncertainty}`), uncertainty);
+  }
+  const partial = { ...input, uncertainties: ["incomplete_retrieval"], providerSources: { patches: [], acceptanceSources: [], sourceDigest: "e".repeat(64), gaps: ["changed_file_budget_exhausted"], complete: false } };
+  assert.ok((await run(output, partial)).decisions.includes("broaden:incomplete_retrieval"), "a diff that was not fully read is doubt");
+  for (const [path, doubt] of [["src/a.test.ts", false], ["package.json", true], ["pnpm-lock.yaml", true], [".github/workflows/ci.yml", true], ["apps/web/playwright.config.ts", true]] as const) {
+    const changed = await run(output, { ...input, uncertainties: ["policy_change"], changes: [{ status: "modified", path }] });
+    assert.equal(changed.decisions.includes("broaden:policy_change"), doubt, path);
   }
   for (const change of [{ status: "renamed", path: "src/new.ts", oldPath: "src/old.ts" }, { status: "deleted", path: "src/deleted.ts" }]) {
     assert.ok((await run(output, { ...input, changes: [change] })).decisions.includes("broaden:unknown_impact"));

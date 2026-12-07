@@ -66,7 +66,7 @@ Promoted suites own records beyond private views (Accounts, Opportunities, Tasks
 
 ## Model-led suite selection
 
-By default the planner's model can only **add** registered suites: every suite whose manifest `changePaths` match a changed file runs, plus the trusted smoke, dependency and fallback suites. Broad `changePaths` (shared component or data directories) therefore run most suites for one-line changes.
+By default the planner's model can only **add** registered suites: every suite whose manifest `changePaths` match a changed file runs, plus the trusted smoke and dependency suites. The trusted **fallback** suites run only on real doubt about the plan (`fallbackDoubts` in `suite-planning.ts`): the model did not answer validly, the catalog could not be read, the change renames or deletes files, the diff was not fully retrieved, a hub barrier or shared dependency, or a change that can reach every suite (dependencies and lockfiles, `.github/`, `.bugspray/`, Docker, test-runner config). The uncertainties every plan carries (`unknown_impact`, `missing_service`), missing ticket acceptance criteria and test-file changes are recorded as `noted:` decisions and do not broaden. Broad `changePaths` (shared component or data directories) therefore run most suites for one-line changes.
 
 The planning policy's optional `selection` lets the model narrow that set:
 
