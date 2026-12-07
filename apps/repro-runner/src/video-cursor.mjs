@@ -782,7 +782,8 @@ test.beforeEach(async ({ context, page }) => {
     const shadowRoots = annotationShadowRoots(root);
     if (!shadowRoots.length) throw new Error("Could not initialize Playwright's native annotation layer.");
     for (const shadowRoot of shadowRoots) {
-      const { object } = await cdp.send("DOM.resolveNode", { nodeId: shadowRoot.nodeId });
+      // Frontend node IDs can expire while Chrome refreshes the annotation tree.
+      const { object } = await cdp.send("DOM.resolveNode", { backendNodeId: shadowRoot.backendNodeId });
       if (!object.objectId) throw new Error("Could not access Playwright's native annotation layer.");
       try {
         await cdp.send("Runtime.callFunctionOn", {
