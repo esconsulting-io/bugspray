@@ -6,7 +6,7 @@ import type { CatalogStore } from "./catalog-store.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { createSuitePlanningCoordinator } from "./suite-planning-coordinator.js";
-import { readPlanningCatalog } from "./suite-planning-catalog.js";
+import { CATALOG_PLANNING_LIMITS, readPlanningCatalog } from "./suite-planning-catalog.js";
 import { runPreparedSuitePlanner, registerSuitePlanningTool } from "./suite-planning-mcp.js";
 import { planSuites } from "./suite-planning.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -156,26 +156,34 @@ export async function checkPlanningCoordinator(store: SuiteRegistryStore, catalo
   const limitedInventory = { ...first.inventory, manifest: { ...first.inventory.manifest, suites: [50, 50, 1].map((count, i) => ({ ...first.inventory.manifest.suites[0], id: `budget-${i}`, workflowIds: Array.from({ length: count }, () => crypto.randomUUID()) })) } };
   const limited = await readPlanningCatalog({ ...f.catalog, resolveWorkflowDefinitions: async input => { exactReads++; return f.catalog.resolveWorkflowDefinitions(input); } }, limitedInventory);
   assert.equal(limited.status, "budget_exhausted"); assert.equal(limited.omittedWorkflowCount, 1); assert.equal(exactReads, 0);
-  const registry = createSuiteRegistry(store, { scope: f.scope, canImport: true });
+  const registry = createSuiteRegistry(store, { canImport: true, scope: f.scope });
   const boundedInventory = async (workflowIds: string[]) => {
-    const manifest = { ...first.inventory.manifest, suites: first.inventory.manifest.suites.map(s => ({ ...s, workflowIds })) };
+    // A suite maps at most 50 workflows: the first chunk goes to every declared suite, the rest to extra suites.
+    const chunks = Array.from({ length: Math.ceil(workflowIds.length / 50) }, (_, i) => workflowIds.slice(i * 50, i * 50 + 50));
+    const declared = first.inventory.manifest.suites;
+    const manifest = { ...first.inventory.manifest, suites: [...declared.map(s => ({ ...s, workflowIds: chunks[0] })),
+      ...chunks.slice(1).map((ids, i) => ({ ...declared[0], id: `bounded-${i}`, workflowIds: ids }))] };
     const json = JSON.stringify(manifest);
     return registry.importManifest({ candidateCommit: first.inventory.candidateCommit, manifestPath: first.inventory.manifestPath, manifestDigest: await registryDigest(json) }, json);
   };
   const areaId = (await f.catalog.getWorkflow(f.workflow.id)).areaId;
   const many = [f.workflow.id];
-  for (let i = 0; i < 20; i++) many.push((await f.catalog.createWorkflow(areaId, { requestId: `planner-budget-${i}`, name: `Budget ${i}`, behavior: "Saved behavior", expectedResult: "Saved expectation" })).result.id);
+  for (let i = 0; i < CATALOG_PLANNING_LIMITS.definitions; i++) many.push((await f.catalog.createWorkflow(areaId, { requestId: `planner-budget-${i}`, name: `Budget ${i}`, behavior: "Saved behavior", expectedResult: "Saved expectation" })).result.id);
   let calls = 0;
   const definitionLimited = await readPlanningCatalog({ ...f.catalog, resolveWorkflowDefinitions: async input => {
     calls++; assert.ok(input.references.length <= 5); return f.catalog.resolveWorkflowDefinitions(input);
   } }, await boundedInventory(many));
-  assert.equal(calls, 4); assert.equal(definitionLimited.status, "budget_exhausted");
-  assert.equal(definitionLimited.items.filter(i => i.definition).length, 20);
+  assert.equal(calls, CATALOG_PLANNING_LIMITS.definitions / 5); assert.equal(definitionLimited.status, "budget_exhausted");
+  assert.equal(definitionLimited.items.filter(i => i.definition).length, CATALOG_PLANNING_LIMITS.definitions);
   assert.equal(definitionLimited.items.filter(i => i.status === "budget_exhausted").length, 1);
-  const large = (await f.catalog.createWorkflow(areaId, { requestId: "planner-large-definition", name: "Large saved definition", behavior: "x".repeat(16000), expectedResult: "y".repeat(16000) })).result;
-  const byteLimited = await readPlanningCatalog(f.catalog, await boundedInventory([large.id]));
-  assert.equal(byteLimited.status, "budget_exhausted"); assert.equal(byteLimited.items[0].definition, undefined);
-  assert.equal(byteLimited.items[0].definitionId, large.definitionId, "budget failures retain the exact requested identity");
+  // Each saved definition is at most ~32 KB, so enough of them overflow the definition byte budget.
+  const large: { id: string; definitionId: string }[] = [];
+  for (let i = 0; i * 32 * 1024 <= CATALOG_PLANNING_LIMITS.bytes; i++) large.push((await f.catalog.createWorkflow(areaId, { requestId: `planner-large-definition-${i}`, name: `Large saved definition ${i}`, behavior: "x".repeat(16000), expectedResult: "y".repeat(16000) })).result);
+  const byteLimited = await readPlanningCatalog(f.catalog, await boundedInventory(large.map(w => w.id)));
+  assert.equal(byteLimited.status, "budget_exhausted");
+  const over = byteLimited.items.filter(i => !i.definition);
+  assert.ok(over.length >= 1 && over.length < large.length, "the definitions that fit are kept");
+  assert.ok(over.every(i => i.status === "budget_exhausted" && large.some(w => w.id === i.workflowId && w.definitionId === i.definitionId)), "budget failures retain the exact requested identity");
   f.setPolicy(undefined); assert.deepEqual(await prepare(), { status: "blocked", blockers: ["trusted_planning_policy_unconfigured"], plan: null });
   f.setPolicy(JSON.stringify({ ...f.policy, scope: { ...f.scope, repository: "other/repository" } }));
   assert.equal((await prepare()).status, "blocked");
