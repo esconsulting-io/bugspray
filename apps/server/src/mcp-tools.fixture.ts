@@ -52,6 +52,7 @@ export const expectedRemoteMcpToolNames = [
   "restore_product_area",
   "restore_product_workflow",
   "restore_rule_revision",
+  "retest_slack_finding",
   "retry_repro_validation",
   "run_finding_repro",
   "search_findings",

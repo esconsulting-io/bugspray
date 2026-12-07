@@ -26,6 +26,9 @@ const mcpOnly = bindingsWithToken("tenant-a", await hashToken(tenantAToken), ["m
 assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "GET", "/api/products"));
 assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "POST", "/api/products"));
 const submitOnly = bindingsWithToken("tenant-a", await hashToken(tenantAToken), ["submit"]);
+assert.ok(await authenticateManagedServiceToken(mcpOnly, tenantAToken, "POST", "/api/slack-retests"));
+assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, "POST", "/api/slack-retests"), null);
+assert.equal(await authenticateManagedServiceToken(tenantB, tenantAToken, "POST", "/api/slack-retests"), null);
 assert.equal(await authenticateManagedServiceToken(submitOnly, tenantAToken, "POST", "/api/products"), null);
 for (const [method, path] of [["POST", "/api/product-workflows/w1/move"], ["POST", "/api/product-workflows/w1/archive"], ["POST", "/api/product-workflows/w1/restore"], ["PATCH", "/api/product-workflows/w1"], ["POST", "/api/product-areas/a1/workflows"], ["POST", "/api/products/p1/areas"], ["PATCH", "/api/product-areas/a1"]]) {
   assert.equal(requiredServiceTokenScope(method, path), "mcp");

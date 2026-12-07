@@ -355,6 +355,17 @@ const apiServer = createServer((request, response) => {
     response.writeHead(202).end(JSON.stringify({ reproRunId: "repro_canonical", status: "queued" }));
     return;
   }
+  if (request.method === "POST" && url.pathname === "/api/slack-retests") {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", chunk => { body += chunk; });
+    request.on("end", () => {
+      assert.deepEqual(JSON.parse(body), { findingId: "finding_1",
+        slackMessage: { team_id: "TACME", channel_id: "CISSUES", message_ts: "123.456" } });
+      response.writeHead(202).end(JSON.stringify({ reproRunId: "repro_slack", status: "queued", completionDelivery: "original_slack_thread" }));
+    });
+    return;
+  }
   if (request.method === "POST" && url.pathname === "/api/findings/finding_1/fix-verifications") {
     let submittedBody = "";
     request.setEncoding("utf8");
@@ -834,6 +845,14 @@ try {
     arguments: { findingId: "finding_1" }
   });
   assert.match(JSON.stringify(canonicalRepro.content), /repro_canonical/);
+  const slackRepro = await client.callTool({
+    name: "retest_slack_finding",
+    arguments: { findingId: "finding_1", slackMessage: { team_id: "TACME", channel_id: "CISSUES", message_ts: "123.456" } }
+  });
+  assert.equal(slackRepro.isError, undefined, "Slack retests must be registered, with durable completion delivery");
+  assert.match(JSON.stringify(slackRepro.content), /repro_slack/);
+  const missingSlackOrigin = await client.callTool({ name: "retest_slack_finding", arguments: { findingId: "finding_1" } });
+  assert.equal(missingSlackOrigin.isError, true, "The Slack tool must reject calls without the verified request identifiers");
   const linkedFix = await client.callTool({
     name: "submit_fix_verification",
     arguments: {

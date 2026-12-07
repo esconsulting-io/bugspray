@@ -5,6 +5,7 @@ import { slackCall } from "./slack.js";
 import { HttpError } from "./validation.js";
 import { slackAgentCallbackUrl, type SlackAgentSurface } from "../../shared/slack-agent.js";
 import { readBoundedRequestBody } from "../../shared/http-body.js";
+import { rememberSlackRetestOrigin } from "./slack-retests.js";
 
 export type SlackAgentDelivery = {
   body: string;
@@ -96,6 +97,11 @@ export function createSlackAgentRelay(deps: {
     if (current?.slack_team_id !== settings.slack_team_id || current?.slack_channel_id !== settings.slack_channel_id ||
       current?.slack_access_token !== settings.slack_access_token) {
       throw new HttpError(409, "The Slack connection changed. Mention Bugspray again in its configured findings channel.");
+    }
+    if (surface === "events") {
+      const event = payload.event;
+      await rememberSlackRetestOrigin(deps.store, { team_id: teamId, channel_id: channelId,
+        message_ts: event.ts, thread_ts: event.thread_ts ?? event.ts, user_id: userId });
     }
     const response = await fetch(slackAgentCallbackUrl(eventsUrl, surface)!, {
       method: "POST", redirect: "manual", signal: deadline,

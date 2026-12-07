@@ -2,6 +2,8 @@ import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackRoutes } from "./slack-action-route.js";
 import { createSlackAgentRelay } from "./slack-agent-relay.js";
+import { createSlackRetests } from "./slack-retests.js";
+import { enforceCanonicalReproPause } from "./validation.js";
 import { readFixAgentConfig } from "./fix-agent.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
@@ -50,8 +52,6 @@ import { reproInputGuidance } from "../../shared/repro-inputs.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import {
   shouldRetainReproVideo,
-  shouldPauseCanonicalRepro,
-  REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
   parseReproStepTimingArtifact
 } from "../../shared/video.js";
 import express from "express";
@@ -727,6 +727,7 @@ ensureColumn("settings", "slack_channel_name", "TEXT NOT NULL DEFAULT ''");
 ensureColumn("settings", "slack_setup_state_hash", "TEXT");
 ensureColumn("settings", "slack_setup_state_expires_at", "INTEGER");
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0051_slack_finding_actions.sql"), "utf8"));
+db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0072_slack_retests.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0056_merge_risk_settings.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0057_merge_risk_heads.sql"), "utf8"));
 db.exec(fs.readFileSync(path.join(ROOT_DIR, "migrations/0070_merge_risk_finalized.sql"), "utf8"));
@@ -1871,7 +1872,17 @@ registerSlackRoutes(app, process.env.BUGSPRAY_SLACK_SIGNING_SECRET, slackActions
   store: createSqliteCatalogStore(db), apiUrl: SLACK_API_URL, eventsUrl: process.env.BUGSPRAY_SLACK_AGENT_EVENTS_URL,
   token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || "")
 }));
-const slackReconciliation = setInterval(() => void slackActions.reconcile().catch(error => console.error("Slack reconciliation failed", error)), 30_000);
+const slackRetests = createSlackRetests({
+  store: createSqliteCatalogStore(db), apiUrl: SLACK_API_URL, publicUrl: PUBLIC_URL || `http://localhost:${PORT}`,
+  token: async () => String(db.prepare("SELECT slack_access_token FROM settings WHERE id=1").get()?.slack_access_token || ""),
+  getFinding, startRepro: startLocalFindingRepro,
+  getRun: id => { const row = db.prepare("SELECT * FROM repro_runs WHERE id=?").get(id); return row ? asReproRun(row) : null; },
+  enqueue: async id => { setImmediate(() => void slackRetests.process(id).catch(error => console.error("Slack retest processing failed", error))); }
+});
+const slackReconciliation = setInterval(() => {
+  void slackActions.reconcile().catch(error => console.error("Slack reconciliation failed", error));
+  void slackRetests.reconcile().catch(error => console.error("Slack retest reconciliation failed", error));
+}, 30_000);
 slackReconciliation.unref();
 app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
 app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
@@ -3078,44 +3089,50 @@ app.post("/api/findings/:id/github", async (req, res, next) => {
   }
 });
 
-app.post("/api/findings/:id/repro", (req, res, next) => {
-  try {
-    const finding = getFinding(req.params.id);
-    if (!finding) return res.status(404).json({ error: "Finding not found." });
-    if (!REPRO_EXECUTION_AVAILABLE) {
-      throw new HttpError(409, "Repro execution is disabled for this deployment.");
+async function startLocalFindingRepro(findingId: string, reservedRunId?: string) {
+  const finding = requireFinding(findingId);
+  const reproRunId = reservedRunId ?? makeId("repro");
+  if (reservedRunId) {
+    const existing = db.prepare("SELECT id, finding_id, runner_status FROM repro_runs WHERE id=?").get(reservedRunId);
+    if (existing) {
+      if (existing.finding_id !== finding.id) throw new HttpError(409, "The reserved repro belongs to another finding.");
+      if (existing.runner_status === "queued") void runRepro(reservedRunId);
+      return { reproRunId: reservedRunId, status: "queued" };
     }
-    const script = finding.activeReproScriptArtifactId ? db.prepare(
-      "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
-    ).get(finding.activeReproScriptArtifactId, finding.id) as { id: string } | undefined : undefined;
-    if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
-    const recentRuns = db.prepare(`SELECT * FROM repro_runs
-      WHERE finding_id = ? AND repro_script_artifact_id = ?
-        AND validation_purpose IS NULL AND verification_pull_request_url IS NULL
-        AND finished_at IS NOT NULL
-      ORDER BY finished_at DESC, started_at DESC
-      LIMIT 2`).all(finding.id, script.id) as Record<string, unknown>[];
-    if (shouldPauseCanonicalRepro(
-      recentRuns[0] ? asReproRun(recentRuns[0]) : null,
-      recentRuns[1] ? asReproRun(recentRuns[1]) : null
-    )) {
-      throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
-    }
-    const reproRunId = makeId("repro");
-    db.prepare(
-      `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts, repro_script_artifact_id)
-       VALUES (?, ?, ?, '[]', ?)`
-    ).run(reproRunId, finding.id, nowIso(), script.id);
-    db.prepare("UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?").run(
-      reproRunId,
-      nowIso(),
-      finding.id
-    );
-    void runRepro(reproRunId);
-    res.status(202).json({ reproRunId, status: "queued" });
-  } catch (error) {
-    next(error);
   }
+  if (!REPRO_EXECUTION_AVAILABLE) {
+    throw new HttpError(409, "Repro execution is disabled for this deployment.");
+  }
+  const script = finding.activeReproScriptArtifactId ? db.prepare(
+    "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'"
+  ).get(finding.activeReproScriptArtifactId, finding.id) as { id: string } | undefined : undefined;
+  if (!script) throw new HttpError(409, "No repro script is attached to this finding.");
+  const recentRuns = db.prepare(`SELECT * FROM repro_runs
+    WHERE finding_id = ? AND repro_script_artifact_id = ?
+      AND validation_purpose IS NULL AND verification_pull_request_url IS NULL
+      AND finished_at IS NOT NULL
+    ORDER BY finished_at DESC, started_at DESC
+    LIMIT 2`).all(finding.id, script.id) as Record<string, unknown>[];
+  enforceCanonicalReproPause(recentRuns.map(asReproRun));
+  db.prepare(
+    `INSERT INTO repro_runs (id, finding_id, started_at, created_artifacts, repro_script_artifact_id, runner_status)
+     VALUES (?, ?, ?, '[]', ?, 'queued')`
+  ).run(reproRunId, finding.id, nowIso(), script.id);
+  db.prepare("UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?").run(
+    reproRunId,
+    nowIso(),
+    finding.id
+  );
+  void runRepro(reproRunId);
+  return { reproRunId, status: "queued" };
+}
+
+app.post("/api/findings/:id/repro", (req, res, next) => {
+  void startLocalFindingRepro(req.params.id).then(result => res.status(202).json(result)).catch(next);
+});
+
+app.post("/api/slack-retests", (req, res, next) => {
+  void slackRetests.request(req.body).then(result => res.status(202).json(result)).catch(next);
 });
 
 app.post("/api/findings/:id/fix-verifications", (req, res, next) => {
@@ -4135,6 +4152,8 @@ async function finishRepro(
       }
     }
     completeLocalReproValidation(reproRunId, input.outcome, input.videoProduced);
+    // Result persistence is critical; failed notification enqueueing is recovered by the logged reconciliation loop.
+    void slackRetests.wake(reproRunId).catch(error => console.error("Slack retest completion enqueue failed", error));
   }
   return finished;
 }

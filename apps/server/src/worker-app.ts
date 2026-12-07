@@ -51,13 +51,13 @@ import type {
 } from "../../shared/types.js";
 import { DESCRIPTION_SECTION_LABELS } from "../../shared/descriptions.js";
 import { reproInputGuidance } from "../../shared/repro-inputs.js";
+import { createSlackRetests } from "./slack-retests.js";
+import { enforceCanonicalReproPause } from "./validation.js";
 import { findingPath, parseFindingPublicNumber } from "../../shared/findings.js";
 import { issueDescription } from "../../shared/issues.js";
 import { findingSeverityScoreLabel } from "../../shared/severity.js";
 import {
   parseReproStepTimingArtifact,
-  REPEATED_INCONCLUSIVE_REPRO_MESSAGE,
-  shouldPauseCanonicalRepro,
   shouldRetainReproVideo
 } from "../../shared/video.js";
 import express from "express";
@@ -2524,6 +2524,9 @@ export function createWorkerMcpApiRequest(
         } : {})
       });
     }
+    if (method === "POST" && url.pathname === "/api/slack-retests") {
+      return workerSlackRetests(env).request(parseMcpJsonBody(init?.body));
+    }
     const reproMatch = url.pathname.match(/^\/api\/findings\/([^/]+)\/repro$/);
     if (method === "POST" && reproMatch) {
       return startWorkerFindingRepro(env, decodeRouteSegment(reproMatch[1]));
@@ -4749,6 +4752,16 @@ export function workerSlackFindingActions(env: BugsprayBindings) {
   });
 }
 
+/** Uses the tenant's existing durable queue; the model does not own completion polling. */
+export function workerSlackRetests(env: BugsprayBindings) {
+  return createSlackRetests({ store: createD1CatalogStore(env.DB), apiUrl: slackApiUrl(env), publicUrl: env.QA_SUITE_PUBLIC_URL,
+    token: workerSlackToken(env), getFinding: id => getWorkerFinding(env, id),
+    startRepro: (id, runId) => startWorkerFindingRepro(env, id, runId),
+    getRun: async id => { const row = await first(env.DB, "SELECT * FROM repro_runs WHERE id=?", [id]); return row ? asReproRun(row) : null; },
+    enqueue: async id => { await env.SLACK_ACTION_QUEUE.send({ kind: "slack-retest", tenantId: env.BUGSPRAY_TENANT_ID, actionId: id }); }
+  });
+}
+
 function registerFindingRoutes(app: express.Express, env: BugsprayBindings, dependencies: AppDependencies) {
   const { getFinding, listArtifacts, validateAuthSelection, stopRunnerJob } = dependencies;
 
@@ -4847,6 +4860,10 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     res.status(202).json(await startWorkerFindingRepro(env, routeParam(req.params.id)));
   }));
 
+  app.post("/api/slack-retests", asyncRoute(async (req, res) => {
+    res.status(202).json(await workerSlackRetests(env).request(req.body));
+  }));
+
   app.post("/api/findings/:id/slack", asyncRoute(async (req, res) => {
     const findingId = await sendWorkerFindingToSlack(env, routeParam(req.params.id));
     await writeAuditEvent(env, responseActor(res), "SEND_SLACK_FINDING", findingId, 201);
@@ -4926,9 +4943,17 @@ async function workerGitHubPullRequestStatus(env: BugsprayBindings, pullRequestU
   }
 }
 
-async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string) {
+async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string, reservedRunId?: string) {
   const finding = await getWorkerFinding(env, findingId);
   if (!finding) throw new HttpError(404, "Finding not found.");
+  if (reservedRunId) {
+    const existing = await first(env.DB, "SELECT id, finding_id, runner_status FROM repro_runs WHERE id=?", [reservedRunId]);
+    if (existing) {
+      if (existing.finding_id !== finding.id) throw new HttpError(409, "The reserved repro belongs to another finding.");
+      if (existing.runner_status === "queued") await wakeQueuedRunnerJobs(env);
+      return { reproRunId: reservedRunId, status: "queued" };
+    }
+  }
   const script = finding.activeReproScriptArtifactId && await first(
     env.DB,
     "SELECT id FROM artifacts WHERE id = ? AND finding_id = ? AND kind = 'repro_script'",
@@ -4941,31 +4966,14 @@ async function startWorkerFindingRepro(env: BugsprayBindings, findingId: string)
       AND finished_at IS NOT NULL
     ORDER BY finished_at DESC, started_at DESC
     LIMIT 2`, [finding.id, String(script.id)]);
-  if (shouldPauseCanonicalRepro(
-    recentRuns[0] ? asReproRun(recentRuns[0]) : null,
-    recentRuns[1] ? asReproRun(recentRuns[1]) : null
-  )) {
-    throw new HttpError(409, REPEATED_INCONCLUSIVE_REPRO_MESSAGE);
-  }
+  enforceCanonicalReproPause(recentRuns.map(asReproRun));
   await validateWorkerAuthSelection(env, finding.requiresAuth, finding.authProfileId);
-  const reproRunId = makeId("repro");
-  const timestamp = nowIso();
-  const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
+  const { reproRunId, timestamp, job } = await prepareQueuedReproJob(env, reservedRunId);
   await env.DB.batch([
-    statement(
-      env.DB,
-      `INSERT INTO repro_runs
-        (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id)
-       VALUES (?, ?, ?, '[]', 'queued', ?)`,
-      [reproRunId, finding.id, timestamp, String(script.id)]
-    ),
-    statement(
-      env.DB,
-      `INSERT INTO runner_jobs
-        (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
-       VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`,
-      [job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp]
-    ),
+    statement(env.DB, `INSERT INTO repro_runs
+      (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id)
+      VALUES (?, ?, ?, '[]', 'queued', ?)`, [reproRunId, finding.id, timestamp, String(script.id)]),
+    queuedReproJobStatement(env, { job, reproRunId, timestamp }),
     statement(env.DB, "UPDATE findings SET last_repro_run_id = ?, updated_at = ? WHERE id = ?", [
       reproRunId,
       timestamp,
@@ -5692,6 +5700,13 @@ async function createRunnerJob(
   return { jobId, token, tokenHash, expiresAt };
 }
 
+/** Prepares a run identity and credentials without writing outside its caller's atomic batch. */
+async function prepareQueuedReproJob(env: BugsprayBindings, reproRunId = makeId("repro")) {
+  const timestamp = nowIso();
+  const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
+  return { reproRunId, timestamp, job };
+}
+
 /** Keep repro job creation in the same atomic batch as its run and script artifact. */
 function queuedReproJobStatement(env: BugsprayBindings, input: {
   job: Awaited<ReturnType<typeof createRunnerJob>>;
@@ -6351,6 +6366,9 @@ function registerInternalRunnerRoutes(
       }
       await settleWorkerPrGateRun(env, String(job.repro_run_id));
       await wakeWorkerRunners(env);
+      // The repro result is committed. Cron recovers a failed enqueue; queue/cron errors remain logged for operators.
+      try { await workerSlackRetests(env).wake(String(job.repro_run_id)); }
+      catch (error) { console.error("Slack retest completion enqueue failed", error); }
       res.json({ completed: true });
     })
   );
@@ -6553,12 +6571,10 @@ async function queueWorkerValidationRun(
   previousRun: Record<string, unknown>,
   options: { delaySeconds?: number; platformRetry?: boolean } = {}
 ) {
-  const reproRunId = makeId("repro");
-  const timestamp = nowIso();
+  const { reproRunId, timestamp, job } = await prepareQueuedReproJob(env);
   const retryAt = options.delaySeconds
     ? new Date(Date.parse(timestamp) + options.delaySeconds * 1_000).toISOString()
     : null;
-  const job = await createRunnerJob(env, { kind: "repro", reproRunId }, false);
   await env.DB.batch([
     statement(env.DB, `INSERT INTO repro_runs
       (id, finding_id, started_at, created_artifacts, runner_status, repro_script_artifact_id,
@@ -6583,6 +6599,9 @@ async function queueWorkerValidationRun(
     statement(env.DB, `INSERT INTO runner_jobs
       (id, kind, repro_run_id, auth_profile_id, status, token_hash, token_expires_at, created_at)
       VALUES (?, 'repro', ?, NULL, 'queued', ?, ?, ?)`, [job.jobId, reproRunId, job.tokenHash, job.expiresAt, timestamp]),
+    statement(env.DB, `UPDATE slack_retest_requests SET repro_run_id=?, state='waiting', claim_id=NULL,
+      claimed_at=0, notification_ts=NULL WHERE repro_run_id=? AND state IN ('queued','waiting','sending','done','unknown')`,
+    [reproRunId, String(previousRun.id)]),
     previousRun.validation_purpose === "replacement"
       ? statement(env.DB, "UPDATE findings SET updated_at = ? WHERE id = ?", [
           timestamp, String(previousRun.finding_id)

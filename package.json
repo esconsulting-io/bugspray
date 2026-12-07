@@ -71,7 +71,7 @@
     "build:plugin-probes": "tsx scripts/build-plugin-probes.ts",
     "clef:calibrate": "tsx scripts/clef-calibration.ts",
     "eval:design-rule-coverage": "tsx scripts/design-rule-coverage-eval.ts",
-    "test:slack-agent": "tsx apps/server/src/slack-agent-relay-self-check.ts",
+    "test:slack-agent": "tsx apps/server/src/slack-agent-relay-self-check.ts && tsx apps/server/src/slack-retests-self-check.ts",
     "test:mcp-protocol": "tsx apps/server/src/mcp-protocol-self-check.ts",
     "test:worker-providers": "tsx scripts/worker-provider-requests-self-check.ts",
     "tenant:exit-readiness": "tsx scripts/tenant-exit-readiness.ts"

@@ -30,13 +30,17 @@ const terminal = new Set(["fixed", "dismissed", "duplicate"]);
 const fixStateSql = `COALESCE((SELECT r.id || ':' || r.status || ':' || COALESCE(r.pr_url, '')
   FROM finding_fix_runs r WHERE r.finding_id=f.id ORDER BY r.created_at DESC LIMIT 1), '')`;
 
-export type SlackActionDependencies = {
+/** Tenant-owned connection and finding access shared by Slack finding operations. */
+export type SlackFindingDependencies = {
   store: CatalogStore;
   apiUrl: string;
   publicUrl: string;
   token: () => Promise<string>;
-  fixAgent: FixAgentConfig | null;
   getFinding: (id: string) => Finding | null | Promise<Finding | null>;
+};
+
+export type SlackActionDependencies = SlackFindingDependencies & {
+  fixAgent: FixAgentConfig | null;
   updateFinding: (id: string, body: Record<string, unknown>, actor: FindingActivityActor, expectedStatus?: FindingStatus) => Promise<Finding>;
   enqueue: (id: string) => Promise<void>;
 };
