@@ -250,6 +250,15 @@ try {
 
     const stored = await mcpClient.callTool({ name: "get_finding", arguments: { id: seededFinding.id } });
     assert.match(JSON.stringify(stored.content), /final-state\.png/);
+    const unverifiedRetest = await mcpClient.callTool({
+      name: "retest_slack_finding",
+      arguments: {
+        findingId: seededFinding.id,
+        slackMessage: { team_id: "TUNVERIFIED", channel_id: "CUNVERIFIED", message_ts: "123.456" }
+      }
+    });
+    assert.equal(unverifiedRetest.isError, true);
+    assert.match(JSON.stringify(unverifiedRetest.content), /No verified Slack mention matches/);
     const assigned = await mcpClient.callTool({
       name: "assign_finding",
       arguments: { findingId: seededFinding.id, assigneeEmail: "REVIEWER@example.com" }
@@ -446,6 +455,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.get("/open", openAccess.requireServiceToken, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/agent-feedback", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.all("/api/slack-retests", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.get("/api/agent-feedback/feedback_1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.put("/api/uploads/upload_1/parts/1", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
   app.post("/api/uploads/upload_1/complete", apiAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
@@ -474,6 +484,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/open`)).status, 200);
     for (const [method, pathname] of [
       ["POST", "/api/agent-feedback"],
+      ["POST", "/api/slack-retests"],
       ["GET", "/api/agent-feedback/feedback_1"],
       ["POST", "/api/uploads"],
       ["PUT", "/api/uploads/upload_1/parts/1"],
@@ -487,6 +498,12 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
         headers: { Authorization: `Bearer ${apiToken}` }
       })).status, 200);
     }
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/slack-retests`, {
+      method: "POST"
+    })).status, 401);
+    assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/slack-retests`, {
+      headers: { Authorization: `Bearer ${apiToken}` }
+    })).status, 403);
     assert.equal((await fetch(`http://127.0.0.1:${address.port}/api/uploads`, {
       method: "POST",
       headers: { Authorization: "Bearer managed-submit-token-that-is-at-least-32-characters" }
