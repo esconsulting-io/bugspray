@@ -264,6 +264,7 @@ function serviceTokenRoute(req: express.Request) {
     (req.method === "PATCH" && /^\/api\/(?:products|product-areas|product-workflows)\/[^/]+$/.test(pathname))) return true;
   if ((["GET", "HEAD"].includes(req.method) && /^\/api\/suite-plans(?:\/[a-f0-9]{64}(?:\/current)?)?$/.test(pathname)) || (req.method === "POST" && pathname === "/api/suite-plans")) return true;
   if (req.method === "POST" && pathname === "/api/agent-feedback") return true;
+  if (req.method === "POST" && pathname === "/api/slack-retests") return true;
   if (req.method === "POST" && pathname === "/api/findings") return true;
   if (req.method === "POST" && /^\/api\/findings\/[^/]+\/(?:comments|repro-validation|repro-script)$/.test(pathname)) return true;
   if (req.method === "DELETE" && /^\/api\/findings\/[^/]+\/validation-draft$/.test(pathname)) return true;
