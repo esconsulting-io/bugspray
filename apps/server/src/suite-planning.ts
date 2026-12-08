@@ -50,7 +50,7 @@ const NARROWING_NEUTRAL_UNCERTAINTIES: ReadonlySet<string> = new Set(["unknown_i
 const FILE_LIST_GAPS = new Set(["changed_file_budget_exhausted", "changed_file_response_budget_exhausted"]);
 const fileListCutOff = (input: SuitePlanningInput) => (input.providerSources?.gaps ?? []).some(g => FILE_LIST_GAPS.has(g));
 
-const GLOBAL_CHANGE = /(^|\/)(\.github|\.bugspray)\/|(^|\/)(package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|[^/]*lockfile[^/]*|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|(vitest|playwright|jest)\.config\.[cm]?[jt]s)$/;
+const GLOBAL_CHANGE = /(^|\/)(\.bugspray|\.github\/actions)\/|(^|\/)(package\.json|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|[^/]*lockfile[^/]*|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Dockerfile[^/]*|docker-compose[^/]*\.ya?ml|(vitest|playwright|jest)\.config\.[cm]?[jt]s)$/;
 
 /**
  * Whether the trusted fallback runs. It answers "can the plan be trusted?", not "is anything uncertain?": the
@@ -58,7 +58,10 @@ const GLOBAL_CHANGE = /(^|\/)(\.github|\.bugspray)\/|(^|\/)(package\.json|pnpm-l
  * so treating those as doubt ran every fallback suite on every PR. Without real doubt the plan runs smoke,
  * dependencies, registered path matches and the model's own picks.
  */
-export function fallbackDoubts(input: SuitePlanningInput, uncertainties: readonly string[]): string[] {
+export function fallbackDoubts(input: SuitePlanningInput, uncertainties: readonly string[], runnerWorkflows?: ReadonlySet<string>): string[] {
+  // A workflow file reaches the suites only if it runs them: the inventory's runner workflows. Others (unit-test CI,
+  // CODEOWNERS, dependabot) cannot change a registered suite's result. Without an inventory every workflow counts.
+  const global = (p: string) => GLOBAL_CHANGE.test(p) || (p.startsWith(".github/workflows/") && (!runnerWorkflows || runnerWorkflows.has(p)));
   const doubts = new Set<string>();
   for (const u of uncertainties) {
     if (u === "unknown_impact" || u === "missing_service") continue;
@@ -66,7 +69,7 @@ export function fallbackDoubts(input: SuitePlanningInput, uncertainties: readonl
     // list that was cut off is doubt, because then path matching cannot see every change.
     if (u === "incomplete_retrieval" && !fileListCutOff(input)) continue;
     // policy_change also fires on test files; only a change that can reach every suite is doubt.
-    if (u === "policy_change" && !changedPaths(input.changes).some(p => GLOBAL_CHANGE.test(p))) continue;
+    if (u === "policy_change" && !changedPaths(input.changes).some(global)) continue;
     doubts.add(u);
   }
   // Former consumers cannot be inferred from head-only analysis: renames, deletions and an empty change list stay doubt.
@@ -153,7 +156,7 @@ export async function planSuites(options: {
   // Former consumers cannot be inferred from head-only analysis in this foundation.
   if (!input.changes.length || input.changes.some(c => c.status === "renamed" || c.status === "deleted")) uncertainties.push("unknown_impact");
   if (!proposal) decisions.push(options.planner.status === "available" ? "invalid_planner_output" : options.planner.status);
-  const doubts = fallbackDoubts(input, uncertainties);
+  const doubts = fallbackDoubts(input, uncertainties, inventory && new Set(inventory.manifest.suites.map(s => s.runner.workflow)));
   // Uncertainties that are not doubt are still recorded, as notes rather than broadening.
   new Set(uncertainties).forEach(u => decisions.push(doubts.includes(u) ? `broaden:${u}` : `noted:${u}`));
   doubts.forEach(u => decisions.push(`broaden:${u}`));
