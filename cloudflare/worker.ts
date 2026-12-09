@@ -787,6 +787,9 @@ function retryRunnerDeferFailure(
 const AUTOMATIC_KINDS = new Set(["automatic-pr", "merge-risk-coverage", "ai-review"]);
 // About 13 minutes of re-sent wakes (3 at 15 s, then 30 s), longer than one slow evaluation pass holds a lease.
 const AUTOMATIC_WAKE_LIMIT = 25;
+// A completed-run wake re-reads a still-collecting check for about 3 minutes (GitHub's run listing lags the webhook,
+// usually by seconds); a run of another request for the same PR must not re-list runs for the whole wake budget.
+const AFTER_RUN_COLLECT_WAKES = 8;
 async function handleAutomaticMessage(message: Message<ReproQueueMessage>, requestBindings: WorkerBindings, tenantId: string) {
   if (message.body?.kind === "automatic-pr") {
     if (message.body.tenantId !== tenantId) { message.ack(); return; }
@@ -795,7 +798,8 @@ async function handleAutomaticMessage(message: Message<ReproQueueMessage>, reque
     // rather than a retry: the queue drops a message after max_retries (2), and a wake dropped while another
     // pass held the lease waited for the 5-minute sweep.
     try {
-      if (await reconcileAutomaticPrs(requestBindings,body.pullRequestNumber,body.repositoryId) !== "retry") { message.ack(); return; }
+      const afterRun = body.afterRun === true && (body.wake ?? 0) < AFTER_RUN_COLLECT_WAKES;
+      if (await reconcileAutomaticPrs(requestBindings,body.pullRequestNumber,body.repositoryId,{ afterRun }) !== "retry") { message.ack(); return; }
       const wake = (body.wake ?? 0) + 1;
       if (wake <= AUTOMATIC_WAKE_LIMIT) await requestBindings.REPRO_QUEUE.send({ ...body, wake }, { delaySeconds: wake < 4 ? 15 : 30 });
       message.ack();

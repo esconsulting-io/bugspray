@@ -63,7 +63,8 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
 };
 
 // `wake`: how many times this targeted wake found its PR busy and was re-sent (bounded; the sweep is the backstop).
-export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; repositoryId?: number; wake?: number; jobId?: never; token?: never };
+// `afterRun`: sent for a completed workflow run; a pass that still finds the check collecting is re-sent too.
+export type AutomaticPrQueueMessage = { kind: "automatic-pr"; tenantId: string; pullRequestNumber?: number; repositoryId?: number; wake?: number; afterRun?: boolean; jobId?: never; token?: never };
 /** Re-scores one merge-risk head whose score read CI coverage as pending, after a workflow run for it completed. */
 export type MergeRiskCoverageQueueMessage = { kind: "merge-risk-coverage"; tenantId: string; repositoryId: number; pullRequestNumber: number; candidate: string; jobId?: never; token?: never };
 /** Runs the AI review for one scored merge-risk head (ai-review-runtime.ts). */
