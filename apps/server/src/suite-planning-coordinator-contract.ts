@@ -176,6 +176,23 @@ export async function checkPlanningCoordinator(store: SuiteRegistryStore, catalo
   assert.equal(calls, CATALOG_PLANNING_LIMITS.definitions / 5); assert.equal(definitionLimited.status, "budget_exhausted");
   assert.equal(definitionLimited.items.filter(i => i.definition).length, CATALOG_PLANNING_LIMITS.definitions);
   assert.equal(definitionLimited.items.filter(i => i.status === "budget_exhausted").length, 1);
+  // Definition chunks are read concurrently, yet the catalog matches a serial read item for item.
+  const manyInventory = await boundedInventory(many);
+  let inFlight = 0, peak = 0;
+  const overlapping = await readPlanningCatalog({ ...f.catalog, resolveWorkflowDefinitions: async input => {
+    inFlight++; peak = Math.max(peak, inFlight); await new Promise(resolve => setTimeout(resolve, 5));
+    try { return await f.catalog.resolveWorkflowDefinitions(input); } finally { inFlight--; }
+  } }, manyInventory);
+  assert.ok(peak > 1, "definition chunks overlap");
+  assert.deepEqual(overlapping, definitionLimited);
+  // A failed chunk still leaves the chunks before it applied and nothing after it, as a serial read did.
+  let chunkCalls = 0;
+  const failedMidway = await readPlanningCatalog({ ...f.catalog, resolveWorkflowDefinitions: async input => {
+    if (++chunkCalls === 3) throw new Error("definition read failed");
+    return f.catalog.resolveWorkflowDefinitions(input);
+  } }, manyInventory);
+  assert.equal(failedMidway.status, "unavailable");
+  assert.equal(failedMidway.items.filter(i => i.definition).length, 10);
   // Each saved definition is at most ~32 KB, so enough of them overflow the definition byte budget.
   const large: { id: string; definitionId: string }[] = [];
   for (let i = 0; i * 32 * 1024 <= CATALOG_PLANNING_LIMITS.bytes; i++) large.push((await f.catalog.createWorkflow(areaId, { requestId: `planner-large-definition-${i}`, name: `Large saved definition ${i}`, behavior: "x".repeat(16000), expectedResult: "y".repeat(16000) })).result);

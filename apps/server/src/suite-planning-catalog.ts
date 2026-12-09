@@ -11,6 +11,23 @@ export type PlanningCatalogReader = {
 export const CATALOG_PLANNING_LIMITS = { workflows: 100, definitions: 60, bytes: 96 * 1024, totalBytes: 128 * 1024, calls: 14 } as const;
 // Read the real shared service, summaries first. Each bounded exact read preserves the requested
 // ID even after edits/archival. Missing and out-of-product references remain indistinguishable.
+/** Chunk reads in flight at once: enough to collapse a prepare's serial reads, few enough to stay gentle on D1. */
+const DEFINITION_READ_CONCURRENCY = 6;
+/** Runs the given reads at most `limit` at a time; a null slot stays null. Results keep their positions. */
+async function settledWithLimit<T>(tasks: ((() => Promise<T>) | null)[], limit: number): Promise<(PromiseSettledResult<T> | null)[]> {
+  const results: (PromiseSettledResult<T> | null)[] = tasks.map(() => null);
+  let next = 0;
+  const worker = async () => {
+    while (next < tasks.length) {
+      const position = next++, task = tasks[position];
+      if (!task) continue;
+      try { results[position] = { status: "fulfilled", value: await task() }; }
+      catch (reason) { results[position] = { status: "rejected", reason }; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  return results;
+}
 export async function readPlanningCatalog(reader: PlanningCatalogReader, inventory: SuiteInventory,
   pinned: { workflowId: string; definitionId: string }[] = []): Promise<PlanningCatalog> {
   const scope = { workspaceId: inventory.workspaceId, repository: inventory.repository, productId: inventory.productId };
@@ -38,14 +55,22 @@ export async function readPlanningCatalog(reader: PlanningCatalogReader, invento
       }
     }
     const readable = result.items.filter(i => i.summary && i.definitionId);
+    // Chunks within the definition budget are read concurrently (one after another, ~60 definitions cost
+    // ~30s per prepare on agentflow), then applied in order, so budgets and the first failure act as before.
+    const chunks: { chunk: typeof readable; within: boolean }[] = [];
     for (let offset = 0; offset < readable.length; offset += 5) {
-      const chunk = readable.slice(offset, offset + 5);
-      if (details + chunk.length > CATALOG_PLANNING_LIMITS.definitions) {
-        chunk.forEach(i => { i.status = "budget_exhausted"; }); result.status = "budget_exhausted"; continue;
-      }
-      details += chunk.length;
-      const references = chunk.map(i => ({ workflowId: i.workflowId, definitionId: i.definitionId! }));
-      const batch = await reader.resolveWorkflowDefinitions({ productId: scope.productId, references });
+      const chunk = readable.slice(offset, offset + 5), within = details + chunk.length <= CATALOG_PLANNING_LIMITS.definitions;
+      if (within) details += chunk.length;
+      chunks.push({ chunk, within });
+    }
+    const reads = await settledWithLimit(chunks.map(({ chunk, within }) => within
+      ? () => reader.resolveWorkflowDefinitions({ productId: scope.productId, references: chunk.map(i => ({ workflowId: i.workflowId, definitionId: i.definitionId! })) })
+      : null), DEFINITION_READ_CONCURRENCY);
+    for (const [position, { chunk, within }] of chunks.entries()) {
+      if (!within) { chunk.forEach(i => { i.status = "budget_exhausted"; }); result.status = "budget_exhausted"; continue; }
+      const read = reads[position]!;
+      if (read.status === "rejected") throw read.reason;
+      const batch = read.value;
       if (batch.productId !== scope.productId || batch.items.length !== chunk.length) throw new Error("catalog_batch_mismatch");
       for (const [index, item] of batch.items.entries()) {
         const entry = chunk[index];
