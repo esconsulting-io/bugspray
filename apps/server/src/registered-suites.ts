@@ -166,10 +166,19 @@ export function registeredSuiteTarget(policy: RegisteredSuitesPolicy): Registere
 const passReads = createPassReads({ evidence: ["runs", "artifacts", "artifact", "compare"], head: ["main", "pr"], neutral: ["main", "pr", "run", "open-prs"] });
 const { firstHand } = passReads;
 
+// Each broker round trip that takes a second or more is logged, so a slow pass can be attributed to its reads.
+function timedActions<O extends { kind: string }>(actions: (operation: O, signal: AbortSignal) => Promise<unknown>) {
+  return async (operation: O, signal: AbortSignal) => {
+    const started = Date.now();
+    try { return await actions(operation, signal); }
+    finally { const ms = Date.now() - started; if (ms >= 1000) console.log("Automatic PR timing", { event: "broker", kind: operation.kind, ms }); }
+  };
+}
+
 // Tenant-side provider for any repository: same flow, ledger and check as the Syncly pilot, with the
 // candidate checkout as the environment and the repository's own workflow as the runner.
 export function createRegisteredSuitesProvider(options: { policy: RegisteredSuitesPolicy; actions: RegisteredSuiteActions; now?: () => number; signal?: AbortSignal; reportUrl?: (pr: number, candidate: string) => string | undefined }) {
-  const policy = registeredSuitesPolicySchema.parse(options.policy), actions = passReads.shared(options.actions) as RegisteredSuiteActions, now = options.now ?? Date.now, target = registeredSuiteTarget(policy);
+  const policy = registeredSuitesPolicySchema.parse(options.policy), actions = passReads.shared(timedActions(options.actions)) as RegisteredSuiteActions, now = options.now ?? Date.now, target = registeredSuiteTarget(policy);
   const signal = () => AbortSignal.any([AbortSignal.timeout(15000), ...(options.signal ? [options.signal] : [])]);
   const operationSignal = (operation: { kind: string; state?: string }) => AbortSignal.any([AbortSignal.timeout(recordsBrokerOperationMs(operation)), ...(options.signal ? [options.signal] : [])]);
   async function main() { return z.object({ object: z.object({ sha }) }).parse(await actions({ kind: "main" }, signal())).object.sha; }

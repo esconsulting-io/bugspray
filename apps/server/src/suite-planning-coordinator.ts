@@ -28,7 +28,9 @@ export function createSuitePlanningCoordinator(context: {
     try { policy = suitePlanningPolicySchema.parse(JSON.parse(policyText)); }
     catch { return blocked("trusted_planning_policy_invalid"); }
     // Scope comes from deployment discovery and selected connection, never request product IDs.
+    const started = Date.now();
     const view = await context.imports.read(request.candidate, request.pr, request.repository);
+    const viewMs = Date.now() - started;
     if (!view.inventory || view.status !== "ready" || !view.scope) return blocked(`inventory_${view.status}`);
     const inventory = scopeInventory(view.inventory);
     if (inventory.candidateCommit !== request.candidate || inventory.repository !== request.repository) return blocked("inventory_scope_mismatch");
@@ -43,10 +45,14 @@ export function createSuitePlanningCoordinator(context: {
     catch { return blocked("github_evidence_provider_configuration_unavailable"); }
     if (!provider) return blocked("github_evidence_provider_unconfigured");
     try {
+      const sourceStarted = Date.now();
       const source = await provider(connection.repository, request.pr, request.candidate);
+      const sourceMs = Date.now() - sourceStarted;
       if (source.candidate.headCommit !== request.candidate) return blocked("stale_provider_candidate");
       const impact = await readStoredSuiteImpact(context.store, connection.repository.id, scope.repository, request.pr, request.candidate);
+      const catalogStarted = Date.now();
       const catalog = await readPlanningCatalog(context.catalog, inventory);
+      console.log("Automatic PR timing", { event: "prepared", pr: request.pr, candidate: request.candidate, viewMs, sourceMs, catalogMs: Date.now() - catalogStarted, prepareMs: Date.now() - started });
       const exactDefinitions = catalog.items.filter(i => i.definition).map(i => ({ workflowId: i.workflowId, definitionId: i.definitionId! }));
       const input = collectSuitePlanningInput({ input: { schemaVersion: 1, version: "github-catalog-coordinator-v1", scope,
         candidate: source.candidate, inventory: { candidateCommit: inventory.candidateCommit, manifestPath: inventory.manifestPath, manifestDigest: inventory.manifestDigest },
