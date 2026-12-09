@@ -43,14 +43,14 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
   let time = f.time;
   const provider = createRegisteredSuitesProvider({ policy, actions: directRegisteredSuiteActions(f.config, FIXTURE_INSTALLATION, registeredSuiteTarget(policy)), now: () => time });
   const wakes: number[] = [], models: boolean[] = [];
-  let unplanned = 0;
+  let unplanned = 0, currentFails = false;
   const flow = createAutomaticPrFlow(store, { ...provider, installationId: FIXTURE_INSTALLATION, readInventory: async () => f.inventory,
-    plan: async (_pr, _candidate, allowModel) => { models.push(allowModel); if (unplanned > 0) { unplanned--; return null; } return f.plan; }, isCurrent: async () => true, wake: async (pr: number) => { wakes.push(pr); } }, () => time);
+    plan: async (_pr, _candidate, allowModel) => { models.push(allowModel); if (unplanned > 0) { unplanned--; return null; } return f.plan; }, isCurrent: async () => { if (currentFails) throw new Error("suite_ci_provider_deadline"); return true; }, wake: async (pr: number) => { wakes.push(pr); } }, () => time);
   const event: GitHubWebhookEvent = { action: "opened", installationId: FIXTURE_INSTALLATION, repositoryId: FIXTURE_REPOSITORY.id, repository: FIXTURE_REPOSITORY.fullName, pullRequestNumber: 42,
     headSha: f.candidate, pullRequestUrl: "https://github.com/esconsulting-io/agentflow/pull/42", trigger: "ignored", reason: null, triggerSource: null, triggeredBy: "synthetic" };
   const state = () => String(db.prepare("SELECT state, reason FROM automatic_pr_work WHERE pull_request_number=42").get()?.state);
   const checks = () => github.state.checks.map(c => `${c.status}:${c.conclusion}`);
-  return { f, policy, github, db, flow, event, state, checks, wakes, models, holdPlan: (passes: number) => { unplanned = passes; }, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
+  return { f, policy, github, db, flow, event, state, checks, wakes, models, holdPlan: (passes: number) => { unplanned = passes; }, slowCurrent: (on: boolean) => { currentFails = on; }, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
 }
 
 // Happy path: the PR is planned, its own workflow is dispatched with the PR inputs, and only a full uploaded pass turns green.
@@ -324,6 +324,32 @@ const started = async () => { const x = await harness(); await x.flow.onEvent(x.
     assert.equal(currents, allowModel ? 3 : 1);
     if (!allowModel) assert.deepEqual([result?.fallback, result?.selectedSuites.map(s => s.suiteId)], [f.plan.fallback, f.plan.selectedSuites.map(s => s.suiteId)], "The single-prepare plan selects the same suites");
   }
+}
+// A current-state read that runs out of time while collecting is unknown, not stale: the check keeps collecting,
+// whether the run is still in progress or has just completed, and settles on the next pass that can read it.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.equal(x.state(), "collecting");
+    x.slowCurrent(true);
+    assert.equal(await x.flow.reconcile(42, { afterRun: true }), "retry"); assert.equal(x.state(), "collecting", "A slow read while the run is in progress keeps collecting");
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 12 }, { suiteId: "stack-chat", status: "passed", tests: 3 }]);
+    assert.equal(await x.flow.reconcile(42, { afterRun: true }), "retry"); assert.equal(x.state(), "collecting", "A slow read after the run completed keeps collecting");
+    assert.deepEqual(x.checks(), ["in_progress:null"], "No failed check is published for a slow read");
+    x.slowCurrent(false);
+    await x.flow.reconcile(42, { afterRun: true });
+    assert.equal(x.state(), "passed"); assert.deepEqual(x.checks(), ["completed:success"]);
+  } finally { x.close(); }
+}
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    x.slowCurrent(true); x.later(24 * 60 * 60_000);
+    await x.flow.reconcile(42);
+    assert.equal(x.state(), "failed", "The evidence timeout still bounds a read that never succeeds");
+  } finally { x.close(); }
 }
 // Dispatch's currency check reuses a ready prepare from the last minute; an older, blocked or other-candidate one is read again.
 {
