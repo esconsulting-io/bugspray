@@ -8,7 +8,7 @@ import { registeredSuitesPolicySchema } from "../../shared/registered-suites.js"
 import { brokerRetireRegistered, createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
 import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
-import { automaticPlanner, registeredSuitesPolicy, suiteRepositories } from "./automatic-pr-runtime.js";
+import { automaticPlanner, PREPARE_REUSE_MS, registeredSuitesPolicy, rememberedPrepares, suiteRepositories } from "./automatic-pr-runtime.js";
 import { planningDigest } from "./suite-planning.js";
 
 // Policy contract: tenant-bound, mandatory ⊆ observed, labels with a labeled trigger, disabled template stays inert.
@@ -324,5 +324,14 @@ const started = async () => { const x = await harness(); await x.flow.onEvent(x.
     assert.equal(currents, allowModel ? 3 : 1);
     if (!allowModel) assert.deepEqual([result?.fallback, result?.selectedSuites.map(s => s.suiteId)], [f.plan.fallback, f.plan.selectedSuites.map(s => s.suiteId)], "The single-prepare plan selects the same suites");
   }
+}
+// Dispatch's currency check reuses a ready prepare from the last minute; an older, blocked or other-candidate one is read again.
+{
+  let time = 0, reads = 0, status = "ready";
+  const p = rememberedPrepares(async (pr, candidate) => { reads++; return { status, pr, candidate } as never; }, () => time);
+  await p.fresh(42, "a"); time += PREPARE_REUSE_MS - 1; await p.recent(42, "a"); assert.equal(reads, 1, "A fresh prepare is reused");
+  await p.recent(42, "b"); assert.equal(reads, 2, "Another candidate is read");
+  time += 2; await p.recent(42, "a"); assert.equal(reads, 3, "A prepare older than the window is read again");
+  status = "blocked"; await p.fresh(43, "a"); await p.recent(43, "a"); assert.equal(reads, 5, "A blocked prepare is never reused");
 }
 console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges (unrelated merges keep the run, runner changes cancel it), closed/pushed PRs conclude neutral with the run cancelled, stranded backlog retired once, broker-verified retire and policy deadlines passed; offline only");

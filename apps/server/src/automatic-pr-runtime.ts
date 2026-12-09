@@ -104,6 +104,26 @@ async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof c
 }
 
 /**
+ * Each prepare reads the PR's evidence through the broker, the inventory and the catalog (about 26s on agentflow).
+ * Dispatch re-verifies a plan through `isCurrent` moments after the planner prepared it; reusing a prepare from the
+ * last minute spares a second full read. The memory lives in one runtime context, so one wake or sweep, never across them. The PR head itself is still re-read at dispatch (`active` -> `current`), so
+ * a new push is never missed; only PR text edits inside that minute wait for collection's own re-verification.
+ */
+export const PREPARE_REUSE_MS = 60_000;
+export function rememberedPrepares(prepare: (pr: number, candidate: string) => Promise<PreparedPlanning>, now: () => number = Date.now) {
+  const recent = new Map<string, { at: number; value: PreparedPlanning }>();
+  const fresh = async (pr: number, candidate: string) => {
+    const at = now(), value = await prepare(pr, candidate);
+    recent.set(`${pr}:${candidate}`, { at, value });
+    return value;
+  };
+  return { fresh, recent: async (pr: number, candidate: string) => {
+    const hit = recent.get(`${pr}:${candidate}`);
+    return hit && hit.value.status === "ready" && now() - hit.at < PREPARE_REUSE_MS ? hit.value : fresh(pr, candidate);
+  } };
+}
+
+/**
  * The automatic flow's planner. Recovers inventory provider outages durably (webhook acceptance alone is not an
  * import receipt), prepares the planning input once, and samples the model only when allowed. The identity
  * re-reads around sampling (each a full prepare: the PR's evidence through the broker, inventory, catalog) only
@@ -195,7 +215,8 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   }
   const coordinator = workerSuitePlanningCoordinator(env, binding), registry = createSuiteRegistry(store, { scope, canImport: false });
   const readInventory: typeof registry.read = async binding => { const [inventory, project] = await Promise.all([registry.read(binding), projection()]); return project(inventory); };
-  const prepare = async (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, await projection());
+  const prepares = rememberedPrepares(async (pr: number, candidate: string) => coordinator.prepare({ pr, candidate, repository: scope.repository }, await projection()));
+  const prepare = prepares.fresh;
   const planningBlockers = new Map<string,string[]>();
   // "Bugspray / merge risk" follows every successful suites publication, for both providers. It is best-effort:
   // it never changes what the suites check publishes, and a failed suites publication is not followed.
@@ -228,7 +249,7 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
       sampler: () => env.BUGSPRAY_SUITE_HOSTED_AI_ENABLED === "1" && env.AI
         ? createWorkersAiSuiteSampler({ maxCalls: 1, invoke: (model, body, signal) => { signal.throwIfAborted(); return env.AI!.run(model, body); } }).sampler : undefined }),
     isCurrent: async (plan, pr) => {
-      const value = await prepare(pr, plan.identity.candidate.headCommit);
+      const value = await prepares.recent(pr, plan.identity.candidate.headCommit);
       return value.status === "ready" && await planningDigest(await suitePlanningIdentity(value.input, value.policy)) === await planningDigest(plan.identity);
     }
   });
