@@ -10,7 +10,8 @@ import { suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDis
 import { RECORDS_SUITES, RECORDS_WORKFLOW, RECORDS_WORKFLOW_JOBS } from "../../shared/records-pilot.js";
 import { registryScopeSchema, type SuiteInventory } from "../../shared/suite-registry.js";
 import { createSuiteRegistry } from "./suite-registry.js";
-import { planSuitesWithModel } from "./suite-planning-model.js";
+import { planSuitesWithModel, type SuiteSampler } from "./suite-planning-model.js";
+import type { PreparedPlanning } from "../../shared/suite-planning-coordinator.js";
 import { createWorkersAiSuiteSampler } from "./suite-planning-workers-ai-host.js";
 import { suitePlanningIdentity, planningDigest } from "./suite-planning.js";
 import { automaticPrActions } from "../../shared/automatic-pr.js";
@@ -102,6 +103,45 @@ async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof c
   }
 }
 
+/**
+ * The automatic flow's planner. Recovers inventory provider outages durably (webhook acceptance alone is not an
+ * import receipt), prepares the planning input once, and samples the model only when allowed. The identity
+ * re-reads around sampling (each a full prepare: the PR's evidence through the broker, inventory, catalog) only
+ * guard the model's wait; with no sampling they would re-read what was collected moments earlier, so the plan is
+ * bound to that one prepare. Dispatch re-verifies it through `isCurrent`.
+ */
+export function automaticPlanner(deps: {
+  current(pr: number, candidate: string): Promise<void>;
+  importInventory(pr: number, candidate: string): Promise<unknown>;
+  prepare(pr: number, candidate: string): Promise<PreparedPlanning>;
+  readInventory: Parameters<typeof planSuitesWithModel>[0]["readInventory"];
+  sampler(): SuiteSampler | undefined;
+  planningBlockers: Map<string, string[]>;
+  now?: () => number;
+}) {
+  const now = deps.now ?? Date.now;
+  return async (pr: number, candidate: string, allowModel: boolean) => {
+    const started = now();
+    await deps.current(pr, candidate);
+    await deps.importInventory(pr, candidate);
+    const value = await deps.prepare(pr, candidate), preparedMs = now() - started;
+    if (value.status !== "ready") { deps.planningBlockers.set(`${pr}:${candidate}`, value.blockers); return null; }
+    deps.planningBlockers.delete(`${pr}:${candidate}`);
+    const sampler = allowModel ? deps.sampler() : undefined;
+    const prepared = await suitePlanningIdentity(value.input, value.policy);
+    const result = await planSuitesWithModel({ input: value.input, policy: value.policy, readInventory: deps.readInventory,
+      readCatalog: async () => { if (!value.input.catalog) throw new Error("catalog_unavailable"); return value.input.catalog; }, sampler,
+      readCurrentIdentity: sampler ? async () => {
+        const current = await deps.prepare(pr, candidate);
+        if (current.status !== "ready") throw new Error("current_planning_unavailable");
+        await deps.current(pr, candidate);
+        return suitePlanningIdentity(current.input, current.policy);
+      } : async () => prepared });
+    console.log("Automatic PR timing", { event: "planned", pr, candidate, model: Boolean(sampler), preparedMs, planMs: now() - started });
+    return result.plan;
+  };
+}
+
 /** The manifest's further repositories. An invalid list gates none of them; the Settings repository is unaffected. */
 export function suiteRepositories(env: Pick<BugsprayBindings, "BUGSPRAY_SUITE_REPOSITORIES">): SuiteRepository[] {
   if (!env.BUGSPRAY_SUITE_REPOSITORIES) return [];
@@ -178,29 +218,15 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
       return row?Number(row.pull_request_number):null;
     },
     planningBlockers: (pr,candidate)=>planningBlockers.get(`${pr}:${candidate}`) ?? [],
-    plan: async (pr, candidate, allowModel) => {
-      await provider.current(pr, candidate);
-      // Recover inventory provider outages durably; webhook acceptance alone is not an import receipt.
-      await workerCandidateInventoryImports(env, binding).onEvent({ action: "synchronize", installationId: connection.installationId,
+    plan: automaticPlanner({ current: provider.current, readInventory, planningBlockers,
+      importInventory: (pr, candidate) => workerCandidateInventoryImports(env, binding).onEvent({ action: "synchronize", installationId: connection.installationId,
         repositoryId: connection.repository.id, repository: scope.repository, pullRequestNumber: pr,
         pullRequestUrl: `https://github.com/${scope.repository}/pull/${pr}`, headSha: candidate,
-        trigger: "ignored", reason: null, triggerSource: null, triggeredBy: null }, "pull_request");
-      const value = await prepare(pr, candidate);
-      if (value.status !== "ready") { planningBlockers.set(`${pr}:${candidate}`,value.blockers); return null; }
-      planningBlockers.delete(`${pr}:${candidate}`);
+        trigger: "ignored", reason: null, triggerSource: null, triggeredBy: null }, "pull_request"),
+      prepare,
       // Missing binding or explicit opt-in uses deterministic safe fallback, never laptop OAuth.
-      const host = allowModel && env.BUGSPRAY_SUITE_HOSTED_AI_ENABLED === "1" && env.AI
-        ? createWorkersAiSuiteSampler({ maxCalls: 1, invoke: (model, body, signal) => { signal.throwIfAborted(); return env.AI!.run(model, body); } }) : null;
-      const result = await planSuitesWithModel({ input: value.input, policy: value.policy, readInventory,
-        readCatalog: async () => { if (!value.input.catalog) throw new Error("catalog_unavailable"); return value.input.catalog; }, sampler: host?.sampler,
-        readCurrentIdentity: async () => {
-          const current = await prepare(pr, candidate);
-          if (current.status !== "ready") throw new Error("current_planning_unavailable");
-          await provider.current(pr, candidate);
-          return suitePlanningIdentity(current.input, current.policy);
-        } });
-      return result.plan;
-    },
+      sampler: () => env.BUGSPRAY_SUITE_HOSTED_AI_ENABLED === "1" && env.AI
+        ? createWorkersAiSuiteSampler({ maxCalls: 1, invoke: (model, body, signal) => { signal.throwIfAborted(); return env.AI!.run(model, body); } }).sampler : undefined }),
     isCurrent: async (plan, pr) => {
       const value = await prepare(pr, plan.identity.candidate.headCommit);
       return value.status === "ready" && await planningDigest(await suitePlanningIdentity(value.input, value.policy)) === await planningDigest(plan.identity);
@@ -228,10 +254,10 @@ export async function scheduleAutomaticPr(env: BugsprayBindings, event: GitHubWe
  * One PR when the wake names it; a wake without a repository predates manifest repositories and is the
  * Settings repository's, since PR numbers repeat across repositories. No target sweeps every repository.
  */
-export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number, repositoryId?: number) {
+export async function reconcileAutomaticPrs(env: BugsprayBindings, targetPr?: number, repositoryId?: number, options: { afterRun?: boolean } = {}) {
   if (targetPr !== undefined) {
     const flow = repositoryId === undefined ? await runtime(env) : (await repositoryContext(env, repositoryId))?.flow;
-    return flow ? flow.reconcile(targetPr) : "done";
+    return flow ? flow.reconcile(targetPr, options) : "done";
   }
   // One repository's provider outage must not starve the others' sweep; its error still surfaces.
   let status: "done" | "retry" = "done", failure: unknown;
@@ -262,7 +288,8 @@ export async function scheduleAutomaticWorkflow(env: BugsprayBindings, raw: unkn
   await wakeMergeRiskCoverage(env, raw);
   const flow=(await repositoryContext(env,payload.repository.id))?.flow;if(!flow)return {status:"disabled"};
   const result=await flow.onWorkflow({installationId:payload.installation.id,repositoryId:payload.repository.id,repository:payload.repository.full_name,runId:payload.workflow_run.id,run:payload.workflow_run});
-  if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber,repositoryId:payload.repository.id});
+  // afterRun: the run finished, so a pass that still finds the check collecting retries shortly (automatic-pr.ts reconcile).
+  if (result.status==="scheduled"&&"pullRequestNumber" in result) await env.REPRO_QUEUE.send({kind:"automatic-pr",tenantId:env.BUGSPRAY_TENANT_ID,pullRequestNumber:result.pullRequestNumber,repositoryId:payload.repository.id,afterRun:true});
   return result;
 }
 

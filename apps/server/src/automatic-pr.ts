@@ -80,6 +80,21 @@ function nonRuntimeChange(p: { policy: AutomaticPrPolicy }, plan: SuitePlan) {
     && !plan.selectedSuites.some(s => s.reasons.some(r => r.source === "planner"))
     && changedPaths(plan.input.changes).every(path => paths.some(pattern => matchesSelectionPath(path, pattern)));
 }
+/**
+ * Whether the planner model's answer can change what runs or what passes. Under a registered-suites policy every
+ * observation suite is dispatched (`suiteIds`) and must pass (`requireFullPass`), and the policy has no
+ * non-runtime shortcut, so a model call only delayed dispatch (18-100 s, plus two identity re-reads): it plans
+ * deterministically instead. The Syncly standing policies still gate on the selected suites and on model_final
+ * non-runtime changes, so they keep the model.
+ */
+export const plannerModelCanChangeOutcome = (policy: AutomaticPrPolicy) => policy.schemaVersion !== 3;
+/** One structured line per latency milestone, read from Workers Logs: what the dispatch and settle waited on. */
+function logTiming(event: "dispatched" | "settled", fields: Record<string, unknown>) {
+  console.log("Automatic PR timing", { event, ...fields });
+}
+// How long a targeted wake keeps re-trying a plan that is not ready before leaving it to the sweep.
+const PLAN_RETRY_MS = 3 * 60_000;
+const sinceMs = (time: unknown, now: number) => typeof time === "string" && Number.isFinite(Date.parse(time)) ? now - Date.parse(time) : null;
 const retryablePlanBlockers = new Set(["stale_candidate_input_inventory_or_policy", "current_identity_unavailable"]);
 class AutomaticPlanRejected extends Error {
   readonly blockers: string[];
@@ -219,6 +234,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
     const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
     if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
+    if (state !== "collecting") logTiming("settled", { pr, candidate, state, requestId: request.requestId, runState: execution?.state ?? null, sinceDispatchMs: sinceMs(stored?.created_at, now()) });
     // A workflow whose tests failed also concludes "failure": a trusted result that reports failed suites is a
     // test failure, not a run Bugspray could not use.
     const testsFailed = status === "failed" && Boolean(attempt?.receipt?.suites.some(s => s.reportedStatus === "failed"));
@@ -231,7 +247,8 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
     if (state === "passed" || state === "failed") await providers.publish(pr, candidate, p.digest, state, request, state === "failed" ? "ci_failed_or_missing_evidence" : undefined, state === "failed" ? detail : passedDetail);
     if (state === "superseded") { const moved = await standing(p, pr, candidate).catch(() => null); if (moved) await retireWork(p, pr, candidate, moved, request.requestId); }
     await update(p, pr, candidate, token, state, state === "failed" ? detail.cause : null);
-    return undefined;
+    // Still running, or GitHub has not yet listed a finished run as completed: a wake that knows the run finished retries.
+    return state === "collecting" ? "collecting" as const : undefined;
   }
   function advance(p: Policy, pr: number, candidate: string) {
     return providers.pass ? providers.pass(() => evaluate(p, pr, candidate)) : evaluate(p, pr, candidate);
@@ -265,14 +282,15 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       }
       if (!row.request_id && !["passed","failed","blocked"].includes(String(row.state))) await providers.publish(pr, candidate, p.digest, "pending");
       // Run the readiness read and planning concurrently; neither can authorize dispatch alone.
-      const previewTask = providers.preview(pr, candidate, p.runnerCommit, !row.request_id);
+      const started = now(), timing: { planMs?: number; previewMs?: number } = {};
+      const previewTask = providers.preview(pr, candidate, p.runnerCommit, !row.request_id).finally(() => { timing.previewMs = now() - started; });
       const planningTask = (async () => {
         const plans = createSuitePlanStore(store, p.policy.scope);
         if (row.plan_id) {
           const stored=await plans.read(String(row.plan_id),pr);
           if (stored && await providers.isCurrent(stored.plan,pr)) return stored.plan;
         }
-        const allowModel = !row.planning_claim && !row.plan_id;
+        const allowModel = !row.planning_claim && !row.plan_id && plannerModelCanChangeOutcome(p.policy);
         if (allowModel) await store.batch([{ sql: `UPDATE automatic_pr_work SET planning_claim=?,planning_started_at=? WHERE ${where} AND lease_token=? AND planning_claim IS NULL`, values: [token, time, ...key(p, pr, candidate), token] }]);
         // An interrupted model reservation is never sampled again: recover with deterministic fallback.
         const plan = await providers.plan(pr, candidate, allowModel);
@@ -286,7 +304,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         await plans.saveTrusted(pr, plan);
         await store.batch([{ sql: `UPDATE automatic_pr_work SET plan_id=? WHERE ${where} AND lease_token=?`, values: [plan.id, ...key(p, pr, candidate), token] }]);
         return plan;
-      })();
+      })().finally(() => { timing.planMs = now() - started; });
       const results = await Promise.allSettled([planningTask, previewTask]);
       const plan = results[0].status === "fulfilled" ? results[0].value : null;
       const preview = results[1].status === "fulfilled" ? results[1].value : null;
@@ -302,7 +320,16 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       if (rejected?.status==="rejected") throw rejected.reason;
       if (!plan || !preview) {
         if (waitedOut(p, row)) { await timedOut(p, pr, candidate, token, plan ? "preview" : "plan"); return; }
-        await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required"); return;
+        await update(p, pr, candidate, token, plan ? "waiting_preview" : "waiting_plan", "current_plan_and_preview_required");
+        // A plan that is not ready yet (the PR's evidence or inventory unreadable moments after a push) is retried
+        // by a targeted wake within seconds rather than at the next sweep, for the wait's first few minutes only:
+        // a lasting blocker (a configuration gap) is left to the sweep. A preview has its own wake events.
+        if (!plan) {
+          const blockers = providers.planningBlockers?.(pr, candidate) ?? [];
+          console.warn("Automatic PR planning not ready", { pr, candidate, blockers });
+          if ((sinceMs(row.waiting_since, now()) ?? 0) < PLAN_RETRY_MS) return "deferred" as const;
+        }
+        return;
       }
       const movedBeforeDispatch = await standing(p, pr, candidate);
       if (movedBeforeDispatch) { await retireWork(p, pr, candidate, movedBeforeDispatch, row.request_id); await update(p, pr, candidate, token, "superseded"); return; }
@@ -330,8 +357,10 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       // reuse the same request ID and CI claim. Historical requests remain linked and immutable.
       await store.batch([{ sql: `UPDATE automatic_pr_work SET request_id=?,state='dispatching',waiting_since=NULL WHERE ${where} AND lease_token=?`, values: [request.requestId, ...key(p, pr, candidate), token] },
         { sql: "INSERT INTO automatic_pr_requests (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,request_id,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", values: [...key(p, pr, candidate),request.requestId,time] }]);
-      const service = delivery(p, request);
+      const service = delivery(p, request), dispatchStarted = now();
       const dispatched = await service.dispatch(JSON.stringify(request));
+      if (["delivered", "delivery_unknown"].includes(dispatched.status)) logTiming("dispatched", { pr, candidate, requestId: request.requestId, ...timing,
+        dispatchMs: now() - dispatchStarted, passMs: now() - started, sinceWorkMs: sinceMs(row.created_at, now()) });
       if (["delivered", "delivery_unknown", "duplicate"].includes(dispatched.status)) {
         const settled = await collectResult(p, pr, candidate, token, request, service, planner);
         if (settled) return settled;
@@ -430,8 +459,12 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
       await enqueue(p,event.pullRequestNumber,event.headSha);
       return { status: "scheduled" };
     },
-    /** A targeted wake advances only its PR and says "retry" when the work is leased or deferred. */
-    async reconcile(targetPr?: number): Promise<"done" | "retry"> {
+    /**
+     * A targeted wake advances only its PR and says "retry" when the work is leased or deferred. `afterRun`: the wake
+     * came from a completed workflow run, so a check still collecting (GitHub's run listing lags its webhook) retries
+     * shortly instead of waiting for the next sweep.
+     */
+    async reconcile(targetPr?: number, options: { afterRun?: boolean } = {}): Promise<"done" | "retry"> {
       const p = await policy(); if (!p) return "done";
       if (targetPr !== undefined) {
         if (!Number.isSafeInteger(targetPr) || targetPr<1) throw new Error("invalid_automatic_target");
@@ -445,7 +478,7 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         if (!live) return "done";
         await enqueue(p,targetPr,pr.head.sha);
         const outcome = await advance(p,targetPr,pr.head.sha);
-        return outcome === "busy" || outcome === "deferred" ? "retry" : "done";
+        return outcome === "busy" || outcome === "deferred" || (outcome === "collecting" && options.afterRun) ? "retry" : "done";
       }
       if (providers.listOpenPrs) {
         const scopeValues = [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,p.digest];

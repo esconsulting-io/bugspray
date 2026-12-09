@@ -8,7 +8,7 @@ import { registeredSuitesPolicySchema } from "../../shared/registered-suites.js"
 import { brokerRetireRegistered, createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
 import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
-import { registeredSuitesPolicy, suiteRepositories } from "./automatic-pr-runtime.js";
+import { automaticPlanner, registeredSuitesPolicy, suiteRepositories } from "./automatic-pr-runtime.js";
 import { planningDigest } from "./suite-planning.js";
 
 // Policy contract: tenant-bound, mandatory ⊆ observed, labels with a labeled trigger, disabled template stays inert.
@@ -42,14 +42,15 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
   const store = createSqliteSuiteRegistryStore(db);
   let time = f.time;
   const provider = createRegisteredSuitesProvider({ policy, actions: directRegisteredSuiteActions(f.config, FIXTURE_INSTALLATION, registeredSuiteTarget(policy)), now: () => time });
-  const wakes: number[] = [];
+  const wakes: number[] = [], models: boolean[] = [];
+  let unplanned = 0;
   const flow = createAutomaticPrFlow(store, { ...provider, installationId: FIXTURE_INSTALLATION, readInventory: async () => f.inventory,
-    plan: async () => f.plan, isCurrent: async () => true, wake: async (pr: number) => { wakes.push(pr); } }, () => time);
+    plan: async (_pr, _candidate, allowModel) => { models.push(allowModel); if (unplanned > 0) { unplanned--; return null; } return f.plan; }, isCurrent: async () => true, wake: async (pr: number) => { wakes.push(pr); } }, () => time);
   const event: GitHubWebhookEvent = { action: "opened", installationId: FIXTURE_INSTALLATION, repositoryId: FIXTURE_REPOSITORY.id, repository: FIXTURE_REPOSITORY.fullName, pullRequestNumber: 42,
     headSha: f.candidate, pullRequestUrl: "https://github.com/esconsulting-io/agentflow/pull/42", trigger: "ignored", reason: null, triggerSource: null, triggeredBy: "synthetic" };
   const state = () => String(db.prepare("SELECT state, reason FROM automatic_pr_work WHERE pull_request_number=42").get()?.state);
   const checks = () => github.state.checks.map(c => `${c.status}:${c.conclusion}`);
-  return { f, policy, github, db, flow, event, state, checks, wakes, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
+  return { f, policy, github, db, flow, event, state, checks, wakes, models, holdPlan: (passes: number) => { unplanned = passes; }, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
 }
 
 // Happy path: the PR is planned, its own workflow is dispatched with the PR inputs, and only a full uploaded pass turns green.
@@ -275,5 +276,53 @@ const started = async () => { const x = await harness(); await x.flow.onEvent(x.
     x.later(5 * 60 * 1000); await x.flow.reconcile();
     assert.equal(x.state(), "failed"); assert.equal(String(x.db.prepare("SELECT reason FROM automatic_pr_work").get()?.reason), "ci_evidence_timeout");
   } finally { x.close(); }
+}
+// Latency: a registered-suites policy dispatches on the deterministic plan (every observation suite runs and must pass,
+// so the model could only delay dispatch), and a completed-run wake keeps re-reading while GitHub's run listing lags.
+{
+  const x = await harness();
+  try {
+    await x.flow.onEvent(x.event, "pull_request"); await x.flow.reconcile();
+    assert.deepEqual(x.models, [false], "The first plan of a registered-suites check never waits on the model");
+    assert.equal(x.state(), "collecting");
+    assert.equal(await x.flow.reconcile(42, { afterRun: true }), "retry", "A completed-run wake that still finds the run listed as running is re-sent");
+    assert.equal(await x.flow.reconcile(42), "done", "Any other wake of running work leaves it to the run's own completion wake");
+    x.github.complete("success", [{ suiteId: "stack-smoke", status: "passed", tests: 12 }, { suiteId: "stack-chat", status: "passed", tests: 3 }]);
+    assert.equal(await x.flow.reconcile(42, { afterRun: true }), "done");
+    assert.equal(x.state(), "passed"); assert.deepEqual(x.checks(), ["completed:success"]);
+  } finally { x.close(); }
+}
+// A plan not ready on the push's own wake (its evidence unreadable for a moment) is retried by that wake, not the sweep.
+{
+  const x = await harness();
+  try {
+    x.holdPlan(1); await x.flow.onEvent(x.event, "pull_request");
+    assert.equal(await x.flow.reconcile(42), "retry"); assert.equal(x.state(), "waiting_plan"); assert.equal(x.github.state.dispatches.length, 0);
+    assert.equal(await x.flow.reconcile(42), "done"); assert.equal(x.state(), "collecting"); assert.equal(x.github.state.dispatches.length, 1);
+  } finally { x.close(); }
+  const y = await harness();
+  try {
+    y.holdPlan(3); await y.flow.onEvent(y.event, "pull_request");
+    assert.equal(await y.flow.reconcile(42), "retry");
+    y.later(3 * 60_000); assert.equal(await y.flow.reconcile(42), "done", "A plan still not ready after three minutes is left to the sweep");
+    assert.equal(y.state(), "waiting_plan");
+  } finally { y.close(); }
+}
+// The planner prepares the input (PR evidence through the broker, inventory, catalog) once when it does not sample. The
+// two identity re-reads around a model call are kept only when the model runs; the deterministic plan is unchanged.
+{
+  const f = await registeredSuitesFixture();
+  for (const [allowModel, sampled, prepares] of [[false, 0, 1], [true, 1, 3]] as const) {
+    let prepared = 0, samples = 0, currents = 0, imports = 0;
+    const plan = automaticPlanner({ readInventory: async () => f.inventory, planningBlockers: new Map(),
+      current: async () => { currents++; }, importInventory: async () => { imports++; },
+      prepare: async () => { prepared++; return { status: "ready", input: { ...f.plan.input, budgets: { planningTokens: 120000, explorationSeconds: 0 } }, policy: f.plan.policy, inventory: f.inventory } as never; },
+      sampler: () => ({ createMessage: async () => { samples++; return { model: "synthetic", role: "assistant", stopReason: "endTurn",
+        content: { type: "text", text: JSON.stringify({ schemaVersion: 1, selections: [], advisoryScenarios: [], missingCoverage: [], exclusions: [] }) } }; } }) as never });
+    const result = await plan(42, f.candidate, allowModel);
+    assert.equal(samples, sampled); assert.equal(prepared, prepares, `prepare calls with allowModel=${allowModel}`); assert.equal(imports, 1);
+    assert.equal(currents, allowModel ? 3 : 1);
+    if (!allowModel) assert.deepEqual([result?.fallback, result?.selectedSuites.map(s => s.suiteId)], [f.plan.fallback, f.plan.selectedSuites.map(s => s.suiteId)], "The single-prepare plan selects the same suites");
+  }
 }
 console.log("Registered suites: tenant policy, generic dispatch inputs, artifact/conclusion results, untrusted runs, label triggers, runner merges (unrelated merges keep the run, runner changes cancel it), closed/pushed PRs conclude neutral with the run cancelled, stranded backlog retired once, broker-verified retire and policy deadlines passed; offline only");
