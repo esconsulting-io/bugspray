@@ -224,17 +224,28 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
   async function collectResult(p: Policy, pr: number, candidate: string, token: string, request: SuiteCiRequest, service: ReturnType<typeof delivery>, planner: ReturnType<typeof plannerDetail>) {
     // Read the run's state before its result. GitHub can list a run as completed between the two
     // reads; read the other way round, a result read a moment too early became a failed check.
+    const t0 = now();
     const execution = providers.executionState ? await providers.executionState(request) : null;
+    const t1 = now();
     const collected = await service.collect(request.requestId);
-    const report = await service.report(pr);
-    const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
-    const status = attempt?.status;
+    const t2 = now();
     const stored = (await store.all("SELECT created_at FROM suite_ci_deliveries WHERE workspace_id=? AND repository=? AND product_id=? AND request_id=?", [p.policy.scope.workspaceId,p.policy.scope.repository,p.policy.scope.productId,request.requestId]))[0];
-    const expired = status!=="passed" && stored && now()-Date.parse(String(stored.created_at)) >= evidenceTimeoutMs(p.policy);
+    const timedOut = Boolean(stored) && now()-Date.parse(String(stored.created_at)) >= evidenceTimeoutMs(p.policy);
+    const keepCollecting = async () => { await update(p, pr, candidate, token, "collecting", null); return "collecting" as const; };
+    // A run still in progress with no result yet has nothing to settle; the report's currency reads (each a full
+    // prepare) would only spend the pass and could turn a slow read into a failed check.
+    if (collected.status === "pending" && execution && !execution.failed && execution.state !== "completed" && !timedOut) return keepCollecting();
+    const report = await service.report(pr);
+    const t3 = now();
+    const attempt = report.attempts.find(a => a.request.requestId === request.requestId);
+    // The current-state read ran out of time: unknown, not stale. Retry on the next pass; the evidence timeout still bounds it.
+    if (attempt?.status === "blocked" && attempt.blockers.length > 0 && attempt.blockers.every(b => b === "ci_current_state_unavailable") && !timedOut) return keepCollecting();
+    const status = attempt?.status;
+    const expired = status!=="passed" && timedOut;
     const evidenceFailure = execution?.failed || (execution?.state === "completed" && status !== "passed") || expired;
     const state = evidenceFailure ? "failed" : status === "passed" ? "passed" : status && ["failed", "blocked", "partial", "invalidated", "superseded"].includes(status) ? (status === "superseded" ? "superseded" : "failed") : "collecting";
     if ((state === "failed" || state === "superseded") && await runnerMoved(p)) { await replan(p, pr, candidate, token); return "deferred" as const; }
-    if (state !== "collecting") logTiming("settled", { pr, candidate, state, requestId: request.requestId, runState: execution?.state ?? null, sinceDispatchMs: sinceMs(stored?.created_at, now()) });
+    if (state !== "collecting") logTiming("settled", { pr, candidate, state, requestId: request.requestId, runState: execution?.state ?? null, sinceDispatchMs: sinceMs(stored?.created_at, now()), executionMs: t1 - t0, collectMs: t2 - t1, reportMs: t3 - t2 });
     // A workflow whose tests failed also concludes "failure": a trusted result that reports failed suites is a
     // test failure, not a run Bugspray could not use.
     const testsFailed = status === "failed" && Boolean(attempt?.receipt?.suites.some(s => s.reportedStatus === "failed"));
