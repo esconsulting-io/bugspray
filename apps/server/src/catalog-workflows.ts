@@ -118,19 +118,19 @@ export function workflowCatalog(store: CatalogStore, context: CatalogContext) {
   async function resolveWorkflowDefinitions(raw: unknown): Promise<ExactDefinitionBatch> {
     const { productId, references } = parseCatalog(exactDefinitionBatchSchema, raw);
     const current = await resolveCurrentWorkflows({ productId, workflowIds: references.map(r => r.workflowId) });
-    const items: ExactDefinitionBatch["items"] = [];
-    for (const [i, reference] of references.entries()) {
+    // The references are independent exact reads; reading them together keeps their order.
+    const items: ExactDefinitionBatch["items"] = await Promise.all(references.map(async (reference, i) => {
       const match = current.items[i];
-      if (!z.uuid().safeParse(reference.definitionId).success || match.status === "invalid") { items.push({ ...reference, status: "invalid" }); continue; }
-      if (!("workflow" in match)) { items.push({ ...reference, status: "unavailable" }); continue; }
+      if (!z.uuid().safeParse(reference.definitionId).success || match.status === "invalid") return { ...reference, status: "invalid" as const };
+      if (!("workflow" in match)) return { ...reference, status: "unavailable" as const };
       try {
         const definition = await history.getWorkflowDefinition(match.workflow.id, reference.definitionId.toLowerCase());
-        items.push({ ...reference, status: match.status, workflow: match.workflow, definition });
+        return { ...reference, status: match.status, workflow: match.workflow, definition };
       } catch (error) {
         if (!(error instanceof CatalogError) || error.status !== 404) throw error;
-        items.push({ ...reference, status: "unavailable" });
+        return { ...reference, status: "unavailable" as const };
       }
-    }
+    }));
     return { productId, items };
   }
   return { ...workflows, ...history, ...workflowLifecycle(store, context, workflows.getWorkflow), resolveCurrentWorkflows, resolveWorkflowDefinitions };
