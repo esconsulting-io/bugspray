@@ -1199,6 +1199,12 @@ function signInCompletedPage(page: Page, loginUrl: string, verifyUrl: string, au
   }
 }
 
+/** Append page-origin diagnostics without adding URL credentials, paths, queries, or fragments. */
+export function describeDiscoverySignInFailure(input: { message: string; pageUrl: string; signInComplete: boolean }) {
+  const origin = URL.canParse(input.pageUrl) ? new URL(input.pageUrl).origin : "unknown";
+  return `${input.message} [sign-in context: origin=${origin}; completed=${input.signInComplete}]`;
+}
+
 async function settleAuthPage(page: Page) {
   await page.waitForLoadState("domcontentloaded", { timeout: AUTH_NETWORK_IDLE_TIMEOUT_MS }).catch(() => {});
   await page.waitForLoadState("networkidle", { timeout: AUTH_NETWORK_IDLE_TIMEOUT_MS }).catch(() => {});
@@ -1680,7 +1686,12 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
               automaticReauth: lease.automaticReauth
             }, DISCOVERY_NAVIGATION_TIMEOUT_MS);
           } catch (error) {
-            throw new Error(`${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`);
+            const detail = describeDiscoverySignInFailure({
+              message: error instanceof Error ? error.message : String(error),
+              pageUrl: nextPage.url(),
+              signInComplete: signInCompletedPage(nextPage, bundle.loginUrl, bundle.verifyUrl, bundle.authStateOrigin)
+            });
+            throw new Error(`${AUTOMATIC_REAUTH_ERROR_PREFIX}${detail}`);
           }
         }
         ensureAllowedPage(nextPage);
