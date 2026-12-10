@@ -267,6 +267,25 @@ try {
     assert.equal(await claimRunnerSlot(db, first.id, true), "claimed");
     assert.equal(await claimRunnerSlot(competingDb, second.id, true), "no_capacity");
   });
+  finishAll();
+  await check("the discovery cap spans profiles while retaining the fourth general runner slot", async () => {
+    const profiles = ["automatic", "other-login", "third-login", "fourth-login"];
+    for (const id of profiles.slice(1)) await profile(id);
+    const separate = await Promise.all(profiles.map(id => start(id)));
+    const admissions = await Promise.all(separate.map((session, i) => claimRunnerSlot(i % 2 ? competingDb : db, session.id, true)));
+    assert.deepEqual(admissions, ["claimed", "claimed", "claimed", "no_capacity"]);
+    const firstLease = await acquireDiscoveryContextLease(db, profiles[0], separate[0].id);
+    const otherLease = await acquireDiscoveryContextLease(competingDb, profiles[1], separate[1].id);
+    assert.ok(firstLease && otherLease, "different profiles do not share a sign-in fence");
+    await releaseDiscoveryContextLease(db, firstLease);
+    await releaseDiscoveryContextLease(competingDb, otherLease);
+    database.prepare(`INSERT INTO runner_jobs (id, kind, auth_profile_id, status, token_hash, token_expires_at, created_at)
+      VALUES ('fourth-general-slot', 'validate_auth', 'stored-only', 'queued', ?, ?, ?)`)
+      .run(await hashToken("fourth-slot"), new Date(Date.now() + 60_000).toISOString(), new Date().toISOString());
+    assert.equal(await claimRunnerSlot(db, "fourth-general-slot", false), "claimed");
+    await api(`/discovery-sessions/${separate[0].id}`, { method: "DELETE" });
+    assert.equal(await claimRunnerSlot(competingDb, separate[3].id, true), "claimed");
+  });
 } finally {
   server.close();
   await once(server, "close");
