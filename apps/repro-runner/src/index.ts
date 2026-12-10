@@ -1855,20 +1855,26 @@ function endpoint(baseUrl: string, runId: string, suffix: string) {
   return new URL(`/api/internal/repro-runs/${encodeURIComponent(runId)}/${suffix}`, baseUrl);
 }
 
+/** Send an already serialized callback with the runner's authentication and bounded timeout. */
+function postRunnerJson({ url, headers, body, timeoutMs = 30_000 }: {
+  url: URL; headers: Record<string, string>; body: string; timeoutMs?: number
+}) {
+  return fetch(url, {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body,
+    signal: AbortSignal.timeout(timeoutMs)
+  });
+}
+
 function createDiscoveryContextStateClient(
   baseUrl: string,
   runId: string,
   headers: Record<string, string>
 ): DiscoveryContextStateClient {
-  const request = async (operation: string, body: Record<string, unknown>) => fetch(
-    endpoint(baseUrl, runId, `context-state/${operation}`),
-    {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000)
-    }
-  );
+  const request = (operation: string, body: Record<string, unknown>) => postRunnerJson({
+    url: endpoint(baseUrl, runId, `context-state/${operation}`), headers, body: JSON.stringify(body)
+  });
 
   return {
     async acquire() {
@@ -2075,11 +2081,8 @@ async function main() {
   };
 
   const complete = async (completion: Completion) => {
-    const response = await fetch(endpoint(baseUrl, runId, "complete"), {
-      method: "POST",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify(completion),
-      signal: AbortSignal.timeout(30_000)
+    const response = await postRunnerJson({
+      url: endpoint(baseUrl, runId, "complete"), headers, body: JSON.stringify(completion)
     });
     if (!response.ok) throw new Error(`Completion callback failed: ${await responseError(response)}`);
   };
@@ -2133,11 +2136,8 @@ async function main() {
             `${MAX_ANALYSIS_PAYLOAD_BYTES}-byte limit the gate accepts, so it could not be reported.`
         });
       }
-      const response = await fetch(endpoint(baseUrl, runId, "analysis"), {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: serialized,
-        signal: AbortSignal.timeout(60_000)
+      const response = await postRunnerJson({
+        url: endpoint(baseUrl, runId, "analysis"), headers, body: serialized, timeoutMs: 60_000
       });
       if (!response.ok) throw new Error(`Analysis callback failed: ${await responseError(response)}`);
       return;

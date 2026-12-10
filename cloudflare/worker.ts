@@ -412,13 +412,9 @@ export default {
         message.ack();
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        try {
-          await container.stop("SIGTERM");
-        } catch {
-          await container.destroy().catch((destroyError) => {
-            writeRunnerCleanupFailure(destroyError, tenant.id, jobId, "failed_destroy");
-          });
-        }
+        await stopRunnerContainer(requestBindings, jobId).catch((destroyError) => {
+          writeRunnerCleanupFailure(destroyError, tenant.id, jobId, "failed_destroy");
+        });
         if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
           const reset = await resetRunnerClaimForRetry(
             requestBindings.DB,

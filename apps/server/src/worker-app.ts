@@ -2,7 +2,6 @@ import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import {
   acquireDiscoveryContextLease,
   cleanupDiscoveryAuthState,
-  failDiscoveryContextLease,
   persistDiscoveryAuthState,
   releaseDiscoveryContextLease,
   renewDiscoveryContextLease,
@@ -1307,6 +1306,13 @@ async function getWorkerAuthProfile(env: BugsprayBindings, id: string) {
     [id]
   );
   return row ? asAuthProfile(row) : null;
+}
+
+/** Resolve the canonical profile row for internal runner operations, or fail after its deletion. */
+async function requireWorkerAuthProfileRow(env: BugsprayBindings, id: string) {
+  const row = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [id]);
+  if (!row) throw new HttpError(404, "Authentication profile no longer exists.");
+  return row;
 }
 
 async function listWorkerArtifacts(env: BugsprayBindings, where: string, values: SqlValue[] = []) {
@@ -5815,8 +5821,7 @@ function registerInternalRunnerRoutes(
       if (!lease) return res.status(409).set("Retry-After", "1").json({ error: "Authentication context initialization is busy." });
       try {
         const session = await getDiscoverySession(env, job.id);
-        const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
-        if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+        const profile = await requireWorkerAuthProfileRow(env, String(job.auth_profile_id));
         if (profile.reauth_blocked_until && String(profile.reauth_blocked_until) > nowIso()) {
           throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
         }
@@ -5874,7 +5879,7 @@ function registerInternalRunnerRoutes(
       const error = typeof req.body?.error === "string" ? req.body.error.slice(0, 20_000) : "";
       const failure = error.startsWith(AUTOMATIC_REAUTH_ERROR_PREFIX)
         ? { error, failureLimit: AUTOMATIC_REAUTH_FAILURE_LIMIT, blockMs: AUTOMATIC_REAUTH_BLOCK_MS } : undefined;
-      if (!await failDiscoveryContextLease(env.DB, lease, failure)) throw new HttpError(409, "Authentication context fence expired.");
+      if (!await releaseDiscoveryContextLease(env.DB, lease, failure)) throw new HttpError(409, "Authentication context fence expired.");
       res.set("Cache-Control", "no-store").json({ failed: true });
     }));
 
@@ -5903,8 +5908,7 @@ function registerInternalRunnerRoutes(
       });
     }
     if (job.kind === "discovery") {
-      const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
-      if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");
+      const profileRow = await requireWorkerAuthProfileRow(env, String(job.auth_profile_id));
       const automaticReauth = await readAutomaticReauth(env, profileRow);
       if (!profileRow.storage_state_object_key && !automaticReauth) {
         throw new HttpError(409, "Authentication profile is not ready.");
@@ -6672,8 +6676,7 @@ async function completeAuthValidation(
   outcome: ReproOutcome,
   error: string | null
 ) {
-  const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
-  if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");
+  const profileRow = await requireWorkerAuthProfileRow(env, String(job.auth_profile_id));
   const pendingKey = `auth-pending/${job.id}.json.enc`;
   const pending = await env.ARTIFACTS.head(pendingKey);
   const valid = outcome === "reproduced";

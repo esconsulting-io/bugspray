@@ -10,7 +10,6 @@ import {
   acquireDiscoveryContextLease,
   cleanupDiscoveryAuthState,
   cleanupStaleDiscoveryAuthStates,
-  failDiscoveryContextLease,
   persistDiscoveryAuthState,
   releaseDiscoveryContextLease,
   renewDiscoveryContextLease
@@ -208,7 +207,7 @@ try {
     const lease = await acquireDiscoveryContextLease(db, "automatic", sessions[1].id);
     assert.ok(lease);
     const failure = { error: "Automatic reauthentication failed: fixture", failureLimit: 3, blockMs: 60_000 };
-    const result = await Promise.all([failDiscoveryContextLease(db, lease, failure), failDiscoveryContextLease(competingDb, lease, failure)]);
+    const result = await Promise.all([releaseDiscoveryContextLease(db, lease, failure), releaseDiscoveryContextLease(competingDb, lease, failure)]);
     assert.equal(result.filter(Boolean).length, 1);
     assert.equal(database.prepare("SELECT reauth_failure_count FROM auth_profiles WHERE id = 'automatic'").get()!.reauth_failure_count, 1);
   });

@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, type CallToolResult, type ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { reproInputGuidance } from "../../shared/repro-inputs.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -974,6 +974,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   if (authenticatedDiscovery) {
     const sessionSchema = { sessionId: z.string().trim().min(1) };
+    // Session lifecycle commands share the same strict identity and internal API boundary.
+    const registerDiscoveryCommand = ({ name, method, suffix = "", ...metadata }: {
+      name: string; title: string; description: string; annotations: ToolAnnotations;
+      method: "POST" | "DELETE"; suffix?: string
+    }) => server.registerTool(name, { ...metadata, inputSchema: z.object(sessionSchema).strict() },
+      async ({ sessionId }) => toolResult(await api(
+        `/discovery-sessions/${encodeURIComponent(sessionId)}${suffix}`, { method }
+      )));
     const action = (sessionId: string, body: Record<string, unknown>) => api(
       `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
@@ -1012,18 +1020,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
     );
 
-    server.registerTool(
-      "stop_discovery_session",
-      {
-        title: "Stop authenticated browser discovery",
-        description: "Destroy this run's isolated browser and discard its private authentication state. Stop discovery before waiting for canonical finding validations, which use independent browsers. Credentials and cookies are never returned to the agent.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
-      },
-      async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE"
-      }))
-    );
+    registerDiscoveryCommand({
+      name: "stop_discovery_session", method: "DELETE",
+      title: "Stop authenticated browser discovery",
+      description: "Destroy this run's isolated browser and discard its private authentication state. Stop discovery before waiting for canonical finding validations, which use independent browsers. Credentials and cookies are never returned to the agent.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
+    });
 
     server.registerTool(
       "browser_snapshot",
@@ -1173,34 +1175,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       ))
     );
 
-    server.registerTool(
-      "browser_start_recording",
-      {
-        title: "Start clean authenticated evidence recording",
-        description:
-          "Restart the isolated context from the saved authentication profile and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-      },
-      async ({ sessionId }) => toolResult(await api(
-        `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/start`,
-        { method: "POST" }
-      ))
-    );
+    registerDiscoveryCommand({
+      name: "browser_start_recording", method: "POST", suffix: "/recording/start",
+      title: "Start clean authenticated evidence recording",
+      description: "Restart this discovery's isolated context from its own current state and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+    });
 
-    server.registerTool(
-      "browser_stop_recording",
-      {
-        title: "Finish authenticated evidence recording",
-        description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
-      },
-      async ({ sessionId }) => toolResult(await api(
-        `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/stop`,
-        { method: "POST" }
-      ))
-    );
+    registerDiscoveryCommand({
+      name: "browser_stop_recording", method: "POST", suffix: "/recording/stop",
+      title: "Finish authenticated evidence recording",
+      description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    });
   }
 
   if (localAuthentication) server.registerTool(

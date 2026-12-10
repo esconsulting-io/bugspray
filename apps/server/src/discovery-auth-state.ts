@@ -65,16 +65,8 @@ export async function renewDiscoveryContextLease(
   return Number(result.meta.changes || 0) > 0;
 }
 
-/** Release only the caller's fence, preserving any successor that took over an expired lease. */
-export async function releaseDiscoveryContextLease(db: D1Database, lease: DiscoveryContextLease) {
-  const result = await run(db, `DELETE FROM auth_profile_context_leases
-    WHERE auth_profile_id = ? AND discovery_session_id = ? AND fence_token = ?`,
-  [lease.auth_profile_id, lease.discovery_session_id, lease.fence_token]);
-  return Number(result.meta.changes || 0) > 0;
-}
-
-/** Consume a failure fence and its optional shared sign-in backoff together, exactly once. */
-export async function failDiscoveryContextLease(
+/** Consume the caller's live fence and optional sign-in failure exactly once, preserving successors. */
+export async function releaseDiscoveryContextLease(
   db: D1Database,
   lease: DiscoveryContextLease,
   failure?: { error: string; failureLimit: number; blockMs: number }
