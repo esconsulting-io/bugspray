@@ -12,6 +12,7 @@ import {
   artifactForFile,
   decorateReproScript,
   discoveryNavigationAllowed,
+  discoveryContextSeed,
   enforceOutputCaps,
   isMissingCaptureExecutableError,
   missingReproResultError,
@@ -27,6 +28,7 @@ import {
   recordVideoEnd,
   reproStepTimingArtifact,
   reproCaptureArguments,
+  runWithDiscoveryContextState,
   runChildProcess,
   validateAuthInChild,
   videoTrimDuration,
@@ -77,42 +79,100 @@ assert.equal(auth.mode, "validate_auth");
 
 const discovery = parseBundle({
   mode: "discovery",
-  storageState: { cookies: [], origins: [] },
   loginUrl: "https://example.com/login",
   verifyUrl: "https://example.com/settings",
   authStateOrigin: "https://example.com",
-  allowedOrigin: "https://example.com",
-  automaticReauth: {
-    username: "test@example.com",
-    password: "test-password",
-    allowedOrigins: ["https://auth.example.com", "https://auth.example.com"]
-  }
+  allowedOrigin: "https://example.com"
 });
 assert.equal(discovery.mode, "discovery");
 assert.equal(discovery.allowedOrigin, "https://example.com");
 assert.equal(discovery.authStateOrigin, "https://example.com");
-assert.deepEqual(discovery.automaticReauth?.allowedOrigins, ["https://auth.example.com"]);
+assert.equal("storageState" in discovery, false);
+assert.equal("automaticReauth" in discovery, false);
 assert.equal(discoveryNavigationAllowed("https://example.com/account", discovery.allowedOrigin), true);
-assert.equal(
-  discoveryNavigationAllowed("https://auth.example.com/authorize", [
-    discovery.allowedOrigin,
-    ...(discovery.automaticReauth?.allowedOrigins || [])
-  ]),
-  true
-);
 assert.equal(discoveryNavigationAllowed("https://attacker.example/account", discovery.allowedOrigin), false);
 assert.throws(() => parseBundle({
-  mode: "discovery",
-  storageState: { cookies: [], origins: [] },
-  loginUrl: "https://example.com/login",
-  verifyUrl: "https://example.com/settings",
-  allowedOrigin: "https://example.com",
-  automaticReauth: {
-    username: "test@example.com",
-    password: "test-password",
-    allowedOrigins: ["http://auth.example.com"]
-  }
+  findingId: "finding-1", appBaseUrl: "https://example.com", timeoutSeconds: 30, reproStepCount: 0,
+  storageState: { cookies: [], origins: [] }, loginUrl: "https://example.com/login", verifyUrl: "https://example.com/settings",
+  script: { filename: "repro.spec.ts", contentBase64: Buffer.from("// repro").toString("base64") },
+  automaticReauth: { username: "test@example.com", password: "test-password", allowedOrigins: ["http://auth.example.com"] }
 }), /HTTPS origins/);
+
+const contextEvents: string[] = [];
+const initializedState = { cookies: [{ name: "session", value: "fresh" }], origins: [] };
+const contextResult = await runWithDiscoveryContextState({
+  async acquire() {
+    contextEvents.push("acquire");
+    return {
+      fenceToken: "fence-success",
+      storageState: { cookies: [{ name: "session", value: "seed" }], origins: [] },
+      automaticReauth: {
+        username: "test@example.com",
+        password: "test-password",
+        allowedOrigins: ["https://auth.example.com"]
+      }
+    };
+  },
+  async heartbeat(fenceToken) {
+    assert.equal(fenceToken, "fence-success");
+    contextEvents.push("heartbeat");
+  },
+  async complete(fenceToken, state) {
+    assert.equal(fenceToken, "fence-success");
+    assert.deepEqual(state, initializedState);
+    contextEvents.push("complete");
+  },
+  async fail() {
+    assert.fail("a successful initializer must not fail its lease");
+  }
+}, async (lease, signal) => {
+  contextEvents.push("initialize");
+  assert.equal(signal.aborted, false);
+  assert.equal(lease.automaticReauth?.password, "test-password");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  return { value: "ready", storageState: initializedState };
+}, { heartbeatIntervalMs: 5 });
+assert.equal(contextResult, "ready");
+assert.equal(contextEvents[0], "acquire");
+assert.ok(contextEvents.includes("heartbeat"));
+assert.equal(contextEvents.at(-1), "complete");
+
+const heartbeatLossEvents: string[] = [];
+await assert.rejects(() => runWithDiscoveryContextState({
+  async acquire() {
+    heartbeatLossEvents.push("acquire");
+    return {
+      fenceToken: "fence-lost",
+      storageState: { cookies: [], origins: [] }
+    };
+  },
+  async heartbeat() {
+    heartbeatLossEvents.push("heartbeat");
+    throw new Error("context fence is no longer current");
+  },
+  async complete() {
+    assert.fail("a lost heartbeat must not complete");
+  },
+  async fail(fenceToken) {
+    assert.equal(fenceToken, "fence-lost");
+    heartbeatLossEvents.push("fail");
+  }
+}, async (_lease, signal) => {
+  await new Promise<void>((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  assert.fail("the initializer must abort when its fence is lost");
+}, { heartbeatIntervalMs: 5 }), /context fence is no longer current/);
+assert.deepEqual(heartbeatLossEvents, ["acquire", "heartbeat", "fail"]);
+
+const siblingPromotedState = { cookies: [{ name: "session", value: "sibling" }], origins: [] };
+const liveRecordingState = { cookies: [{ name: "session", value: "this-discovery" }], origins: [] };
+assert.deepEqual(
+  discoveryContextSeed(siblingPromotedState, liveRecordingState),
+  liveRecordingState,
+  "recording reopen must prefer this discovery's live state over the newly leased profile seed"
+);
+assert.deepEqual(discoveryContextSeed(siblingPromotedState), siblingPromotedState);
 
 assert.throws(
   () => enforceOutputCaps([{ filename: "large.webm", size: MAX_ARTIFACT_BYTES + 1 }]),

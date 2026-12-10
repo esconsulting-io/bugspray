@@ -1,5 +1,6 @@
 import { reconcileAutomaticPrs, rescoreMergeRiskCoverage, runAiReviewForHead } from "../apps/server/src/automatic-pr-runtime.js";
 import { cleanupCatalogVideos } from "../apps/server/src/catalog-videos.js";
+import { cleanupDiscoveryAuthState, cleanupStaleDiscoveryAuthStates } from "../apps/server/src/discovery-auth-state.js";
 import { r2CatalogVideoStorage } from "../apps/server/src/catalog-video-storage.js";
 import { createD1CatalogStore } from "../apps/server/src/catalog-d1.js";
 import {
@@ -24,10 +25,8 @@ import {
   createWorkerArtifactResponse,
   createWorkerMcpApiRequest,
   markDiscoverySessionRunning,
-  persistWorkerDiscoveryState,
   pruneExpiredReproLogs,
   recordDiscoveryContainerEvent,
-  recordAutomaticReauthFailure,
   recoverWorkerPrGateAnalysis,
   resumeWorkerPrGatePreviewWait,
   settleWorkerPrGateRunById,
@@ -82,16 +81,19 @@ import { rememberWorkspaceForTenantResponse } from "./workspace-portal.js";
 
 const API_PORT = 3737;
 const bindings = env as BugsprayBindings;
-const apiServer = createServer(createWorkerApp(bindings, async (jobId) => {
-  const container = getContainer((bindings as WorkerBindings).REPRO_CONTAINER, jobId);
+const apiServer = createServer(createWorkerApp(bindings, (jobId) => stopRunnerContainer(bindings as WorkerBindings, jobId)));
+apiServer.listen(API_PORT);
+const apiHandler = httpServerHandler({ port: API_PORT });
+
+/** Stop an owned runner, destroying it if its graceful shutdown is unavailable. */
+async function stopRunnerContainer(requestBindings: WorkerBindings, jobId: string) {
+  const container = getContainer(requestBindings.REPRO_CONTAINER, jobId);
   try {
     await container.stop("SIGTERM");
   } catch {
     await container.destroy();
   }
-}));
-apiServer.listen(API_PORT);
-const apiHandler = httpServerHandler({ port: API_PORT });
+}
 
 export class BugsprayContainer extends Container<BugsprayBindings> {
   defaultPort = 8080;
@@ -365,11 +367,11 @@ export default {
         );
         if (discovery) {
           await container.startJob(jobId, startOptions, true);
-          await persistWorkerDiscoveryState(
-            requestBindings,
-            jobId,
-            await container.fetch(new Request("http://container.local/storage-state"))
-          );
+          const ready = await container.fetch(new Request("http://container.local/ready"));
+          if (!ready.ok) {
+            const result = await ready.json() as { error?: unknown };
+            throw new Error(typeof result.error === "string" ? result.error : "Discovery context initialization did not complete.");
+          }
         } else {
           await container.startJob(jobId, startOptions, false);
         }
@@ -410,13 +412,9 @@ export default {
         message.ack();
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
-        try {
-          await container.stop("SIGTERM");
-        } catch {
-          await container.destroy().catch((destroyError) => {
-            writeRunnerCleanupFailure(destroyError, tenant.id, jobId, "failed_destroy");
-          });
-        }
+        await stopRunnerContainer(requestBindings, jobId).catch((destroyError) => {
+          writeRunnerCleanupFailure(destroyError, tenant.id, jobId, "failed_destroy");
+        });
         if (message.attempts < 3 && !(discovery && detail.includes(AUTOMATIC_REAUTH_ERROR_PREFIX))) {
           const reset = await resetRunnerClaimForRetry(
             requestBindings.DB,
@@ -563,21 +561,7 @@ function discoveryContainerControl(requestBindings: WorkerBindings): DiscoveryCo
       return container.fetch(new Request(new URL(pathname, "http://container.local"), init));
     },
     async stop(sessionId) {
-      const container = getContainer(requestBindings.REPRO_CONTAINER, sessionId);
-      try {
-        await persistWorkerDiscoveryState(
-          requestBindings,
-          sessionId,
-          await container.fetch(new Request("http://container.local/storage-state"))
-        );
-      } catch (error) {
-        console.error(`Could not save discovery session ${sessionId}:`, error);
-      }
-      try {
-        await container.stop("SIGTERM");
-      } catch {
-        await container.destroy();
-      }
+      await stopRunnerContainer(requestBindings, sessionId);
     }
   };
 }
@@ -647,18 +631,11 @@ async function finishFailedJob(
   if (job.kind === "discovery" && job.started_at) {
     await recordDiscoveryContainerEvent(requestBindings, String(job.id), "recovery_failed", { detail: error });
   }
-  if (
-    job.kind === "discovery" &&
-    job.auth_profile_id &&
-    error.includes(AUTOMATIC_REAUTH_ERROR_PREFIX)
-  ) {
-    await recordAutomaticReauthFailure(
-      requestBindings,
-      String(job.auth_profile_id),
-      error
-    );
+  try {
+    if (job.kind === "discovery") await cleanupDiscoveryAuthState(requestBindings, String(job.id));
+  } finally {
+    await wakeWorkerRunnerQueue(requestBindings);
   }
-  await wakeWorkerRunnerQueue(requestBindings);
   if (job.kind === "analyze_routes" && job.pr_run_id) {
     await recoverWorkerPrGateAnalysis(requestBindings, String(job.pr_run_id), error);
   }
@@ -715,6 +692,7 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
         "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ?",
         [timestamp, "Discovery session expired.", sessionId]
       );
+      await cleanupDiscoveryAuthState(requestBindings, sessionId);
     } catch (error) {
       cleanupErrors.push(error);
       writeRunnerCleanupFailure(
@@ -726,6 +704,7 @@ async function runScheduledCleanup(requestBindings: WorkerBindings) {
     }
   }
 
+  await cleanupStaleDiscoveryAuthStates(requestBindings);
   await cleanupCatalogVideos(createD1CatalogStore(requestBindings.DB), r2CatalogVideoStorage(requestBindings), timestamp);
 
   const expiredUploads = await requestBindings.DB.prepare(

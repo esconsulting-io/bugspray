@@ -70,10 +70,10 @@ assert.match(cloudPrompt, /at least three non-trivial workflows/i);
 assert.match(cloudPrompt, /at least 10 minutes actively testing/i);
 assert.match(cloudPrompt, /browser_drag/);
 assert.match(cloudPrompt, /restore the original state/i);
-assert.match(cloudPrompt, /initial discovery polling to 60 seconds/i);
+assert.match(cloudPrompt, /discovery polling by the assigned task deadline/i);
 assert.match(
   cloudPrompt,
-  /If the session finishes or remains unready,[\s\S]{0,180}stop it[\s\S]{0,180}submit no finding[\s\S]{0,180}blocker/i
+  /If it finishes or the task deadline[\s\S]{0,180}stop it[\s\S]{0,180}submit no finding[\s\S]{0,180}blocker/i
 );
 
 assert.match(prSweepPrompt, /directed, advisory QA sweep/i);
@@ -103,10 +103,10 @@ assert.doesNotMatch(
   "origin guard rejects an informational mismatch"
 );
 assert.match(prAuthentication, /ready or\s+`automaticReauthConfigured`/i);
-assert.match(prAuthentication, /for up to\s+60 seconds until ready or finished/i);
+assert.match(prAuthentication, /ready or finished within the assigned task deadline/i);
 assert.match(
   prAuthentication,
-  /If it finishes or remains unready,[\s\S]{0,180}`stop_discovery_session`[\s\S]{0,180}submit no finding[\s\S]{0,180}blocker/i
+  /If it finishes or the task[\s\S]{0,180}stop it[\s\S]{0,180}submit no finding[\s\S]{0,180}blocker/i
 );
 assert.match(prSweepPrompt, /<ROUTE_TABLE>/);
 assert.match(prSweepPrompt, /Hard ceiling: 20 minutes/i);

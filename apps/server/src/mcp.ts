@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { CallToolRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, type CallToolResult, type ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { reproInputGuidance } from "../../shared/repro-inputs.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -154,7 +154,7 @@ Use this sequence:
    ${reproStepMarkerContract}
    ${reproInputGuidance}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding, repair an action_required match, and rerun an exact fixed match as a regression candidate instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
-8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start a discovery session, poll until it is ready, inspect and reproduce through the browser tools, and stop the session when finished. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
+8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start your own discovery session and keep its returned ID. Queued means waiting for capacity: poll that ID within the task deadline, without borrowing or starting another session. Once ready, inspect and reproduce through the browser tools. Stop your discovery before waiting for canonical finding validations, which use their own browsers. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Immediately before submit_finding, retry_repro_validation, or replace_repro_script, call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then submit one reproducible, user-impacting finding with the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 ${slackNotificationGuidance}
@@ -974,6 +974,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   if (authenticatedDiscovery) {
     const sessionSchema = { sessionId: z.string().trim().min(1) };
+    // Session lifecycle commands share the same strict identity and internal API boundary.
+    const registerDiscoveryCommand = ({ name, method, suffix = "", ...metadata }: {
+      name: string; title: string; description: string; annotations: ToolAnnotations;
+      method: "POST" | "DELETE"; suffix?: string
+    }) => server.registerTool(name, { ...metadata, inputSchema: z.object(sessionSchema).strict() },
+      async ({ sessionId }) => toolResult(await api(
+        `/discovery-sessions/${encodeURIComponent(sessionId)}${suffix}`, { method }
+      )));
     const action = (sessionId: string, body: Record<string, unknown>) => api(
       `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
@@ -984,7 +992,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start authenticated browser discovery",
         description:
-          "Queue an isolated bugspray browser using a ready authentication profile or automatic reauthentication. Poll get_discovery_session until ready before using browser tools. Credentials and cookies remain inside bugspray.",
+          "Queue an isolated bugspray browser. Up to three credential-backed sessions can run concurrently; extra sessions wait for capacity. Keep the returned session ID and poll get_discovery_session until ready or finished within the task's time budget. Credentials and cookies remain inside bugspray.",
         inputSchema: z.object({
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional(),
@@ -1012,18 +1020,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
     );
 
-    server.registerTool(
-      "stop_discovery_session",
-      {
-        title: "Stop authenticated browser discovery",
-        description: "Save the latest browser authentication state, then destroy the isolated browser. Credentials and cookies are never returned to the agent.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
-      },
-      async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE"
-      }))
-    );
+    registerDiscoveryCommand({
+      name: "stop_discovery_session", method: "DELETE",
+      title: "Stop authenticated browser discovery",
+      description: "Destroy this run's isolated browser and discard its private authentication state. Stop discovery before waiting for canonical finding validations, which use independent browsers. Credentials and cookies are never returned to the agent.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
+    });
 
     server.registerTool(
       "browser_snapshot",
@@ -1173,34 +1175,19 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       ))
     );
 
-    server.registerTool(
-      "browser_start_recording",
-      {
-        title: "Start clean authenticated evidence recording",
-        description:
-          "Restart the isolated context from the saved authentication profile and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
-      },
-      async ({ sessionId }) => toolResult(await api(
-        `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/start`,
-        { method: "POST" }
-      ))
-    );
+    registerDiscoveryCommand({
+      name: "browser_start_recording", method: "POST", suffix: "/recording/start",
+      title: "Start clean authenticated evidence recording",
+      description: "Restart this discovery's isolated context from its own current state and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
+    });
 
-    server.registerTool(
-      "browser_stop_recording",
-      {
-        title: "Finish authenticated evidence recording",
-        description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
-      },
-      async ({ sessionId }) => toolResult(await api(
-        `/discovery-sessions/${encodeURIComponent(sessionId)}/recording/stop`,
-        { method: "POST" }
-      ))
-    );
+    registerDiscoveryCommand({
+      name: "browser_stop_recording", method: "POST", suffix: "/recording/stop",
+      title: "Finish authenticated evidence recording",
+      description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    });
   }
 
   if (localAuthentication) server.registerTool(
