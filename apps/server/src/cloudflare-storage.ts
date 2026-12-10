@@ -1,7 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { base64Url, sha256TextBase64Url } from "../../shared/crypto.js";
-import { RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
+import { DISCOVERY_ACTIVE_LIMIT, RUNNER_ACTIVE_LIMIT, RUNNER_TOKEN_TTL_SECONDS } from "../../shared/types.js";
 
 export const RUNNER_CAPACITY_RETRY_DELAY_SECONDS = 15;
 export const RUNNER_CLAIM_TTL_SECONDS = 2 * 60;
@@ -139,8 +139,8 @@ export function runnerClaimExpiration(now = Date.now()) {
  * stored cookies but never the profile's login credentials (see the bundle), so it cannot log in,
  * and it never writes the session back. If the stored session is rejected, its replay is retried
  * once as an exclusive job that may log in (`retryWorkerReplayWithProfile`), which is why only the
- * first attempt shares. Everything else that drives a profile -- discovery, authentication
- * validation, ordinary repro runs, a retried replay -- may log in, and keeps the profile to itself.
+ * first attempt shares. Authentication validation, ordinary repros and retried replays keep the
+ * profile to themselves. Discovery has separate admission for independent credential-backed logins.
  * The SQL takes the alias of the `runner_jobs` row it classifies.
  */
 function sharesProfile(job: string) {
@@ -170,10 +170,19 @@ export async function runnerJobSharesProfile(db: D1Database, jobId: string) {
  * a `validate_auth` job names its profile directly, while migration 0027 forbids a `repro` job from
  * naming one at all, so a replay only ever inherits its finding's.
  */
-type RunnerAdmissionSubject = { jobId: string; profileId: string | null; gateReplay: boolean; shared: boolean };
+type RunnerAdmissionSubject = {
+  jobId: string;
+  profileId: string | null;
+  gateReplay: boolean;
+  shared: boolean;
+  discovery: boolean;
+  independentSession: boolean;
+};
 
 async function runnerAdmissionSubject(db: D1Database, jobId: string): Promise<RunnerAdmissionSubject> {
-  const row = await first<{ id: string | null; gate_replay: number; shared: number }>(
+  const row = await first<{
+    id: string | null; gate_replay: number; shared: number; discovery: number; independent_session: number
+  }>(
     db,
     `SELECT COALESCE(
        (SELECT auth_profile_id FROM runner_jobs WHERE id = ?),
@@ -187,28 +196,32 @@ async function runnerAdmissionSubject(db: D1Database, jobId: string): Promise<Ru
      EXISTS (SELECT 1 FROM runner_jobs
                JOIN pr_run_replays ON pr_run_replays.repro_run_id = runner_jobs.repro_run_id
               WHERE runner_jobs.id = ?) AS gate_replay,
-     COALESCE((SELECT ${sharesProfile("runner_jobs")} FROM runner_jobs WHERE id = ?), 0) AS shared`,
-    [jobId, jobId, jobId, jobId, jobId]
+     COALESCE((SELECT ${sharesProfile("runner_jobs")} FROM runner_jobs WHERE id = ?), 0) AS shared,
+     EXISTS (SELECT 1 FROM discovery_sessions WHERE id = ?) AS discovery,
+     EXISTS (SELECT 1 FROM discovery_sessions
+       JOIN auth_profiles ON auth_profiles.id = discovery_sessions.auth_profile_id
+       WHERE discovery_sessions.id = ? AND COALESCE(auth_profiles.automatic_reauth_credentials, '') != '') AS independent_session`,
+    [jobId, jobId, jobId, jobId, jobId, jobId, jobId]
   );
   return {
     jobId,
     profileId: (row?.id as string | null) ?? null,
     gateReplay: Number(row?.gate_replay || 0) === 1,
-    shared: Number(row?.shared || 0) === 1
+    shared: Number(row?.shared || 0) === 1,
+    discovery: Number(row?.discovery || 0) === 1,
+    independentSession: Number(row?.independent_session || 0) === 1
   };
 }
 
 /**
  * True when the pool can admit one more job on behalf of the subject, as SQL plus its values.
  *
- * Three conditions. `RUNNER_ACTIVE_LIMIT` bounds how many containers run at once, which is what
- * `max_instances` has to serve. The per-profile term bounds how many browsers drive one stored
- * session: two jobs carrying the same auth profile share its cookies, and whichever logs in second
- * invalidates the first, so a job that may log in never overlaps another on its profile however
- * much room the pool has. Jobs that only reuse the session (`sharesProfile`) are the exception:
- * they may run beside each other, never beside one that may log in.
+ * `RUNNER_ACTIVE_LIMIT` bounds the overall pool and `DISCOVERY_ACTIVE_LIMIT` its discovery subset.
+ * Credential-backed discoveries sign in independently and can overlap each other. Stored-session-only
+ * discovery stays exclusive, as do ordinary repro/auth jobs. Read-only PR replays (`sharesProfile`)
+ * can overlap each other but never a login-capable job on their profile.
  *
- * The third orders the jobs waiting for one profile. A pull request gate replay is a required check
+ * The final term orders the jobs waiting for one profile. A pull request gate replay is a required check
  * somebody is waiting on, while discovery and ordinary repro runs are not, so a profile that frees
  * up goes to a waiting gate replay first: anything else on that profile stays queued until no gate
  * replay is waiting for it. Only live waiters count (their token has not expired), so a replay
@@ -224,6 +237,8 @@ function runnerCapacity(subject: RunnerAdmissionSubject, now: number) {
       (SELECT COUNT(*) FROM runner_jobs WHERE status IN ('starting', 'running') AND id != ?) +
       (SELECT COUNT(*) FROM discovery_sessions WHERE status IN ('starting', 'running') AND id != ?)
         < ${RUNNER_ACTIVE_LIMIT}
+      AND (? = 0 OR (SELECT COUNT(*) FROM discovery_sessions
+        WHERE status IN ('starting', 'running') AND id != ?) < ${DISCOVERY_ACTIVE_LIMIT})
       AND (? IS NULL OR (
         (SELECT COUNT(*)
            FROM runner_jobs
@@ -237,7 +252,7 @@ function runnerCapacity(subject: RunnerAdmissionSubject, now: number) {
            FROM discovery_sessions
           WHERE status IN ('starting', 'running')
             AND id != ?
-            AND auth_profile_id = ?) = 0
+            AND auth_profile_id = ? AND ? = 0) = 0
         AND (? = 1 OR NOT EXISTS (
           SELECT 1
             FROM runner_jobs AS waiting
@@ -248,7 +263,8 @@ function runnerCapacity(subject: RunnerAdmissionSubject, now: number) {
              AND waiting.token_expires_at > ?
              AND waiting_findings.auth_profile_id = ?))))`,
     values: [
-      jobId, jobId, profileId, jobId, profileId, subject.shared ? 1 : 0, jobId, profileId,
+      jobId, jobId, subject.discovery ? 1 : 0, jobId,
+      profileId, jobId, profileId, subject.shared ? 1 : 0, jobId, profileId, subject.independentSession ? 1 : 0,
       subject.gateReplay ? 1 : 0, new Date(now).toISOString(), profileId
     ] as SqlValue[]
   };

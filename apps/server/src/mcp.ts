@@ -984,7 +984,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start authenticated browser discovery",
         description:
-          "Queue an isolated bugspray browser using a ready authentication profile or automatic reauthentication. Poll get_discovery_session until ready before using browser tools. Credentials and cookies remain inside bugspray.",
+          "Queue an isolated bugspray browser. Up to three credential-backed sessions can run concurrently; extra sessions wait for capacity. Keep the returned session ID and poll get_discovery_session until ready or finished within the task's time budget. Credentials and cookies remain inside bugspray.",
         inputSchema: z.object({
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional(),
@@ -1016,7 +1016,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       "stop_discovery_session",
       {
         title: "Stop authenticated browser discovery",
-        description: "Save the latest browser authentication state, then destroy the isolated browser. Credentials and cookies are never returned to the agent.",
+        description: "Destroy this run's isolated browser and discard its private authentication state. Stop discovery before waiting for canonical finding validations, which use independent browsers. Credentials and cookies are never returned to the agent.",
         inputSchema: z.object(sessionSchema).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }
       },

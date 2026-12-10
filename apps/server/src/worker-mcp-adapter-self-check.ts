@@ -306,18 +306,13 @@ assert.equal(discovery.idleExpiresAt, discovery.hardExpiresAt, "queued time must
 assert.equal(queuedJobs[0]?.jobId, discovery.id);
 assert.equal(queuedJobs[0]?.tenantId, "self-check");
 assert.ok(queuedJobs[0]?.token);
-await assert.rejects(
-  () => api("/discovery-sessions", {
-    method: "POST",
-    body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_duplicate" })
-  }),
-  (error: unknown) => {
-    assert.ok(error instanceof Error);
-    assert.match(error.message, /already has an active discovery session/);
-    assert.doesNotMatch(error.message, /discovery_/);
-    return true;
-  }
-);
+const siblingDiscovery = await api("/discovery-sessions", {
+  method: "POST",
+  body: JSON.stringify({ profileId: "profile_discovery", sourceRunId: "run_sibling" })
+}) as { id: string; status: string };
+assert.equal(siblingDiscovery.status, "queued");
+assert.notEqual(siblingDiscovery.id, discovery.id);
+await api(`/discovery-sessions/${siblingDiscovery.id}`, { method: "DELETE" });
 database.prepare("UPDATE discovery_sessions SET status = 'starting' WHERE id = ?").run(discovery.id);
 const expiredClaimExpiresAt = runnerClaimExpiration(Date.parse(discovery.hardExpiresAt));
 database.prepare("UPDATE discovery_sessions SET claim_expires_at = ? WHERE id = ?")
@@ -3127,13 +3122,8 @@ await api("/findings", {
 const parityKey = String(database.prepare(
   "SELECT storage_state_object_key FROM auth_profiles WHERE id = 'profile_discovery'"
 ).get()?.storage_state_object_key);
-assert.notEqual(parityKey, staleParityKey);
-assert.equal(objects.has(staleParityKey), false);
-assert.deepEqual(
-  await decryptJson(bindings.BUGSPRAY_DATA_KEY, new TextDecoder().decode(objects.get(parityKey))),
-  discoveryStorageState
-);
-
+assert.equal(parityKey, staleParityKey, "submitting a finding must not adopt another discovery's mutable state");
+assert.equal(objects.has(staleParityKey), true);
 database.prepare("DELETE FROM artifacts WHERE kind IN ('video', 'screenshot')").run();
 database.prepare(`INSERT INTO findings
   (id, title, description, severity, status, repro_steps, created_at, updated_at)
@@ -3325,7 +3315,6 @@ try {
   assert.equal(baselineSession.applicationOrigin, "https://app.example.com");
   assert.equal(await discoveryBundle(baselineSession), JSON.stringify({
     mode: "discovery",
-    storageState: previewStorageState,
     loginUrl: "https://app.example.com/login",
     verifyUrl: "https://app.example.com/home?tab=all#saved-view",
     authStateOrigin: "https://app.example.com",
@@ -3396,7 +3385,6 @@ try {
   assert.equal(previewSession.applicationOrigin, "https://pr-1234.next.syncly-dev.net");
   assert.deepEqual(JSON.parse(await discoveryBundle(previewSession)), {
     mode: "discovery",
-    storageState: previewStorageState,
     loginUrl: "https://app.example.com/login",
     verifyUrl: "https://pr-1234.next.syncly-dev.net/home?tab=all",
     authStateOrigin: "https://app.example.com",

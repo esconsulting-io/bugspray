@@ -146,13 +146,32 @@ type ValidateAuthBundle = {
 
 type DiscoveryBundle = {
   mode: "discovery";
-  storageState: Record<string, unknown>;
   loginUrl: string;
   verifyUrl: string;
   authStateOrigin?: string;
   allowedOrigin: string;
+};
+
+export type DiscoveryContextStateLease = {
+  fenceToken: string;
+  storageState: Record<string, unknown>;
   automaticReauth?: AutomaticReauth;
 };
+
+export type DiscoveryContextStateClient = {
+  acquire: () => Promise<DiscoveryContextStateLease>;
+  heartbeat: (fenceToken: string) => Promise<void>;
+  complete: (fenceToken: string, state: Record<string, unknown>) => Promise<void>;
+  fail: (fenceToken: string, error: string) => Promise<void>;
+};
+
+/** A recording reopen keeps the live session's newest state instead of adopting a sibling's seed. */
+export function discoveryContextSeed(
+  leasedState: Record<string, unknown>,
+  liveSessionState?: Record<string, unknown>
+) {
+  return liveSessionState ?? leasedState;
+}
 
 /**
  * Route impact analysis for the pull request quality gate.
@@ -308,15 +327,11 @@ export function parseBundle(value: unknown): RunnerBundle {
     }
     const parsed: DiscoveryBundle = {
       mode,
-      storageState: storageState(input.storageState),
       loginUrl,
       verifyUrl,
       ...(input.authStateOrigin === undefined ? {} : { authStateOrigin: httpOrigin(input.authStateOrigin, "authStateOrigin") }),
       allowedOrigin: new URL(allowedOrigin).origin
     };
-    if (input.automaticReauth !== undefined) {
-      parsed.automaticReauth = automaticReauth(input.automaticReauth);
-    }
     return parsed;
   }
   if (mode === "analyze_routes") {
@@ -1509,13 +1524,73 @@ async function uniqueLocator(page: Page, input: DiscoveryLocator | undefined) {
   return locator;
 }
 
-async function runDiscoveryServer(bundle: DiscoveryBundle) {
+/**
+ * Holds one server-issued fence for exactly the time a discovery browser context is being
+ * initialized. The browser is not returned to its caller until its final state has been accepted,
+ * and a failed heartbeat aborts initialization before the context can become actionable.
+ */
+export async function runWithDiscoveryContextState<T>(
+  client: DiscoveryContextStateClient,
+  initialize: (
+    lease: DiscoveryContextStateLease,
+    signal: AbortSignal
+  ) => Promise<{ value: T; storageState: Record<string, unknown> }>,
+  options: { heartbeatIntervalMs?: number } = {}
+) {
+  const lease = await client.acquire();
+  const controller = new AbortController();
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeatInFlight: Promise<void> = Promise.resolve();
+  let stopped = false;
+  let rejectHeartbeat!: (error: unknown) => void;
+  const heartbeatFailure = new Promise<never>((_resolve, reject) => {
+    rejectHeartbeat = reject;
+  });
+  const scheduleHeartbeat = () => {
+    if (stopped) return;
+    heartbeatTimer = setTimeout(() => {
+      heartbeatInFlight = client.heartbeat(lease.fenceToken);
+      void heartbeatInFlight.then(scheduleHeartbeat, (error) => {
+        if (stopped) return;
+        stopped = true;
+        controller.abort(error);
+        rejectHeartbeat(error);
+      });
+    }, heartbeatIntervalMs);
+  };
+  const stopHeartbeat = () => {
+    stopped = true;
+    if (heartbeatTimer) clearTimeout(heartbeatTimer);
+  };
+  scheduleHeartbeat();
+
+  try {
+    const initialized = await Promise.race([
+      initialize(lease, controller.signal),
+      heartbeatFailure
+    ]);
+    stopHeartbeat();
+    await heartbeatInFlight;
+    if (controller.signal.aborted) throw controller.signal.reason;
+    await client.complete(lease.fenceToken, initialized.storageState);
+    return initialized.value;
+  } catch (error) {
+    stopHeartbeat();
+    if (!controller.signal.aborted) controller.abort(error);
+    await heartbeatInFlight.catch(() => {});
+    try {
+      await client.fail(lease.fenceToken, error instanceof Error ? error.message : String(error));
+    } catch (callbackError) {
+      // Preserve the initialization error; the expiring lease recovers if its failure callback fails.
+      console.error("Could not release failed discovery initialization:", callbackError);
+    }
+    throw error;
+  }
+}
+
+async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: DiscoveryContextStateClient) {
   const allowedOrigin = new URL(bundle.allowedOrigin).origin;
-  const signInOrigins = new Set([
-    allowedOrigin,
-    new URL(bundle.loginUrl).origin,
-    ...(bundle.automaticReauth?.allowedOrigins || [])
-  ]);
   const outputDir = prepareRunDirectory(`discovery-${crypto.randomUUID()}`);
   const consoleMessages: Array<Record<string, unknown>> = [];
   const networkRequests: Array<Record<string, unknown>> = [];
@@ -1523,16 +1598,14 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
   let context!: BrowserContext;
   let page!: Page;
   let recording = false;
-  let authenticationOriginsAllowed = false;
-  let currentStorageState = bundle.storageState as PlaywrightStorageState;
+  let currentStorageState: PlaywrightStorageState | undefined;
 
-  const ensureAllowedPage = () => {
-    const current = new URL(page.url());
+  const ensureAllowedPage = (candidate = page) => {
+    const current = new URL(candidate.url());
     if (current.origin !== allowedOrigin) throw new Error(`Browser navigation left the allowed origin ${allowedOrigin}.`);
   };
 
   const observePage = (candidate: Page) => {
-    page = candidate;
     candidate.on("console", (message) => {
       consoleMessages.push({ type: message.type(), text: message.text(), url: candidate.url() });
       if (consoleMessages.length > 200) consoleMessages.shift();
@@ -1543,49 +1616,94 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
     });
   };
 
-  const openContext = async (recordVideo: boolean) => {
-    authenticationOriginsAllowed = Boolean(bundle.automaticReauth);
-    context = await browser!.newContext({
-      storageState: storageStateForApplicationOrigin(currentStorageState, bundle.authStateOrigin, bundle.verifyUrl),
-      viewport: { width: 1280, height: 720 },
-      ...(recordVideo ? { recordVideo: { dir: outputDir, size: { width: 1280, height: 720 } } } : {})
-    });
-    await context.route("**/*", async (route) => {
-      const request = route.request();
-      if (request.isNavigationRequest() && !request.frame().parentFrame()) {
-        try {
-          const permittedOrigins = authenticationOriginsAllowed ? [...signInOrigins] : [allowedOrigin];
-          if (!discoveryNavigationAllowed(request.url(), permittedOrigins)) {
-            await route.abort("blockedbyclient");
-            return;
-          }
-        } catch {
-          await route.abort("blockedbyclient");
-          return;
+  const openContext = async (recordVideo: boolean, preferredState?: PlaywrightStorageState) => {
+    let initializingContext: BrowserContext | undefined;
+    let removeAbortListener = () => {};
+    try {
+      const initialized = await runWithDiscoveryContextState(contextState, async (lease, signal) => {
+        let authenticationOriginsAllowed = Boolean(lease.automaticReauth);
+        const signInOrigins = new Set([
+          allowedOrigin,
+          new URL(bundle.loginUrl).origin,
+          ...(lease.automaticReauth?.allowedOrigins || [])
+        ]);
+        if (signal.aborted) throw signal.reason;
+        const nextContext = await browser!.newContext({
+          storageState: storageStateForApplicationOrigin(
+            discoveryContextSeed(lease.storageState, preferredState) as PlaywrightStorageState,
+            bundle.authStateOrigin,
+            bundle.verifyUrl
+          ),
+          viewport: { width: 1280, height: 720 },
+          ...(recordVideo ? { recordVideo: { dir: outputDir, size: { width: 1280, height: 720 } } } : {})
+        });
+        initializingContext = nextContext;
+        if (signal.aborted) {
+          await nextContext.close().catch(() => {});
+          throw signal.reason;
         }
-      }
-      await route.continue();
-    });
-    observePage(await context.newPage());
-    context.on("page", (openedPage) => {
-      if (openedPage !== page) void openedPage.close();
-    });
-    await page.goto(bundle.verifyUrl, { waitUntil: "domcontentloaded", timeout: DISCOVERY_NAVIGATION_TIMEOUT_MS });
-    await settleAuthPage(page);
-    if (!authenticatedPage(page, bundle.loginUrl, bundle.verifyUrl)) {
-      if (!bundle.automaticReauth) throw new Error("Authentication state redirected to the login page.");
-      try {
-        authenticationOriginsAllowed = true;
-        await automaticReauthenticatePage(page, bundle, DISCOVERY_NAVIGATION_TIMEOUT_MS);
-      } catch (error) {
-        throw new Error(`${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`);
-      }
+        const abortInitialization = () => void nextContext.close().catch(() => {});
+        signal.addEventListener("abort", abortInitialization, { once: true });
+        removeAbortListener = () => signal.removeEventListener("abort", abortInitialization);
+        await nextContext.route("**/*", async (route) => {
+          const request = route.request();
+          if (request.isNavigationRequest() && !request.frame().parentFrame()) {
+            try {
+              const permittedOrigins = authenticationOriginsAllowed ? [...signInOrigins] : [allowedOrigin];
+              if (!discoveryNavigationAllowed(request.url(), permittedOrigins)) {
+                await route.abort("blockedbyclient");
+                return;
+              }
+            } catch {
+              await route.abort("blockedbyclient");
+              return;
+            }
+          }
+          await route.continue();
+        });
+        const nextPage = await nextContext.newPage();
+        observePage(nextPage);
+        nextContext.on("page", (openedPage) => {
+          if (openedPage !== nextPage) void openedPage.close();
+        });
+        await nextPage.goto(bundle.verifyUrl, {
+          waitUntil: "domcontentloaded",
+          timeout: DISCOVERY_NAVIGATION_TIMEOUT_MS
+        });
+        await settleAuthPage(nextPage);
+        if (!authenticatedPage(nextPage, bundle.loginUrl, bundle.verifyUrl)) {
+          if (!lease.automaticReauth) throw new Error("Authentication state redirected to the login page.");
+          try {
+            authenticationOriginsAllowed = true;
+            await automaticReauthenticatePage(nextPage, {
+              ...bundle,
+              automaticReauth: lease.automaticReauth
+            }, DISCOVERY_NAVIGATION_TIMEOUT_MS);
+          } catch (error) {
+            throw new Error(`${AUTOMATIC_REAUTH_ERROR_PREFIX}${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        ensureAllowedPage(nextPage);
+        authenticationOriginsAllowed = false;
+        if (signal.aborted) throw signal.reason;
+        const nextStorageState = await nextContext.storageState();
+        if (signal.aborted) throw signal.reason;
+        return {
+          value: { context: nextContext, page: nextPage, storageState: nextStorageState },
+          storageState: nextStorageState
+        };
+      });
+      removeAbortListener();
+      context = initialized.context;
+      page = initialized.page;
+      currentStorageState = initialized.storageState;
+      consoleMessages.length = 0;
+      networkRequests.length = 0;
+    } catch (error) {
+      removeAbortListener();
+      await initializingContext?.close().catch(() => {});
+      throw error;
     }
-    ensureAllowedPage();
-    authenticationOriginsAllowed = false;
-    currentStorageState = await context.storageState();
-    consoleMessages.length = 0;
-    networkRequests.length = 0;
   };
 
   const snapshot = async () => {
@@ -1664,6 +1782,10 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       }
       await initialization;
       if (initializationError) throw initializationError;
+      if (request.method === "GET" && pathname === "/ready") {
+        response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, ready: true }));
+        return;
+      }
       if (request.method === "POST" && pathname === "/action") {
         const result = await action(parseDiscoveryAction(await readJsonBody(request)));
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
@@ -1679,10 +1801,8 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
         if (recording) throw new Error("Recording is already active.");
         currentStorageState = await context.storageState();
         await context.close();
-        consoleMessages.length = 0;
-        networkRequests.length = 0;
+        await openContext(true, currentStorageState);
         recording = true;
-        await openContext(true);
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(await snapshot()));
         return;
       }
@@ -1695,7 +1815,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
         const videoPath = await video.path();
         const bytes = fs.readFileSync(videoPath);
         recording = false;
-        await openContext(false);
+        await openContext(false, currentStorageState);
         response.writeHead(200, { "Content-Type": "video/webm", "Content-Length": String(bytes.length) }).end(bytes);
         return;
       }
@@ -1718,7 +1838,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
       }));
     }
   });
-  server.listen(8080, "0.0.0.0");
+  server.listen(Number(process.env.PORT || 8080), "0.0.0.0");
 
   await new Promise<void>((resolve) => {
     const close = () => server.close(() => resolve());
@@ -1733,6 +1853,60 @@ async function runDiscoveryServer(bundle: DiscoveryBundle) {
 
 function endpoint(baseUrl: string, runId: string, suffix: string) {
   return new URL(`/api/internal/repro-runs/${encodeURIComponent(runId)}/${suffix}`, baseUrl);
+}
+
+function createDiscoveryContextStateClient(
+  baseUrl: string,
+  runId: string,
+  headers: Record<string, string>
+): DiscoveryContextStateClient {
+  const request = async (operation: string, body: Record<string, unknown>) => fetch(
+    endpoint(baseUrl, runId, `context-state/${operation}`),
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30_000)
+    }
+  );
+
+  return {
+    async acquire() {
+      const deadline = Date.now() + 180_000;
+      while (true) {
+        const response = await request("acquire", {});
+        if (response.ok) {
+          const input = await response.json() as Record<string, unknown>;
+          const lease: DiscoveryContextStateLease = {
+            fenceToken: requiredString(input.fenceToken, "fenceToken", 255),
+            storageState: storageState(input.storageState)
+          };
+          if (input.automaticReauth !== undefined) {
+            lease.automaticReauth = automaticReauth(input.automaticReauth);
+          }
+          return lease;
+        }
+        const retryAfter = Number(response.headers.get("Retry-After"));
+        if (response.status !== 409 || !Number.isFinite(retryAfter) || retryAfter <= 0 || Date.now() >= deadline) {
+          throw new Error(`Context-state acquisition failed: ${await responseError(response)}`);
+        }
+        await response.body?.cancel();
+        await new Promise((resolve) => setTimeout(resolve, Math.min(retryAfter * 1_000, 5_000)));
+      }
+    },
+    async heartbeat(fenceToken) {
+      const response = await request("heartbeat", { fenceToken });
+      if (!response.ok) throw new Error(`Context-state heartbeat failed: ${await responseError(response)}`);
+    },
+    async complete(fenceToken, state) {
+      const response = await request("complete", { fenceToken, storageState: storageState(state) });
+      if (!response.ok) throw new Error(`Context-state completion failed: ${await responseError(response)}`);
+    },
+    async fail(fenceToken, error) {
+      const response = await request("fail", { fenceToken, error });
+      if (!response.ok) throw new Error(`Context-state failure callback failed: ${await responseError(response)}`);
+    }
+  };
 }
 
 /**
@@ -1921,7 +2095,7 @@ async function main() {
     const bundle = parseBundle(await bundleResponse.json());
     runnerMode = bundle.mode;
     if (bundle.mode === "discovery") {
-      await runDiscoveryServer(bundle);
+      await runDiscoveryServer(bundle, createDiscoveryContextStateClient(baseUrl, runId, headers));
       return;
     }
     // The analysis reports through its own callback rather than the repro completion shape:

@@ -76,9 +76,12 @@ containing backticks. Never include credentials or secrets.
    Preserve the exact `id` returned by `start_authenticated_discovery` and pass that value unchanged in
    the `sessionId` argument to every discovery status, browser, evidence, and stop call. Never substitute
    the authentication profile ID.
-4. Poll `get_discovery_session` with that exact discovery session ID in the `sessionId` argument for up to
-   60 seconds until ready or finished. If it finishes or remains unready, call `stop_discovery_session`,
-   submit no finding, and report its status and error as a blocker.
+4. Poll `get_discovery_session` with that exact discovery session ID in the `sessionId` argument until
+   ready or finished within the assigned task deadline. Queued sessions are waiting for capacity: retain
+   the ID and keep polling, without starting another or borrowing a session. If it finishes or the task
+   deadline is reached, stop it, submit no finding, and report its status and error as a blocker.
+   Stop your discovery browser before waiting for canonical finding validations; each validation uses its
+   own browser and must not adopt another discovery run's mutable authentication state.
 5. **Confirm the origin before testing anything.** Call `browser_snapshot` and check that the
    URL is on `<PREVIEW_URL>`. A discovery session explores exactly one application origin: the one
    `applicationUrl` selected, or — when `applicationUrl` was omitted — the authentication profile's own

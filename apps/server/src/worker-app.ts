@@ -1,4 +1,13 @@
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
+import {
+  acquireDiscoveryContextLease,
+  cleanupDiscoveryAuthState,
+  failDiscoveryContextLease,
+  persistDiscoveryAuthState,
+  releaseDiscoveryContextLease,
+  renewDiscoveryContextLease,
+  type DiscoveryContextLease
+} from "./discovery-auth-state.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackRoutes } from "./slack-action-route.js";
 import { createSlackAgentRelay, type SlackAgentDelivery } from "./slack-agent-relay.js";
@@ -253,7 +262,7 @@ const PR_GATE_ANALYSIS_TIMEOUT_SECONDS = 240;
 const DISCOVERY_IDLE_TTL_MS = 15 * 60 * 1000;
 const DISCOVERY_HARD_TTL_MS = 2 * 60 * 60 * 1000;
 const REPRO_LOG_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-const MAX_DISCOVERY_SESSIONS = 3;
+const MAX_PENDING_DISCOVERY_SESSIONS = 100;
 const AUTOMATIC_REAUTH_FAILURE_LIMIT = 3;
 const AUTOMATIC_REAUTH_BLOCK_MS = 15 * 60 * 1000;
 const STORAGE_STATE_BODY_LIMIT = "6mb";
@@ -1661,6 +1670,7 @@ async function finishUnavailableDiscoverySession(env: BugsprayBindings, sessionI
     "UPDATE discovery_sessions SET status = 'finished', finished_at = ?, error = ? WHERE id = ? AND status != 'finished'",
     [timestamp, message, sessionId]
   );
+  await cleanupDiscoveryAuthState(env, sessionId);
   return message;
 }
 
@@ -1902,9 +1912,7 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
        last_active_at, idle_expires_at, hard_expires_at)
      SELECT ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?
      WHERE (SELECT COUNT(*) FROM discovery_sessions
-       WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?
-       AND NOT EXISTS (SELECT 1 FROM discovery_sessions
-         WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?)`,
+       WHERE status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?) < ?`,
     [
       id,
       profileId,
@@ -1918,26 +1926,11 @@ async function startDiscoverySession(env: BugsprayBindings, raw: Record<string, 
       hardExpiresAt,
       createdAt,
       createdAt,
-      MAX_DISCOVERY_SESSIONS,
-      profileId,
-      createdAt,
-      createdAt
+      MAX_PENDING_DISCOVERY_SESSIONS
     ]
   );
   if (!Number(inserted.meta.changes || 0)) {
-    const activeProfileSession = await first(
-      env.DB,
-      `SELECT 1 FROM discovery_sessions
-       WHERE auth_profile_id = ? AND status != 'finished' AND idle_expires_at > ? AND hard_expires_at > ?`,
-      [profileId, createdAt, createdAt]
-    );
-    if (activeProfileSession) {
-      throw new HttpError(
-        409,
-        "This authentication profile already has an active discovery session. Retry after it finishes or select another profile; do not use a session from another run."
-      );
-    }
-    throw new HttpError(429, `At most ${MAX_DISCOVERY_SESSIONS} discovery sessions may run at once.`);
+    throw new HttpError(429, `The discovery queue already contains ${MAX_PENDING_DISCOVERY_SESSIONS} sessions. Retry after one finishes.`);
   }
   try {
     await env.REPRO_QUEUE.send(runnerQueueMessage(env, { jobId: id, token }));
@@ -2010,8 +2003,7 @@ function cookieReachesHost(domain: unknown, host: string) {
 }
 
 /**
- * Strips what an overridden discovery session's preview host was in a position to write, before
- * the state is written back to the shared auth profile.
+ * Strip preview-owned state before an exclusive repro updates the shared authentication profile.
  *
  * `syncly-dev.net` is not a public suffix, so unreviewed pull-request code running on a preview
  * host can set `document.cookie = "x=y; Domain=.syncly-dev.net"`. Playwright captures that cookie
@@ -2044,70 +2036,6 @@ export function withoutPreviewState(state: unknown, verifyOrigin: string, previe
     origins: record.origins.filter((entry) => typeof (entry as { origin?: unknown } | null)?.origin === "string" &&
       (entry as { origin: string }).origin === verifyOrigin)
   };
-}
-
-export async function persistWorkerDiscoveryState(
-  env: BugsprayBindings,
-  sessionId: string,
-  response: Response
-) {
-  const row = await getDiscoverySession(env, sessionId);
-  const profileId = String(row.auth_profile_id);
-  const state = await discoveryResponse(response);
-  const profile = await first(env.DB, "SELECT verify_url FROM auth_profiles WHERE id = ?", [profileId]);
-  if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
-  const profileOrigin = new URL(String(profile.verify_url)).origin;
-  if (!row.application_origin || row.application_origin === profileOrigin) {
-    return persistWorkerAuthState(env, profileId, state);
-  }
-  await persistWorkerAuthState(
-    env,
-    profileId,
-    withoutPreviewState(state, profileOrigin, String(row.application_origin))
-  );
-}
-
-async function persistActiveDiscoveryState(
-  env: BugsprayBindings,
-  control: DiscoveryContainerControl,
-  metadata: ReturnType<typeof parseFindingMetadata>
-) {
-  if (!metadata.reproValidationRequired || !metadata.authProfileId) return;
-  const timestamp = nowIso();
-  const session = await first(
-    env.DB,
-    `SELECT id FROM discovery_sessions
-     WHERE auth_profile_id = ? AND status = 'running'
-       AND idle_expires_at > ? AND hard_expires_at > ?
-     ORDER BY created_at DESC LIMIT 1`,
-    [metadata.authProfileId, timestamp, timestamp]
-  );
-  if (!session) return;
-  await persistWorkerDiscoveryState(
-    env,
-    String(session.id),
-    await requestDiscoveryContainer(env, control, String(session.id), "/storage-state")
-  );
-}
-
-export async function recordAutomaticReauthFailure(
-  env: BugsprayBindings,
-  profileId: string,
-  error: string
-) {
-  const profile = await first(env.DB, "SELECT reauth_failure_count FROM auth_profiles WHERE id = ?", [profileId]);
-  if (!profile) return;
-  const failures = Number(profile.reauth_failure_count || 0) + 1;
-  const blockedUntil = failures >= AUTOMATIC_REAUTH_FAILURE_LIMIT
-    ? new Date(Date.now() + AUTOMATIC_REAUTH_BLOCK_MS).toISOString()
-    : null;
-  await run(
-    env.DB,
-    `UPDATE auth_profiles
-     SET status = 'expired', error = ?, reauth_failure_count = ?, reauth_blocked_until = ?, updated_at = ?
-     WHERE id = ?`,
-    [error.slice(0, 2_000), failures, blockedUntil, nowIso(), profileId]
-  );
 }
 
 async function requireActiveDiscoverySession(env: BugsprayBindings, sessionId: string) {
@@ -2350,6 +2278,7 @@ export function createWorkerMcpApiRequest(
           }
           await wakeWorkerRunners(env);
         }
+        await cleanupDiscoveryAuthState(env, sessionId);
         return { stopped: true, sessionId };
       }
       if (method === "POST" && operation) {
@@ -2521,10 +2450,7 @@ export function createWorkerMcpApiRequest(
         loadUploads: (uploadedObjectKeys) =>
           mcpFindingUploads(env, body.inlineFiles, body.uploadIds, uploadedObjectKeys),
         validateAuthSelection: (requiresAuth, authProfileId) =>
-          validateWorkerAuthSelection(env, requiresAuth, authProfileId),
-        ...(discoveryControl ? {
-          prepareAuthState: (metadata) => persistActiveDiscoveryState(env, discoveryControl, metadata)
-        } : {})
+          validateWorkerAuthSelection(env, requiresAuth, authProfileId)
       });
     }
     if (method === "POST" && url.pathname === "/api/slack-retests") {
@@ -5871,6 +5797,87 @@ function registerInternalRunnerRoutes(
   })
   );
 
+  async function contextLease(job: RunnerJobRow, fence: unknown) {
+    if (job.kind !== "discovery") throw badRequest("Only discovery jobs initialize browser contexts.");
+    if (typeof fence !== "string" || !fence || fence.length > 255) throw badRequest("Invalid context fence.");
+    const lease = await first<DiscoveryContextLease>(env.DB, `SELECT * FROM auth_profile_context_leases
+      WHERE auth_profile_id = ? AND discovery_session_id = ? AND fence_token = ?`,
+    [String(job.auth_profile_id), job.id, fence]);
+    if (!lease) throw new HttpError(409, "Authentication context fence is no longer current.");
+    return lease;
+  }
+
+  app.post("/api/internal/repro-runs/:id/context-state/acquire", runnerAuth,
+    express.json({ limit: "1kb" }), asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      if (job.kind !== "discovery") throw badRequest("Only discovery jobs initialize browser contexts.");
+      const lease = await acquireDiscoveryContextLease(env.DB, String(job.auth_profile_id), job.id);
+      if (!lease) return res.status(409).set("Retry-After", "1").json({ error: "Authentication context initialization is busy." });
+      try {
+        const session = await getDiscoverySession(env, job.id);
+        const profile = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
+        if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
+        if (profile.reauth_blocked_until && String(profile.reauth_blocked_until) > nowIso()) {
+          throw new HttpError(429, `Automatic reauthentication is blocked until ${String(profile.reauth_blocked_until)}.`);
+        }
+        const automaticReauth = await readAutomaticReauth(env, profile);
+        if (!automaticReauth && !session.auth_state_object_key && await first(env.DB,
+          `SELECT 1 FROM discovery_sessions WHERE auth_profile_id = ? AND id != ? AND status IN ('starting', 'running')`,
+          [String(job.auth_profile_id), job.id])) {
+          throw new HttpError(409, "Independent sign-in is no longer available while another discovery is active.");
+        }
+        // New credential-backed browsers sign in independently instead of cloning refresh tokens.
+        const key = session.auth_state_object_key || (!automaticReauth ? profile.storage_state_object_key : null);
+        let storageState: Record<string, unknown> = { cookies: [], origins: [] };
+        if (key) {
+          const object = await env.ARTIFACTS.get(String(key));
+          if (!object) throw new HttpError(409, "Discovery authentication state is missing.");
+          storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await object.text());
+          validateStorageState(storageState);
+        } else if (!automaticReauth) {
+          throw new HttpError(409, "Authentication profile is not ready.");
+        }
+        return res.set("Cache-Control", "no-store").json({ fenceToken: lease.fence_token, storageState, automaticReauth });
+      } catch (error) {
+        await releaseDiscoveryContextLease(env.DB, lease);
+        throw error;
+      }
+    }));
+
+  app.post("/api/internal/repro-runs/:id/context-state/heartbeat", runnerAuth,
+    express.json({ limit: "1kb" }), asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      const lease = await contextLease(job, req.body?.fenceToken);
+      if (!await renewDiscoveryContextLease(env.DB, lease)) throw new HttpError(409, "Authentication context fence expired.");
+      res.set("Cache-Control", "no-store").json({ renewed: true });
+    }));
+
+  app.post("/api/internal/repro-runs/:id/context-state/complete", runnerAuth,
+    express.json({ limit: STORAGE_STATE_BODY_LIMIT }), asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      const lease = await contextLease(job, req.body?.fenceToken);
+      validateStorageState(req.body?.storageState);
+      try {
+        if (!await persistDiscoveryAuthState(env, job.id, lease.session_state_version, req.body.storageState, lease)) {
+          throw new HttpError(409, "Discovery authentication state changed or its context fence expired.");
+        }
+      } finally {
+        await releaseDiscoveryContextLease(env.DB, lease);
+      }
+      res.set("Cache-Control", "no-store").json({ completed: true });
+    }));
+
+  app.post("/api/internal/repro-runs/:id/context-state/fail", runnerAuth,
+    express.json({ limit: "24kb" }), asyncRoute(async (req, res) => {
+      const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
+      const lease = await contextLease(job, req.body?.fenceToken);
+      const error = typeof req.body?.error === "string" ? req.body.error.slice(0, 20_000) : "";
+      const failure = error.startsWith(AUTOMATIC_REAUTH_ERROR_PREFIX)
+        ? { error, failureLimit: AUTOMATIC_REAUTH_FAILURE_LIMIT, blockMs: AUTOMATIC_REAUTH_BLOCK_MS } : undefined;
+      if (!await failDiscoveryContextLease(env.DB, lease, failure)) throw new HttpError(409, "Authentication context fence expired.");
+      res.set("Cache-Control", "no-store").json({ failed: true });
+    }));
+
   app.get("/api/internal/repro-runs/:id/bundle", runnerAuth, asyncRoute(async (req, res) => {
     const job = (req as express.Request & { runnerJob: RunnerJobRow }).runnerJob;
     if (job.kind === "analyze_routes") {
@@ -5898,12 +5905,6 @@ function registerInternalRunnerRoutes(
     if (job.kind === "discovery") {
       const profileRow = await first(env.DB, "SELECT * FROM auth_profiles WHERE id = ?", [String(job.auth_profile_id)]);
       if (!profileRow) throw new HttpError(404, "Authentication profile no longer exists.");
-      let storageState: Record<string, unknown> = { cookies: [], origins: [] };
-      if (profileRow.storage_state_object_key) {
-        const stateObject = await env.ARTIFACTS.get(String(profileRow.storage_state_object_key));
-        if (!stateObject) throw new HttpError(409, "Authentication state object is missing.");
-        storageState = await decryptJson<Record<string, unknown>>(env.BUGSPRAY_DATA_KEY, await stateObject.text());
-      }
       const automaticReauth = await readAutomaticReauth(env, profileRow);
       if (!profileRow.storage_state_object_key && !automaticReauth) {
         throw new HttpError(409, "Authentication profile is not ready.");
@@ -5916,12 +5917,10 @@ function registerInternalRunnerRoutes(
         ? previewVerifyUrl(profileVerifyUrl, applicationOrigin) : profileVerifyUrl;
       return res.json({
         mode: "discovery",
-        storageState,
         loginUrl: String(profileRow.login_url),
         verifyUrl,
         authStateOrigin: new URL(profileVerifyUrl).origin,
-        allowedOrigin: applicationOrigin || new URL(profileVerifyUrl).origin,
-        automaticReauth
+        allowedOrigin: applicationOrigin || new URL(profileVerifyUrl).origin
       });
     }
     await run(env.DB, "UPDATE runner_jobs SET status = 'running' WHERE id = ? AND status != 'finished'", [job.id]);
@@ -6036,8 +6035,7 @@ function registerInternalRunnerRoutes(
       if (!profile) throw new HttpError(404, "Authentication profile no longer exists.");
       // A run rebased onto a preview receives a copy of the canonical session, so what comes back
       // also holds that preview's cookies. The shared profile is the durable session every other
-      // finding replays with, and it keeps only the state belonging to its own origin -- the same filter
-      // `persistWorkerDiscoveryState` applies for exactly the same reason.
+      // finding replays with, and it keeps only the state belonging to its own origin.
       const previewOrigin = reproPreviewOrigin(profile, runRow.verification_target_url
         ? String(runRow.verification_target_url)
         : null);

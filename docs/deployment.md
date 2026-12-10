@@ -147,3 +147,20 @@ Interactive MCP clients should use Settings-generated OAuth setup. Unattended cl
 Provider applications and callback URLs must belong to the operator's own deployment. Broker callbacks use `/oauth/linear/callback`, `/oauth/slack/callback` and `/oauth/github/callback`; direct Node callbacks are listed in [configuration](configuration.md). Complete tenant selections in Settings. No integration is required to browse a local inbox.
 
 Keep executable repros disabled until the [trust model](trust-model.md) is accepted. Containers are not a hostile-code security guarantee. Suite inventory/planning does not activate suite dispatch; see [CI handoff](suite-ci-handoff.md).
+
+## Discovery browser capacity
+
+Each hosted tenant admits at most three discovery browsers within its existing four-runner pool.
+Additional discovery requests remain queued (up to 100 live requests); clients keep their returned
+session ID and poll within their task deadline. Required PR replays retain priority on their profile.
+
+Profiles with automatic sign-in create independent browser sessions. A fenced per-profile lease
+serializes sign-in and context reopening, while each discovery owns its encrypted mutable state.
+Discoveries never replace the profile's canonical saved session. Profiles with only a saved session
+remain exclusive because Bugspray cannot establish independent logins for them. Providers that allow
+only one active login per account still require separate test accounts.
+
+Migration `0073_discovery_auth_contexts.sql`, the Worker callbacks and the runner image form one
+protocol change. Drain active discovery browsers before promoting the matching Worker and image;
+do not mix old runners with the new state-ownership contract. Terminal private state is deleted on
+stop/expiry, with scheduled orphan cleanup for interrupted deletions.

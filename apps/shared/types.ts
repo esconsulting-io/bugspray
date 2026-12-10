@@ -1,6 +1,7 @@
 export const RUNNER_TOKEN_TTL_SECONDS = 15 * 60;
 // Keep one of the five container slots free for teardown and deployment overlap.
 export const RUNNER_ACTIVE_LIMIT = 4;
+export const DISCOVERY_ACTIVE_LIMIT = 3;
 export const MCP_ACTIVITY_RECENT_LIMIT = 100;
 export const AGENT_FEEDBACK_RECENT_LIMIT = 100;
 export const MCP_SETTABLE_FINDING_STATUSES = ["open", "in_progress", "fixed", "dismissed", "duplicate"] as const;

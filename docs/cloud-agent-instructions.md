@@ -39,8 +39,11 @@ Start authenticated discovery with the selected profile ID. Preserve the exact `
 `start_authenticated_discovery` and pass that value unchanged in the `sessionId` argument to every
 discovery status, browser, evidence, and stop call; never substitute the profile ID. Poll until ready and
 wait for the application's relevant loading indicators and requests to reach a settled final state. Bound
-initial discovery polling to 60 seconds. If the session finishes or remains unready, stop it when possible,
-submit no finding, and report its status and error as a blocker.
+discovery polling by the assigned task deadline. A queued session is waiting for capacity; retain its ID
+and keep polling rather than starting another or borrowing a session. If it finishes or the task deadline
+is reached, stop it when possible, submit no finding, and report its status and error as a blocker.
+Stop your discovery browser before waiting for canonical finding validations; each validation uses its
+own browser and must not adopt another discovery run's mutable authentication state.
 
 After each completed workflow, checkpoint with `record_surface_coverage` using that session ID,
 a stable route template such as `/accounts/:id`, a stable `workflowKey`, and a readable `workflowLabel`.
