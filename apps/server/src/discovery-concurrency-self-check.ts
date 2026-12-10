@@ -226,12 +226,15 @@ try {
     assert.deepEqual(await state(id), sessionState(results[0] ? "left" : "right"));
   });
   await check("duplicate failure callbacks increment shared login backoff once", async () => {
+    assert.equal(database.prepare("SELECT status FROM auth_profiles WHERE id = 'automatic'").get()!.status, "ready");
     const lease = await acquireDiscoveryContextLease(db, "automatic", sessions[1].id);
     assert.ok(lease);
     const failure = { error: "Automatic reauthentication failed: fixture", failureLimit: 3, blockMs: 60_000 };
     const result = await Promise.all([releaseDiscoveryContextLease(db, lease, failure), releaseDiscoveryContextLease(competingDb, lease, failure)]);
     assert.equal(result.filter(Boolean).length, 1);
     assert.equal(database.prepare("SELECT reauth_failure_count FROM auth_profiles WHERE id = 'automatic'").get()!.reauth_failure_count, 1);
+    assert.equal(database.prepare("SELECT status FROM auth_profiles WHERE id = 'automatic'").get()!.status, "ready",
+      "a private sign-in failure cannot invalidate the canonical session used by reporting and retests");
   });
   await check("successful initialization resets consecutive login failures", async () => {
     const id = sessions[1].id;
@@ -240,6 +243,23 @@ try {
       fenceToken: lease.fenceToken, storageState: sessionState("recovered")
     })).status, 200);
     assert.equal(database.prepare("SELECT reauth_failure_count FROM auth_profiles WHERE id = 'automatic'").get()!.reauth_failure_count, 0);
+  });
+  await check("private failure and recovery preserve an already-expired canonical profile", async () => {
+    database.prepare("UPDATE auth_profiles SET status = 'expired' WHERE id = 'automatic'").run();
+    const id = sessions[1].id;
+    const acquire = async () => await (await callback(id, "context-state/acquire", {})).json() as { fenceToken: string };
+    const failed = await acquire();
+    assert.equal((await callback(id, "context-state/fail", {
+      fenceToken: failed.fenceToken, error: "Automatic reauthentication failed: fixture"
+    })).status, 200);
+    assert.equal(database.prepare("SELECT status FROM auth_profiles WHERE id = 'automatic'").get()!.status, "expired");
+    const recovered = await acquire();
+    assert.equal((await callback(id, "context-state/complete", {
+      fenceToken: recovered.fenceToken, storageState: sessionState("private-recovery")
+    })).status, 200);
+    assert.equal(database.prepare("SELECT status FROM auth_profiles WHERE id = 'automatic'").get()!.status, "expired",
+      "private recovery cannot certify the independent canonical session");
+    database.prepare("UPDATE auth_profiles SET status = 'ready' WHERE id = 'automatic'").run();
   });
   await check("credential revocation and login backoff fail closed after admission", async () => {
     const credentials = database.prepare("SELECT automatic_reauth_credentials FROM auth_profiles WHERE id = 'automatic'").get()!.automatic_reauth_credentials;

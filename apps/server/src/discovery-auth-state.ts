@@ -65,7 +65,7 @@ export async function renewDiscoveryContextLease(
   return Number(result.meta.changes || 0) > 0;
 }
 
-/** Consume the caller's live fence and optional sign-in failure exactly once, preserving successors. */
+/** Consume the live fence once; private sign-in failures update backoff, not canonical auth validity. */
 export async function releaseDiscoveryContextLease(
   db: D1Database,
   lease: DiscoveryContextLease,
@@ -73,7 +73,7 @@ export async function releaseDiscoveryContextLease(
 ) {
   const now = Date.now();
   const updates = failure ? [statement(db, `UPDATE auth_profiles
-    SET status = 'expired', error = ?, reauth_failure_count = reauth_failure_count + 1,
+    SET error = ?, reauth_failure_count = reauth_failure_count + 1,
       reauth_blocked_until = CASE WHEN reauth_failure_count + 1 >= ? THEN ? ELSE NULL END,
       updated_at = ? WHERE id = ? AND ${currentLeaseSql()}`,
   [failure.error, failure.failureLimit, new Date(now + failure.blockMs).toISOString(),
