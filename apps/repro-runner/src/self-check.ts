@@ -11,6 +11,7 @@ import {
   REPRO_VIDEO_CONFIG,
   artifactForFile,
   decorateReproScript,
+  describeDiscoverySignInFailure,
   discoveryNavigationAllowed,
   discoveryContextSeed,
   enforceOutputCaps,
@@ -40,6 +41,13 @@ const CHILD_PROCESS_TIMEOUT_MS = 500;
 const CHILD_PROCESS_MAX_BUFFER_BYTES = 1024 * 1024;
 const CHILD_PROCESS_MAX_ELAPSED_MS = 5_000;
 const EXPECTED_FINAL_HOLD_DURATION_MS = 3_000;
+
+assert.equal(describeDiscoverySignInFailure({
+  message: "The sign-in form disappeared.",
+  pageUrl: "https://secret-user:secret-password@idp.example.test/private-path?code=secret-code#secret-fragment",
+  signInComplete: true
+}), "The sign-in form disappeared. [sign-in context: origin=https://idp.example.test; completed=true]",
+"discovery authentication diagnostics preserve the error without exposing sensitive URL components");
 
 const repro = parseBundle({
   findingId: "finding-1",
