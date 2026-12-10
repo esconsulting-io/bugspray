@@ -529,6 +529,9 @@ assert.ok(Date.now() - childProcessStartedAt < CHILD_PROCESS_MAX_ELAPSED_MS);
 const credentialPostHosts: string[] = [];
 const authServerHandler = (request: IncomingMessage, response: ServerResponse) => {
   const sessionCookie = "session=valid";
+  const route = new URL(request.url || "/", "http://localhost");
+  const raceStage = route.searchParams.get("stage") || "submit";
+  const raceQuery = `?stage=${raceStage}`;
   if (request.url === "/denied-preview") {
     response.writeHead(403, { "Content-Type": "text/html" });
     response.end("<h1>Access denied</h1>");
@@ -543,11 +546,14 @@ const authServerHandler = (request: IncomingMessage, response: ServerResponse) =
     response.end('<script>fetch("/unavailable-api").catch(() => location.href = "/login")</script>');
     return;
   }
-  if (request.url === "/delayed-settings") {
+  if (request.url === "/delayed-settings" || route.pathname === "/navigation-race-settings") {
+    const redirect = route.pathname === "/delayed-settings"
+      ? 'setTimeout(() => location.href = "/delayed-login", 700)'
+      : `location.href = "/navigation-race-login${raceQuery}"`;
     response.setHeader("Content-Type", "text/html");
     response.end(request.headers.cookie?.includes(sessionCookie)
       ? "<h1>Settings</h1>"
-      : '<script>setTimeout(() => location.href = "/delayed-login", 700)</script>');
+      : `<script>${redirect}</script>`);
     return;
   }
   if (request.url === "/delayed-login" && request.method !== "POST") {
@@ -574,25 +580,22 @@ const authServerHandler = (request: IncomingMessage, response: ServerResponse) =
     response.end('<form method="post"><input type="email" name="email"><input type="password" name="password"><button type="submit">Sign in</button></form>');
     return;
   }
-  if (request.url === "/navigation-race-settings") {
-    response.setHeader("Content-Type", "text/html");
-    response.end(request.headers.cookie?.includes(sessionCookie)
-      ? "<h1>Settings</h1>"
-      : '<script>location.href = "/navigation-race-login"</script>');
-    return;
-  }
-  if (request.url === "/navigation-race-complete") {
+  if (route.pathname === "/navigation-race-complete") {
     response.writeHead(302, {
       "Set-Cookie": `${sessionCookie}; Path=/; HttpOnly`,
-      Location: "/navigation-race-settings"
+      Location: `/navigation-race-settings${raceQuery}`
     }).end();
     return;
   }
-  if (request.url === "/navigation-race-login") {
+  if (route.pathname === "/navigation-race-login") {
     response.setHeader("Content-Type", "text/html");
-    response.end(`<form>
-      <input type="email" name="email">
-      <input type="password" name="password" oninput="setTimeout(() => location.href = '/navigation-race-complete', 50)">
+    const complete = `location.href = '/navigation-race-complete${raceQuery}'`;
+    const onInput = `setTimeout(() => ${complete}, 50)`;
+    response.end(raceStage === "chooser"
+      ? `<button onclick="${complete}">Continue with Email</button>`
+      : `<form>
+      <input type="email" name="email" ${raceStage === "email" ? `oninput="${onInput}"` : ""}>
+      <input type="password" name="password" ${raceStage === "email" ? "disabled" : `oninput="${onInput}"`}>
       <button disabled type="submit">Sign in</button>
     </form>`);
     return;
@@ -698,14 +701,16 @@ try {
     verifyUrl: `${baseUrl}/delayed-settings`,
   });
   assert.equal(delayedResult.valid, true, delayedResult.error || undefined);
-  const navigationRaceResult = await validateAuthInChild({
-    ...normalAuthInput,
-    loginUrl: `${baseUrl}/navigation-race-login`,
-    verifyUrl: `${baseUrl}/navigation-race-settings`,
-    timeoutSeconds: 2
-  });
-  assert.equal(navigationRaceResult.valid, true, navigationRaceResult.error || undefined);
-  assert.equal(navigationRaceResult.reauthenticated, true);
+  for (const stage of ["submit", "email", "chooser"]) {
+    const navigationRaceResult = await validateAuthInChild({
+      ...normalAuthInput,
+      loginUrl: `${baseUrl}/navigation-race-login?stage=${stage}`,
+      verifyUrl: `${baseUrl}/navigation-race-settings?stage=${stage}`,
+      timeoutSeconds: 2
+    });
+    assert.equal(navigationRaceResult.valid, true, `${stage}: ${navigationRaceResult.error || "invalid session"}`);
+    assert.equal(navigationRaceResult.reauthenticated, true);
+  }
   const outageResult = await validateAuthInChild({
     ...normalAuthInput,
     verifyUrl: `${baseUrl}/outage-settings`,
