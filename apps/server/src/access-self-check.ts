@@ -16,6 +16,7 @@ import {
   requestHasReadAccess
 } from "./access.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
+import { TenantMembershipRequiredError } from "./cloudflare-access.js";
 import { availablePort, jsonRequest, startTestServer, waitForServer } from "./self-check-utils.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
@@ -446,7 +447,11 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
     apiToken,
     publicOrigin: "https://tenant.bugspray.io",
     secureCookie: true,
+    workspaceName: "Example workspace",
+    workspaceDomain: "bugspray.io",
     accessJwtVerifier: async (assertion) => {
+      if (assertion === "verified-nonmember") throw new TenantMembershipRequiredError("outsider@example.com");
+      if (assertion === "membership-store-unavailable") throw new Error("Membership lookup failed");
       if (assertion !== "valid-access-jwt") throw new Error("invalid assertion");
       return { id: "user-1", email: "owner@example.com", name: "Tenant Owner" };
     }
@@ -472,6 +477,7 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
   app.post("/access/session", cloudflareAccess.login);
   app.delete("/access/session", cloudflareAccess.logout);
   app.patch("/access/settings", cloudflareAccess.requireApiAccess, (_req, res) => res.json({ ok: true }));
+  app.get("/access/human", cloudflareAccess.requireHumanAccess, (_req, res) => res.json({ ok: true }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -542,6 +548,29 @@ async function verifyServiceTokenMiddleware(apiToken: string) {
       authMode: "cloudflare-access",
       user: { email: "owner@example.com", name: "Tenant Owner" }
     });
+    for (const assertion of ["verified-nonmember", "invalid-access-jwt", "membership-store-unavailable", ""]) {
+      const headers = {
+        "Cf-Access-Jwt-Assertion": assertion,
+        "Cf-Access-Authenticated-User-Email": "unverified@example.com"
+      };
+      const sessionResponse: Response = await fetch(`http://127.0.0.1:${address.port}/access/session`, { headers });
+      assert.equal(sessionResponse.headers.get("cache-control"), "no-store");
+      assert.deepEqual(await sessionResponse.json(), {
+        accessControl: true,
+        authenticated: false,
+        authMode: "cloudflare-access",
+        user: null,
+        recovery: {
+          email: assertion === "verified-nonmember" ? "outsider@example.com" : null,
+          workspaceName: "Example workspace",
+          workspaceDomain: "bugspray.io"
+        }
+      }, `only a verified membership rejection can expose an email: ${assertion || "missing assertion"}`);
+      assert.equal((await fetch(`http://127.0.0.1:${address.port}/access/settings`, {
+        method: "PATCH", headers: { ...headers, Origin: "https://tenant.bugspray.io" }
+      })).status, 401);
+      assert.equal((await fetch(`http://127.0.0.1:${address.port}/access/human`, { headers })).status, 401);
+    }
     await responseJson(`http://127.0.0.1:${address.port}/access/session`, jsonRequest("POST", {
       password: "not-used"
     }), 409);

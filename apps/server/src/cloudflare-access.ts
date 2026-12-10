@@ -9,6 +9,14 @@ export type AccessIdentity = {
 
 export type AccessJwtVerifier = (assertion: string) => Promise<AccessIdentity>;
 
+/** Carries an already verified email when the account has no membership in this tenant. */
+export class TenantMembershipRequiredError extends Error {
+  constructor(readonly email: string) {
+    super("The Cloudflare Access identity is not a member of this bugspray tenant.");
+    this.name = "TenantMembershipRequiredError";
+  }
+}
+
 export function createCloudflareAccessVerifier(
   teamDomain: string,
   audience: string,

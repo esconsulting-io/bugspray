@@ -174,7 +174,13 @@ await assert.rejects(() => resolveTenantMember(bindings, {
   id: "access-outsider",
   email: "outsider@example.com",
   name: null
-}), /not a member/);
+}), (error: unknown) => {
+  assert.ok(error instanceof Error);
+  assert.match(error.message, /not a member/);
+  assert.equal((error as Error & { email: string }).email, "outsider@example.com",
+    "membership rejection retains the already verified email for sign-in recovery");
+  return true;
+});
 database.prepare(
   "INSERT INTO tenant_memberships (email, role, created_at, updated_at) VALUES (?, 'reviewer', ?, ?)"
 ).run("reviewer@example.com", new Date().toISOString(), new Date().toISOString());
