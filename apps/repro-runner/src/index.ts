@@ -1246,6 +1246,7 @@ function authenticationFailureSummary(error: string | null) {
     : "Authentication state is invalid.";
 }
 
+/** Accept completed sign-in navigation even when it replaces a form control during an action. */
 async function automaticReauthenticatePage(
   page: Page,
   input: Pick<AuthChildInput, "loginUrl" | "verifyUrl" | "authStateOrigin" | "automaticReauth">,
@@ -1283,35 +1284,35 @@ async function automaticReauthenticatePage(
       'input[autocomplete="current-password"]:visible'
     ].join(", ")).first();
     const fields = username.or(password).first();
-    await continueWithEmail.or(fields).first().waitFor({ state: "visible", timeout: navigationTimeoutMs }).catch(() => {
-      throw new Error("The sign-in page did not expose a supported email/password form.");
-    });
-    if (await continueWithEmail.isVisible().catch(() => false)) {
-      await continueWithEmail.click();
-      await fields.waitFor({ state: "visible", timeout: navigationTimeoutMs }).catch(() => {
+    let interactionError: unknown;
+    try {
+      await continueWithEmail.or(fields).first().waitFor({ state: "visible", timeout: navigationTimeoutMs }).catch(() => {
         throw new Error("The sign-in page did not expose a supported email/password form.");
       });
-    }
+      if (await continueWithEmail.isVisible().catch(() => false)) {
+        await continueWithEmail.click();
+        await fields.waitFor({ state: "visible", timeout: navigationTimeoutMs }).catch(() => {
+          throw new Error("The sign-in page did not expose a supported email/password form.");
+        });
+      }
 
-    const hasUsername = await username.isVisible().catch(() => false);
-    const hasPassword = await password.isVisible().catch(() => false);
-    if (!hasUsername && !hasPassword) {
-      throw new Error("The sign-in page did not expose a supported email/password form.");
-    }
-    if (hasUsername) await username.fill(credentials.username);
-    if (hasPassword) await password.fill(credentials.password);
+      const hasUsername = await username.isVisible().catch(() => false);
+      const hasPassword = await password.isVisible().catch(() => false);
+      if (!hasUsername && !hasPassword) {
+        throw new Error("The sign-in page did not expose a supported email/password form.");
+      }
+      if (hasUsername) await username.fill(credentials.username);
+      if (hasPassword) await password.fill(credentials.password);
 
-    const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
-    let submitError: unknown;
-    try {
+      const submit = page.locator('button[type="submit"]:visible, input[type="submit"]:visible').first();
       if (await submit.isVisible().catch(() => false)) await submit.click({ noWaitAfter: true });
       else await (hasPassword ? password : username).press("Enter", { noWaitAfter: true });
     } catch (error) {
-      submitError = error;
+      interactionError = error;
     }
     await settleAuthPage(page);
-    if (submitError && !signInCompletedPage(page, input.loginUrl, input.verifyUrl, input.authStateOrigin)) {
-      throw submitError;
+    if (interactionError && !signInCompletedPage(page, input.loginUrl, input.verifyUrl, input.authStateOrigin)) {
+      throw interactionError;
     }
   }
 
