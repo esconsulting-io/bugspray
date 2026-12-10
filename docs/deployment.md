@@ -156,6 +156,7 @@ session ID and poll within their task deadline. Required PR replays retain prior
 
 Profiles with automatic sign-in create independent browser sessions. A fenced per-profile lease
 serializes sign-in and context reopening, while each discovery owns its encrypted mutable state.
+Runner callback tokens expire at the discovery's fixed hard deadline; idle/terminal owners cannot initialize contexts.
 Discoveries never replace the profile's canonical saved session. Profiles with only a saved session
 remain exclusive because Bugspray cannot establish independent logins for them. Providers that allow
 only one active login per account still require separate test accounts.

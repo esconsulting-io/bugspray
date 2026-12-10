@@ -4,6 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { mock } from "node:test";
 import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { claimRunnerSlot, decryptJson, encryptJson, hashToken, type BugsprayBindings, type RunnerQueueMessage } from "./cloudflare-storage.js";
 import {
@@ -155,6 +156,27 @@ try {
     assert.deepEqual(await state(sessions[1].id), sessionState("1"));
     const key = String(database.prepare("SELECT storage_state_object_key FROM auth_profiles WHERE id = 'automatic'").get()!.storage_state_object_key);
     assert.deepEqual(await decryptJson(env.BUGSPRAY_DATA_KEY, await (await artifacts.get(key))!.text()), canonical);
+  });
+  await check("active discoveries can reopen their context after the initial runner token deadline", async () => {
+    const now = Date.now();
+    mock.timers.enable({ apis: ["Date"], now });
+    try {
+      mock.timers.setTime(now + 14 * 60_000);
+      await api(`/discovery-sessions/${sessions[0].id}/action`, {
+        method: "POST", body: JSON.stringify({ action: "snapshot" })
+      });
+      mock.timers.setTime(now + 16 * 60_000);
+      const response = await callback(sessions[0].id, "context-state/acquire", {});
+      assert.equal(response.status, 200, "ongoing browser activity must support later fenced recording restarts");
+      const lease = await response.json() as { fenceToken: string };
+      assert.equal((await callback(sessions[0].id, "context-state/fail", { fenceToken: lease.fenceToken })).status, 200);
+      mock.timers.setTime(now + 30 * 60_000);
+      assert.equal((await callback(sessions[0].id, "context-state/acquire", {})).status, 409, "a live token must not revive an idle-expired browser");
+      mock.timers.setTime(Date.parse(String(row(sessions[0].id).hard_expires_at)) + 1);
+      assert.equal((await callback(sessions[0].id, "context-state/acquire", {})).status, 401);
+    } finally {
+      mock.timers.reset();
+    }
   });
   await check("exclusive profile authentication still waits for active discoveries", async () => {
     database.prepare(`INSERT INTO runner_jobs (id, kind, auth_profile_id, status, token_hash, token_expires_at, created_at)
