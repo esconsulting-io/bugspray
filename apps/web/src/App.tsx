@@ -34,7 +34,6 @@ import {
   type FindingSeverityLevel
 } from "@shared/severity";
 import {
-  BugOff,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -103,6 +102,9 @@ import { AgentHandoffMenu } from "./components/agent-handoff-menu";
 import { McpSetupCard } from "./components/mcp-setup-card";
 import { FindingCollaborationCard } from "./components/finding-collaboration-card";
 import { TenantAccessCard } from "./components/tenant-access-card";
+import { AccessRecoveryScreen } from "./components/access-recovery";
+import { SignInCard } from "./components/sign-in-card";
+import type { AccessRecovery } from "@shared/access";
 import { CardDescription, Badge, Button, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, TextArea, MenuSelect, Toggle, Metric, Skeleton, Table, cn } from "./components/ui";
 import { MergeRiskSettingsCard } from "./merge-risk-settings";
 import { activeReproStepIndex, formatVideoTime } from "@shared/video";
@@ -148,6 +150,7 @@ type Session = {
   accessControl: boolean;
   authenticated: boolean;
   authMode?: "cloudflare-access";
+  recovery?: AccessRecovery;
   user?: { email: string; name: string | null; role?: TenantRole } | null;
 };
 type EvidenceGroup = { id: string; artifacts: Artifact[]; run: ReproRun | null; timestamp: string };
@@ -183,7 +186,7 @@ function App() {
     return <div role="status" aria-live="polite" className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading bugspray…</div>;
   }
   if (!session.authenticated) {
-    return <LoginPage authMode={session.authMode} onAuthenticated={() => setSession({ ...session, authenticated: true })} />;
+    return <LoginPage authMode={session.authMode} recovery={session.recovery} onAuthenticated={() => setSession({ ...session, authenticated: true })} />;
   }
   if (oauthReturn) return <OAuthReturn target={oauthReturn} />;
   return <AuthenticatedApp
@@ -279,9 +282,11 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
 
 function LoginPage({
   authMode,
+  recovery,
   onAuthenticated
 }: {
   authMode?: "cloudflare-access";
+  recovery?: AccessRecovery;
   onAuthenticated: () => void;
 }) {
   const [password, setPassword] = useState("");
@@ -310,52 +315,28 @@ function LoginPage({
   }
 
   if (authMode === "cloudflare-access") {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-        <Card className="w-full max-w-sm">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-lg">
-              <BugOff aria-hidden="true" className="h-6 w-6 text-red-600" /> bugspray
-            </CardTitle>
-            <CardDescription className="pt-1 text-sm text-slate-600">Cloudflare Access did not provide an authorized tenant identity.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Button className="w-full" onClick={() => window.location.reload()}>Try sign-in again</Button>
-          </CardContent>
-        </Card>
-      </main>
-    );
+    return <AccessRecoveryScreen recovery={recovery} />;
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-lg">
-            <BugOff className="h-6 w-6 text-red-600" /> bugspray
-          </CardTitle>
-          <CardDescription className="pt-1 text-sm text-slate-600">Sign in to review findings and manage repro sessions.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form className="space-y-4" onSubmit={(event) => void submit(event)}>
-            <label className="block space-y-2">
-              <span className="block text-sm font-medium text-slate-700">Password</span>
-              <Input
-                autoFocus
-                autoComplete="current-password"
-                type="password"
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-              />
-            </label>
-            {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-            <Button className="w-full" type="submit" disabled={busy || !password}>
-              {busy ? "Signing in…" : "Sign in"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-    </main>
+    <SignInCard description="Sign in to review findings and manage repro sessions.">
+      <form className="space-y-4" onSubmit={(event) => void submit(event)}>
+        <label className="block space-y-2">
+          <span className="block text-sm font-medium text-slate-700">Password</span>
+          <Input
+            autoFocus
+            autoComplete="current-password"
+            type="password"
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </label>
+        {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+        <Button className="w-full" type="submit" disabled={busy || !password}>
+          {busy ? "Signing in…" : "Sign in"}
+        </Button>
+      </form>
+    </SignInCard>
   );
 }
 

@@ -3,7 +3,8 @@ import { isCatalogBatchRead } from "../../shared/catalog-retrieval.js";
 import crypto from "node:crypto";
 import type express from "express";
 import { isSameOriginFormSubmission } from "../../shared/form-submission.js";
-import type { AccessIdentity, AccessJwtVerifier } from "./cloudflare-access.js";
+import type { AccessRecovery } from "../../shared/access.js";
+import { TenantMembershipRequiredError, type AccessIdentity, type AccessJwtVerifier } from "./cloudflare-access.js";
 
 const COOKIE_NAME = "bugspray_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -21,6 +22,8 @@ type AccessOptions = {
   publicOrigin: string;
   secureCookie: boolean;
   accessJwtVerifier?: AccessJwtVerifier;
+  workspaceName?: string;
+  workspaceDomain?: string;
   authorizeIdentity?: (identity: AccessIdentity, req: express.Request) => boolean | Promise<boolean>;
   serviceTokenVerifier?: ServiceTokenVerifier;
   loginFailureStore?: LoginFailureStore;
@@ -52,7 +55,7 @@ export async function requestHasReadAccess(
     hasApiTokenValue(request.headers.get("authorization") || "", apiToken) ||
     Boolean(token && await serviceTokenVerifier?.(token, request.method, new URL(request.url).pathname)) ||
     (!accessJwtVerifier && hasSessionValue(request.headers.get("cookie") || "", adminPassword, apiToken)) ||
-    Boolean(await accessIdentity(request.headers.get("cf-access-jwt-assertion"), accessJwtVerifier))
+    Boolean((await accessSession(request.headers.get("cf-access-jwt-assertion"), accessJwtVerifier)).identity)
   );
 }
 
@@ -75,13 +78,20 @@ export function createAccessControl(options: AccessOptions) {
   const failureStore = options.loginFailureStore || localFailureStore;
 
   async function sessionStatus(req: express.Request, res: express.Response) {
-    const identity = await humanIdentity(req);
+    const session = await humanSession(req);
+    const { identity } = session;
+    res.setHeader("Cache-Control", "no-store");
     res.json({
       accessControl: options.enabled,
       authenticated: !options.enabled || Boolean(identity) || hasApiToken(req),
       ...(options.accessJwtVerifier ? {
         authMode: "cloudflare-access",
-        user: identity ? { email: identity.email, name: identity.name, role: identity.role } : null
+        user: identity ? { email: identity.email, name: identity.name, role: identity.role } : null,
+        ...(!identity ? { recovery: {
+          email: session.deniedEmail || null,
+          workspaceName: options.workspaceName || null,
+          workspaceDomain: options.workspaceDomain || null
+        } satisfies AccessRecovery } : {})
       } : {})
     });
   }
@@ -225,10 +235,14 @@ export function createAccessControl(options: AccessOptions) {
   }
 
   async function humanIdentity(req: express.Request): Promise<AccessIdentity | null> {
+    return (await humanSession(req)).identity;
+  }
+
+  async function humanSession(req: express.Request): Promise<HumanSession> {
     if (options.accessJwtVerifier) {
-      return accessIdentity(req.header("cf-access-jwt-assertion"), options.accessJwtVerifier);
+      return accessSession(req.header("cf-access-jwt-assertion"), options.accessJwtVerifier);
     }
-    return hasSession(req) ? { id: "password-admin", email: "", name: null } : null;
+    return { identity: hasSession(req) ? { id: "password-admin", email: "", name: null } : null };
   }
 
   function sign(expiresAt: number) {
@@ -244,12 +258,17 @@ export function createAccessControl(options: AccessOptions) {
   return { login, logout, requireApiAccess, requireHumanAccess, requireServiceToken, sessionStatus, hasServiceCredential };
 }
 
-async function accessIdentity(assertion: string | null | undefined, verifier: AccessJwtVerifier | undefined) {
-  if (!assertion || !verifier) return null;
+type HumanSession = { identity: AccessIdentity | null; deniedEmail?: string };
+
+async function accessSession(assertion: string | null | undefined, verifier: AccessJwtVerifier | undefined): Promise<HumanSession> {
+  if (!assertion || !verifier) return { identity: null };
   try {
-    return await verifier(assertion);
-  } catch {
-    return null;
+    return { identity: await verifier(assertion) };
+  } catch (error) {
+    return {
+      identity: null,
+      ...(error instanceof TenantMembershipRequiredError ? { deniedEmail: error.email } : {})
+    };
   }
 }
 

@@ -97,6 +97,7 @@ import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
 import {
   createCloudflareAccessVerifier,
+  TenantMembershipRequiredError,
   type AccessIdentity,
   type AccessJwtVerifier
 } from "./cloudflare-access.js";
@@ -796,6 +797,8 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   const accessControl = createAccessControl({
     enabled: true,
     accessJwtVerifier: accessVerifier(env),
+    workspaceName: tenant.name,
+    workspaceDomain: new URL(tenant.publicOrigin).hostname === `${tenant.id}.bugspray.io` ? "bugspray.io" : undefined,
     authorizeIdentity: tenant.humanAuthMode === "cloudflare-access"
       ? (identity, req) => Boolean(identity.role) && tenantRoleAllowsRequest(
           identity.role!,
@@ -1254,7 +1257,7 @@ export async function resolveTenantMember(env: BugsprayBindings, identity: Acces
     row = await first(env.DB, "SELECT role FROM tenant_memberships WHERE email = ? COLLATE NOCASE", [identity.email]);
   }
   const role = String(row?.role || "");
-  if (!isTenantRole(role)) throw new Error("The Cloudflare Access identity is not a member of this bugspray tenant.");
+  if (!isTenantRole(role)) throw new TenantMembershipRequiredError(identity.email);
   return { ...identity, role };
 }
 
