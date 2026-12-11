@@ -41,6 +41,14 @@ export function registerDiscoveryControlTools(
       description: definition.description,
       annotations: { readOnlyHint: definition.readOnly, destructiveHint: false, openWorldHint: true },
       inputSchema: z.object({ sessionId: z.string().trim().min(1), ...definition.fields }).strict()
-    }, async ({ sessionId, ...input }) => catalogMcpCall(() => action(sessionId, { action: definition.action, ...input })));
+    }, async ({ sessionId, ...input }) => catalogMcpCall(() => {
+      const body: Record<string, unknown> = { action: definition.action, ...input };
+      if (definition.action === "upload_files") {
+        // JSON can expand text sixfold; base64 keeps every accepted 5-MiB payload below the proxy cap.
+        body.files = discoveryFilesSchema.parse(body.files).map(file => ({ ...file, encoding: "base64",
+          content: file.encoding === "base64" ? file.content : Buffer.from(file.content, "utf8").toString("base64") }));
+      }
+      return action(sessionId, body);
+    }));
   }
 }
