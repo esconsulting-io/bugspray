@@ -18,6 +18,10 @@ for (const value of ["../accounts.csv", "accounts\u0000.csv", "folder/accounts.c
   assert.equal(discoveryFilesSchema.safeParse([{ name: value, mimeType: "text/csv", content: "" }]).success, false);
 }
 assert.equal(discoveryFilesSchema.safeParse([{ name: "data.bin", mimeType: "application/octet-stream", content: "%%%=", encoding: "base64" }]).success, false);
+const maximumBinary = Buffer.alloc(MAX_DISCOVERY_UPLOAD_BYTES).toString("base64");
+assert.equal(discoveryFilesSchema.parse([{ name: "limit.bin", mimeType: "application/octet-stream", content: maximumBinary, encoding: "base64" }])[0].content, maximumBinary);
+assert.equal(discoveryFilesSchema.safeParse([{ name: "invalid.bin", mimeType: "application/octet-stream", content: maximumBinary.slice(0, -1) + "!", encoding: "base64" }]).success, false);
+assert.equal(discoveryFilesSchema.safeParse([{ name: "truncated.bin", mimeType: "application/octet-stream", content: "AA=", encoding: "base64" }]).success, false);
 assert.equal(discoveryFilesSchema.safeParse([{ name: "large.txt", mimeType: "text/plain", content: "é".repeat(MAX_DISCOVERY_UPLOAD_BYTES) }]).success, false);
 assert.equal(discoveryEnvironmentSchema.safeParse({ timezoneId: "not/a/timezone" }).success, false);
 assert.equal(discoveryEnvironmentSchema.safeParse({ viewport: { width: 10, height: 720 } }).success, false);

@@ -40,7 +40,7 @@ export function discoveryContextOptions(environment: DiscoveryEnvironment) {
   };
 }
 
-const base64Pattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const base64Pattern = /^[A-Za-z0-9+/]*={0,2}$/;
 
 export const discoveryFileSchema = z.object({
   name: z.string().min(1).max(200).refine(value => !/[\\/\x00-\x1f\x7f]/.test(value) && ![".", ".."].includes(value), "Use a filename without a directory or control characters."),
@@ -48,7 +48,7 @@ export const discoveryFileSchema = z.object({
   content: z.string().max(Math.ceil(MAX_DISCOVERY_UPLOAD_BYTES / 3) * 4),
   encoding: z.enum(["utf8", "base64"]).default("utf8")
 }).strict().superRefine((file, context) => {
-  if (file.encoding === "base64" && !base64Pattern.test(file.content)) {
+  if (file.encoding === "base64" && (file.content.length % 4 !== 0 || !base64Pattern.test(file.content))) {
     context.addIssue({ code: "custom", path: ["content"], message: "content must be valid padded base64." });
   }
   if (discoveryFileSize(file) > MAX_DISCOVERY_UPLOAD_BYTES) {
