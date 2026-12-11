@@ -6,6 +6,14 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { analyzeCheckoutRouteImpact } from "../../server/src/route-impact.js";
+import {
+  MAX_DISCOVERY_ACTION_BYTES,
+  discoveryContextOptions,
+  discoveryEnvironmentSchema,
+  discoveryFilesSchema,
+  type DiscoveryEnvironment
+} from "../../shared/discovery-controls.js";
+import { DiscoveryDownloads } from "./discovery-files.js";
 
 const execFileAsync = promisify(execFile);
 const scriptOutcomes = new Set(["reproduced", "not_reproduced", "inconclusive"]);
@@ -1474,7 +1482,7 @@ type DiscoveryLocator = {
 type DiscoveryPosition = { x: number; y: number };
 
 type DiscoveryAction = {
-  action: "snapshot" | "navigate" | "click" | "drag" | "fill" | "press" | "select" | "check" | "console" | "network";
+  action: "snapshot" | "navigate" | "click" | "drag" | "fill" | "press" | "select" | "check" | "console" | "network" | "environment" | "tap" | "upload_files" | "downloads" | "read_download";
   url?: string;
   locator?: DiscoveryLocator;
   source?: DiscoveryLocator;
@@ -1484,23 +1492,30 @@ type DiscoveryAction = {
   value?: string;
   values?: string[];
   checked?: boolean;
+  environment?: unknown;
+  files?: unknown;
+  downloadId?: string;
+  offset?: number;
+  maxBytes?: number;
+  encoding?: "utf8" | "base64";
+  viaChooser?: boolean;
 };
 
 function parseDiscoveryAction(value: unknown): DiscoveryAction {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Action body must be an object.");
   const input = value as Record<string, unknown>;
-  const supported = new Set(["snapshot", "navigate", "click", "drag", "fill", "press", "select", "check", "console", "network"]);
+  const supported = new Set(["snapshot", "navigate", "click", "drag", "fill", "press", "select", "check", "console", "network", "environment", "tap", "upload_files", "downloads", "read_download"]);
   if (typeof input.action !== "string" || !supported.has(input.action)) throw new Error("Unsupported browser action.");
   return input as DiscoveryAction;
 }
 
-async function readJsonBody(request: IncomingMessage) {
+async function readJsonBody(request: IncomingMessage, maxBytes = 64 * 1024) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
-    if (size > 64 * 1024) throw new Error("Request body exceeds 64 KiB.");
+    if (size > maxBytes) throw new Error(`Request body exceeds ${maxBytes} bytes.`);
     chunks.push(bytes);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
@@ -1596,11 +1611,14 @@ export async function runWithDiscoveryContextState<T>(
   }
 }
 
-async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: DiscoveryContextStateClient) {
+/** Serve one isolated authenticated browser until the runner receives its shutdown signal. */
+export async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: DiscoveryContextStateClient) {
   const allowedOrigin = new URL(bundle.allowedOrigin).origin;
   const outputDir = prepareRunDirectory(`discovery-${crypto.randomUUID()}`);
   const consoleMessages: Array<Record<string, unknown>> = [];
   const networkRequests: Array<Record<string, unknown>> = [];
+  const downloads = new DiscoveryDownloads(path.join(outputDir, "downloads"));
+  let environment: DiscoveryEnvironment = {};
   let browser: Browser | null = await chromium.launch({ headless: true });
   let context!: BrowserContext;
   let page!: Page;
@@ -1613,6 +1631,9 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
   };
 
   const observePage = (candidate: Page) => {
+    candidate.on("download", download => {
+      void downloads.capture(download).catch(error => console.error("Could not retain discovery download:", error));
+    });
     candidate.on("console", (message) => {
       consoleMessages.push({ type: message.type(), text: message.text(), url: candidate.url() });
       if (consoleMessages.length > 200) consoleMessages.shift();
@@ -1623,7 +1644,12 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
     });
   };
 
-  const openContext = async (recordVideo: boolean, preferredState?: PlaywrightStorageState) => {
+  const openContext = async (
+    recordVideo: boolean,
+    preferredState?: PlaywrightStorageState,
+    nextEnvironment = environment,
+    routeUrl?: string
+  ) => {
     let initializingContext: BrowserContext | undefined;
     let removeAbortListener = () => {};
     try {
@@ -1641,7 +1667,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
             bundle.authStateOrigin,
             bundle.verifyUrl
           ),
-          viewport: { width: 1280, height: 720 },
+          ...discoveryContextOptions(nextEnvironment),
           ...(recordVideo ? { recordVideo: { dir: outputDir, size: { width: 1280, height: 720 } } } : {})
         });
         initializingContext = nextContext;
@@ -1697,6 +1723,12 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
         }
         ensureAllowedPage(nextPage);
         authenticationOriginsAllowed = false;
+        // Apply browser-only Date after sign-in; OAuth and server leases keep their real clocks.
+        if (nextEnvironment.fixedTime) await nextPage.clock.setFixedTime(new Date(nextEnvironment.fixedTime));
+        if (routeUrl || nextEnvironment.fixedTime) {
+          await nextPage.goto(routeUrl ?? nextPage.url(), { waitUntil: "domcontentloaded", timeout: DISCOVERY_NAVIGATION_TIMEOUT_MS });
+          ensureAllowedPage(nextPage);
+        }
         if (signal.aborted) throw signal.reason;
         const nextStorageState = await nextContext.storageState();
         if (signal.aborted) throw signal.reason;
@@ -1709,6 +1741,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
       context = initialized.context;
       page = initialized.page;
       currentStorageState = initialized.storageState;
+      environment = nextEnvironment;
       consoleMessages.length = 0;
       networkRequests.length = 0;
     } catch (error) {
@@ -1723,6 +1756,7 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
     return {
       url: page.url(),
       title: await page.title(),
+      environment: { ...discoveryContextOptions(environment), fixedTime: environment.fixedTime ?? null },
       snapshot: (await page.locator("body").ariaSnapshot()).slice(0, 100_000)
     };
   };
@@ -1731,6 +1765,22 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
     if (input.action === "snapshot") return snapshot();
     if (input.action === "console") return { messages: consoleMessages.slice(-100) };
     if (input.action === "network") return { requests: networkRequests.slice(-200) };
+    if (input.action === "downloads") return downloads.list();
+    if (input.action === "read_download") {
+      const { action: _action, ...readInput } = input;
+      return downloads.read(readInput);
+    }
+    if (input.action === "environment") {
+      const nextEnvironment = discoveryEnvironmentSchema.parse(input.environment);
+      ensureAllowedPage();
+      if (recording) throw new Error("Stop recording before changing the browser environment.");
+      const previousContext = context;
+      const routeUrl = page.url();
+      const savedState = await context.storageState();
+      await openContext(false, savedState, nextEnvironment, routeUrl);
+      await previousContext.close();
+      return snapshot();
+    }
     if (input.action === "navigate") {
       if (!input.url) throw new Error("url is required.");
       const target = new URL(input.url);
@@ -1746,6 +1796,20 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
       return snapshot();
     }
     const locator = await uniqueLocator(page, input.locator);
+    if (input.action === "upload_files") {
+      if (input.viaChooser !== undefined && typeof input.viaChooser !== "boolean") throw new Error("viaChooser must be a boolean.");
+      const files = discoveryFilesSchema.parse(input.files);
+      const payloads = files.map(file => ({
+        name: file.name, mimeType: file.mimeType,
+        buffer: Buffer.from(file.content, file.encoding === "base64" ? "base64" : "utf8")
+      }));
+      if (input.viaChooser) {
+        const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 10_000 }), locator.click()]);
+        await chooser.setFiles(payloads);
+      } else await locator.setInputFiles(payloads);
+      return snapshot();
+    }
+    if (input.action === "tap") await locator.tap();
     if (input.action === "click") await locator.click();
     if (input.action === "fill") {
       if (typeof input.value !== "string") throw new Error("value is required.");
@@ -1782,7 +1846,10 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
       browser = null;
     }
   );
+  // Context replacement must not interleave with another client's click, capture, or storage read.
+  let commandTail = Promise.resolve();
   const server = createServer(async (request, response) => {
+    let releaseCommand: (() => void) | undefined;
     try {
       const pathname = new URL(request.url || "/", "http://container.local").pathname;
       if (request.method === "GET" && pathname === "/health") {
@@ -1794,12 +1861,15 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
       }
       await initialization;
       if (initializationError) throw initializationError;
+      const previousCommand = commandTail;
+      commandTail = new Promise<void>(resolve => { releaseCommand = resolve; });
+      await previousCommand;
       if (request.method === "GET" && pathname === "/ready") {
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true, ready: true }));
         return;
       }
       if (request.method === "POST" && pathname === "/action") {
-        const result = await action(parseDiscoveryAction(await readJsonBody(request)));
+        const result = await action(parseDiscoveryAction(await readJsonBody(request, MAX_DISCOVERY_ACTION_BYTES)));
         response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(result));
         return;
       }
@@ -1848,6 +1918,8 @@ async function runDiscoveryServer(bundle: DiscoveryBundle, contextState: Discove
       response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({
         error: error instanceof Error ? error.message : String(error)
       }));
+    } finally {
+      releaseCommand?.();
     }
   });
   server.listen(Number(process.env.PORT || 8080), "0.0.0.0");

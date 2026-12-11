@@ -1,4 +1,5 @@
 import { videoFixture } from "./catalog-video-self-check.js";
+import { exerciseTestTenantAdapter } from "./test-tenant-adapter-self-check.js";
 import { requestHasReadAccess } from "./access.js";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -359,6 +360,14 @@ const browserSnapshot = await api(`/discovery-sessions/${discovery.id}/action`, 
   body: JSON.stringify({ action: "snapshot" })
 }) as { title: string };
 assert.equal(browserSnapshot.title, "Settings");
+for (const action of [
+  { action: "environment", environment: { viewport: { width: 390, height: 844 }, timezoneId: "America/New_York" } },
+  { action: "upload_files", locator: { by: "label", value: "Accounts file" }, files: [{ name: "accounts.csv", mimeType: "text/csv", content: "name\nAcme Studio\n" }] },
+  { action: "downloads" }, { action: "read_download", downloadId: "session-file", maxBytes: 100 }
+]) {
+  await api(`/discovery-sessions/${discovery.id}/action`, { method: "POST", body: JSON.stringify(action) });
+  assert.deepEqual(discoveryActions.at(-1), action);
+}
 const discoveryScreenshot = await api(`/discovery-sessions/${discovery.id}/screenshot`, {
   method: "POST"
 }) as { uploadId: string; dataBase64: string };
@@ -368,9 +377,10 @@ assert.equal(
   database.prepare("SELECT status FROM staged_uploads WHERE id = ?").get(discoveryScreenshot.uploadId)?.status,
   "completed"
 );
-assert.deepEqual(await api(`/discovery-sessions/${discovery.id}`, { method: "DELETE" }), {
-  stopped: true,
-  sessionId: discovery.id
+await exerciseTestTenantAdapter(api, bindings, discovery.id, async () => {
+  assert.deepEqual(await api(`/discovery-sessions/${discovery.id}`, { method: "DELETE" }), {
+    stopped: true, sessionId: discovery.id
+  });
 });
 assert.equal(stoppedDiscoverySession, discovery.id);
 const recoveringDiscovery = await api("/discovery-sessions", {

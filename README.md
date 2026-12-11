@@ -58,6 +58,8 @@ Repository access is currently required. Public release preparation is underway;
 
 Hosted interactive MCP uses the deployment's Settings-generated OAuth configuration; unattended hosted agents need dedicated, tenant-bound, `mcp`-scoped service tokens. The ordinary loopback quickstart needs no login. Browser tools and authentication capabilities depend on the deployment.
 
+Browser-enabled deployments also offer [environment, file, and disposable test-workspace controls](docs/discovery-controls.md): vary viewport/touch, locale, timezone and browser time; upload files and inspect exports; or connect an app-owned setup/reset adapter for isolated test data.
+
 ## Test pull requests with GitHub
 
 With the PR workflow configured, a `bugspray` label or `@bugspray` comment requests QA against a pull request's preview. Bugspray can replay relevant known bugs and report results back to GitHub; a connected agent can explore the preview and file new findings with evidence.

@@ -1273,6 +1273,15 @@ try {
     "browser_snapshot",
     "browser_click",
     "browser_drag",
+    "browser_set_environment",
+    "browser_tap",
+    "browser_upload_files",
+    "browser_list_downloads",
+    "browser_read_download",
+    "get_test_tenant_capabilities",
+    "setup_test_tenant",
+    "reset_test_tenant",
+    "release_test_tenant",
     "browser_take_screenshot",
     "browser_start_recording",
     "browser_stop_recording",
@@ -1312,6 +1321,15 @@ try {
     sourcePosition: { x: 12, y: 8 },
     targetPosition: { x: 320, y: 180 }
   });
+  await discoveryClient.callTool({ name: "setup_test_tenant", arguments: {
+    sessionId: discoveryId, scenarioId: "empty", requestId: "setup-idempotency-1"
+  } });
+  const fixtureRequest = inlineApiRequests.find(({ pathname }) => pathname.endsWith("/test-tenant/setup"));
+  assert.deepEqual(JSON.parse(String(fixtureRequest?.init?.body)), { scenarioId: "empty", requestId: "setup-idempotency-1" });
+  const badReset = await discoveryClient.callTool({ name: "reset_test_tenant", arguments: {
+    sessionId: discoveryId, workspaceId: "someone-else", requestId: "bad-reset"
+  } });
+  assert.equal(badReset.isError, true);
   const stoppedDiscovery = await discoveryClient.callTool({
     name: "stop_discovery_session",
     arguments: { sessionId: discoveryId }
