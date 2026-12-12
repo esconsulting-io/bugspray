@@ -61,16 +61,16 @@ for (const adapter of ["sqlite", "d1"] as const) {
     enqueue: async (id: string) => { if (rejectEnqueue) throw new Error("Queue unavailable"); queue.push(id); }
   };
   const handler = createSlackRetests(deps);
-  const origin = (n: number) => ({ team_id: "TTEAM", channel_id: "CISSUES", message_ts: `123.${String(n).padStart(6, "0")}` });
-  const remember = async (n: number, thread = "100.000001") => {
-    await rememberSlackRetestOrigin(store, { ...origin(n), thread_ts: thread, user_id: "UQA" });
-    return { findingId: "finding-one", slackMessage: origin(n) };
+  const origin = (n: number, channel = "CISSUES") => ({ team_id: "TTEAM", channel_id: channel, message_ts: `123.${String(n).padStart(6, "0")}` });
+  const remember = async (n: number, thread = "100.000001", channel = "CISSUES") => {
+    await rememberSlackRetestOrigin(store, { ...origin(n, channel), thread_ts: thread, user_id: "UQA" });
+    return { findingId: "finding-one", slackMessage: origin(n, channel) };
   };
   const state = (runId: string) => db.prepare("SELECT state FROM slack_retest_requests WHERE repro_run_id=?").get(runId)?.state;
   const finish = (runId: string, outcome: string) => db.prepare(`UPDATE repro_runs SET finished_at=?,
     runner_status='finished', outcome=?,summary='The observed values match.' WHERE id=?`).run(now, outcome, runId);
   try {
-    await assert.rejects(handler.request({ findingId: "finding-one", slackMessage: origin(99) }), /verified Slack mention/);
+    await assert.rejects(handler.request({ findingId: "finding-one", slackMessage: origin(99) }), /verified Slack request/);
     for (const [index, outcome] of ["reproduced", "not_reproduced", "inconclusive", "failed_to_run", "cancelled", "not_run"].entries()) {
       const request = await remember(index + 1);
       const run = await handler.request(request);
@@ -156,6 +156,25 @@ for (const adapter of ["sqlite", "d1"] as const) {
     assert.equal(state(String(guarded.reproRunId)), "done");
     assert.match(String(posted.at(-1)!.text), /No repro script/);
     assert.doesNotMatch(String(posted.at(-1)!.text), /Run:/, "A rejected start must not invent a run identity");
+
+    const dmRequest = await remember(30, "100.000030", "DQA");
+    const dmRun = await handler.request(dmRequest);
+    const dmJob = queue.at(-1)!;
+    await handler.process(dmJob);
+    finish(String(dmRun.reproRunId), "not_reproduced");
+    await createSlackRetests(deps).process(dmJob);
+    assert.equal(state(String(dmRun.reproRunId)), "done");
+    assert.equal(posted.at(-1)!.channel, "DQA", "DM results must not leak into the findings channel");
+    assert.equal(posted.at(-1)!.thread_ts, "100.000030");
+    await assert.rejects(handler.request({ ...dmRequest, slackMessage: { ...dmRequest.slackMessage, channel_id: "DOTHER" } }), /verified Slack request/);
+    await assert.rejects(handler.request(await remember(31, "100.000031", "COTHER")), /configured channel/);
+    const revokedDm = await handler.request(await remember(32, "100.000032", "DQA"));
+    db.exec("UPDATE tenant_memberships SET role='read_only'");
+    const dmPosts = posted.length;
+    await handler.process(queue.at(-1)!);
+    assert.equal(state(String(revokedDm.reproRunId)), "failed");
+    assert.equal(posted.length, dmPosts);
+    db.exec("UPDATE tenant_memberships SET role='reviewer'");
 
     const interrupted = await handler.request(await remember(28));
     db.prepare("UPDATE slack_retest_requests SET state='sending', claimed_at=1 WHERE repro_run_id=?").run(String(interrupted.reproRunId));

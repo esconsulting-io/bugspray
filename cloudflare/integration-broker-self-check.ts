@@ -866,6 +866,8 @@ database.prepare("INSERT OR IGNORE INTO broker_slack_workspaces (team_id,tenant_
 const mentionTimestamp=String(Math.floor(Date.now()/1000));
 const mentionBody=JSON.stringify({type:'event_callback',team_id:'TSLACK',api_app_id:'AAPP',event_id:'EvMention',
   event:{type:'app_mention',user:'UALEX',channel:'CISSUES',ts:'123.456',text:'<@UBOT> retest finding 7'},tenantId:'untrusted'});
+const dmBody=JSON.stringify({...JSON.parse(mentionBody),event_id:'EvDM',
+  event:{type:'message',channel_type:'im',user:'UALEX',channel:'DALEX',ts:'123.457',text:'retest finding 7'}});
 const mentionRequest=(body=mentionBody,secret=slackSecret,suffix='',timestamp=mentionTimestamp)=>new Request(`${env.BUGSPRAY_BROKER_PUBLIC_URL}/api/integrations/slack/events${suffix}`,{
   method:'POST',body,headers:{'Content-Type':'application/json','X-Slack-Request-Timestamp':timestamp,
     'X-Slack-Signature':'v0='+createHmac('sha256',secret).update(`v0:${timestamp}:${body}`).digest('hex')}});
@@ -880,7 +882,7 @@ globalThis.fetch=async(input,init)=>{
   const delivery=forwarded.delivery as {body:string;timestamp:string;signature:string};
   assert.equal(delivery.timestamp,mentionTimestamp);
   assert.equal(new Headers(init?.headers).get('x-slack-signature'),null,'Original signature stays inside the broker assertion');
-  if(forwarded.surface==='events')assert.equal(JSON.parse(delivery.body).event.type,'app_mention');
+  if(forwarded.surface==='events')assert.equal(JSON.parse(delivery.body).event.type,delivery.body===dmBody?'message':'app_mention');
   else assert.equal(JSON.parse(new URLSearchParams(delivery.body).get('payload')!).actions[0].action_id,'slack_regenerate');
   return Response.json({ok:true});
 };
@@ -898,6 +900,8 @@ try{
   assert.deepEqual(await verified.json(),{challenge:'verify-this-url'});
   assert.equal((await broker.fetch!(mentionRequest(challenge,internalApp.signingSecret,'/internal-team'),mentionEnv as never,{} as never)).status,200);
   assert.equal(mentionForwards,1,'Only authenticated mentions reach a tenant; URL challenges stay at the broker');
+  assert.equal((await broker.fetch!(mentionRequest(dmBody),mentionEnv as never,{} as never)).status,200);
+  assert.equal(mentionForwards,2,'Signed DM events use the same workspace-to-tenant route');
   assert.equal((await broker.fetch!(mentionRequest('x'.repeat(65537)),mentionEnv as never,{} as never)).status,413);
   const internalBody=mentionBody.replace('TSLACK','TINTERNAL');
   assert.equal((await broker.fetch!(mentionRequest(internalBody,internalApp.signingSecret,'/internal-team'),mentionEnv as never,{} as never)).status,200);
@@ -911,7 +915,9 @@ try{
     method:'POST',headers:{Authorization:`Bearer ${tenantToken}`,'Content-Type':'application/json','X-Bugspray-Tenant':'abc-corp'},
     body:JSON.stringify({actor:'owner@example.com',state:'e'.repeat(64),mentions:true})
   }),mentionEnv as never,{} as never);
-  assert.ok(new URL((await mentionInstall.json() as {url:string}).url).searchParams.get('scope')?.split(',').includes('app_mentions:read'));
+  const agentScopes = new URL((await mentionInstall.json() as {url:string}).url).searchParams.get('scope')!.split(',');
+  assert.ok(agentScopes.includes('app_mentions:read'));
+  assert.ok(agentScopes.includes('im:history'));
   assert.equal(sharedAuthorization.status,200,'Existing shared-app installation remains supported');
 }finally{globalThis.fetch=originalFetch;}
 console.log('Slack mention broker routing checks passed');

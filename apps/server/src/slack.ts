@@ -35,7 +35,7 @@ export function readSlackAppConfig(values: {
 export function slackAuthorizationUrl(config: SlackAppConfig, redirectUri: string, state: string, mentions = false) {
   return urlWithSearchParams(SLACK_AUTHORIZE_URL, {
     client_id: config.clientId,
-    scope: SLACK_SCOPES + (mentions ? ",app_mentions:read" : ""),
+    scope: SLACK_SCOPES + (mentions ? ",app_mentions:read,im:history" : ""),
     redirect_uri: redirectUri,
     state
   });

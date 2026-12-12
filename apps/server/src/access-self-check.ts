@@ -259,7 +259,7 @@ try {
       }
     });
     assert.equal(unverifiedRetest.isError, true);
-    assert.match(JSON.stringify(unverifiedRetest.content), /No verified Slack mention matches/);
+    assert.match(JSON.stringify(unverifiedRetest.content), /No verified Slack request matches/);
     const assigned = await mcpClient.callTool({
       name: "assign_finding",
       arguments: { findingId: seededFinding.id, assigneeEmail: "REVIEWER@example.com" }

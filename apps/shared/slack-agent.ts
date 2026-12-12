@@ -1,4 +1,9 @@
 export type SlackAgentSurface = "events" | "interactivity";
+
+export function isSlackDirectMessageChannel(channelId: string) {
+  return /^D[A-Z0-9]+$/.test(channelId);
+}
+
 const callbackPath = /^\/api\/v1\/slack\/tenants\/[a-zA-Z0-9_-]+\/events$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Pins delivery to one operator-configured AgentFlow tenant/bot; requests cannot select a destination. */
