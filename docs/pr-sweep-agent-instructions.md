@@ -79,9 +79,9 @@ containing backticks. Never include credentials or secrets.
 4. Use `wait_for_discovery_session` with that exact discovery session ID in the `sessionId` argument until
    ready or finished within the assigned task deadline. Queued and starting are pending; a wait timeout
    ends only that wait. Keep waiting on the same ID rather than cancelling, starting another, or borrowing
-   a session merely because it is pending. Do not invent a deadline from repeated status checks. If it
-   finishes or the task
-   deadline is reached, stop it, submit no finding, and report its status and error as a blocker.
+   a session merely because it is pending. Do not invent a deadline from repeated status checks.
+   If it finishes or the task deadline is reached, stop it, submit no finding, and report its status and
+   error as a blocker.
    Stop your discovery browser before waiting for canonical finding validations; each validation uses its
    own browser and must not adopt another discovery run's mutable authentication state.
 5. **Confirm the origin before testing anything.** Call `browser_snapshot` and check that the

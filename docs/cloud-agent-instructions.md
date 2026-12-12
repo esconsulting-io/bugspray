@@ -42,9 +42,9 @@ discovery status, browser, evidence, and stop call; never substitute the profile
 wait for the application's relevant loading indicators and requests to reach a settled final state. Bound
 discovery polling by the assigned task deadline. Queued and starting are pending; a wait timeout ends
 only that wait. Keep waiting on the same ID rather than cancelling, starting another, or borrowing a
-session merely because it is pending. Do not invent a deadline from repeated status checks. If it finishes
-or the task deadline
-is reached, stop it when possible, submit no finding, and report its status and error as a blocker.
+session merely because it is pending. Do not invent a deadline from repeated status checks.
+If it finishes or the task deadline is reached, stop it when possible, submit no finding, and report its
+status and error as a blocker.
 Stop your discovery browser before waiting for canonical finding validations; each validation uses its
 own browser and must not adopt another discovery run's mutable authentication state.
 
