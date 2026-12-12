@@ -1224,11 +1224,17 @@ try {
 }
 
 const inlineApiRequests: Array<{ pathname: string; init?: RequestInit }> = [];
+const discoveryWaitStates = new Map<string, Array<Record<string, unknown>>>();
 const [discoveryClientTransport, discoveryServerTransport] = linkedTransports();
 const discoveryServer = createBugsprayMcpServer({
   apiToken: "",
   apiRequest: async (pathname, init) => {
     inlineApiRequests.push({ pathname, init });
+    const waitStates = discoveryWaitStates.get(pathname);
+    if (waitStates && !init?.method) {
+      return waitStates.length > 1 ? waitStates.shift()! : waitStates[0];
+    }
+    if (pathname === "/discovery-sessions/discovery_wait_read_error") throw new Error("Discovery status read failed.");
     if (pathname === "/discovery-sessions" && init?.method === "POST") {
       return { id: "discovery_inline", status: "queued", ready: false };
     }
@@ -1270,6 +1276,7 @@ try {
   for (const tool of [
     "start_authenticated_discovery",
     "get_discovery_session",
+    "wait_for_discovery_session",
     "browser_snapshot",
     "browser_click",
     "browser_drag",
@@ -1293,6 +1300,52 @@ try {
     arguments: { sessionId: discoveryId }
   });
   assert.equal((discoveryStatus.structuredContent as Record<string, unknown>).ready, true);
+  for (const scenario of [
+    { id: "discovery_wait_progress", statuses: ["queued", "starting", "running"], error: null },
+    { id: "discovery_wait_ready", statuses: ["running"], error: null },
+    { id: "discovery_wait_finished", statuses: ["finished"], error: "The browser could not sign in." }
+  ]) {
+    const snapshots = scenario.statuses.map((status) => ({
+      id: scenario.id, status, ready: status === "running", error: scenario.error
+    }));
+    discoveryWaitStates.set(`/discovery-sessions/${scenario.id}`, [...snapshots]);
+    const requestsBeforeWait = inlineApiRequests.length;
+    const waited = await discoveryClient.callTool({
+      name: "wait_for_discovery_session", arguments: { sessionId: scenario.id }
+    });
+    assert.deepEqual(waited.structuredContent, {
+      ready: snapshots.at(-1)!.ready, timedOut: false, session: snapshots.at(-1)
+    });
+    const requests = inlineApiRequests.slice(requestsBeforeWait).filter(({ pathname }) => pathname.startsWith("/discovery-sessions"));
+    assert.equal(requests.length, snapshots.length);
+    assert.ok(requests.every(({ pathname, init }) => pathname === `/discovery-sessions/${scenario.id}` && !init?.method));
+    console.log(`PASS discovery wait: ${scenario.statuses.join(" -> ")}`);
+  }
+  const pendingSession = { id: "discovery_wait_pending", status: "starting", ready: false };
+  discoveryWaitStates.set(`/discovery-sessions/${pendingSession.id}`, [pendingSession]);
+  const requestsBeforeTimeout = inlineApiRequests.length;
+  const timedOut = await discoveryClient.callTool({
+    name: "wait_for_discovery_session", arguments: { sessionId: pendingSession.id, timeoutSeconds: 1 }
+  });
+  assert.deepEqual(timedOut.structuredContent, { ready: false, timedOut: true, session: pendingSession });
+  assert.ok(inlineApiRequests.slice(requestsBeforeTimeout)
+    .filter(({ pathname }) => pathname.startsWith("/discovery-sessions"))
+    .every(({ pathname, init }) => pathname.endsWith(pendingSession.id) && !init?.method));
+  assert.deepEqual(discoveryWaitStates.get(`/discovery-sessions/${pendingSession.id}`), [pendingSession]);
+  console.log("PASS discovery wait: timeout preserves the pending session");
+  const readFailure = await discoveryClient.callTool({
+    name: "wait_for_discovery_session", arguments: { sessionId: "discovery_wait_read_error" }
+  });
+  assert.equal(readFailure.isError, true);
+  assert.match(JSON.stringify(readFailure.content), /Discovery status read failed/);
+  console.log("PASS discovery wait: read failure remains an error");
+  for (const timeoutSeconds of [0, 56, 1.5]) {
+    const invalidWait = await discoveryClient.callTool({
+      name: "wait_for_discovery_session", arguments: { sessionId: pendingSession.id, timeoutSeconds }
+    });
+    assert.equal(invalidWait.isError, true);
+    console.log(`PASS discovery wait: rejects timeout ${timeoutSeconds}`);
+  }
   const drag = await discoveryClient.callTool({
     name: "browser_drag",
     arguments: {

@@ -76,9 +76,11 @@ containing backticks. Never include credentials or secrets.
    Preserve the exact `id` returned by `start_authenticated_discovery` and pass that value unchanged in
    the `sessionId` argument to every discovery status, browser, evidence, and stop call. Never substitute
    the authentication profile ID.
-4. Poll `get_discovery_session` with that exact discovery session ID in the `sessionId` argument until
-   ready or finished within the assigned task deadline. Queued sessions are waiting for capacity: retain
-   the ID and keep polling, without starting another or borrowing a session. If it finishes or the task
+4. Use `wait_for_discovery_session` with that exact discovery session ID in the `sessionId` argument until
+   ready or finished within the assigned task deadline. Queued and starting are pending; a wait timeout
+   ends only that wait. Keep waiting on the same ID rather than cancelling, starting another, or borrowing
+   a session merely because it is pending. Do not invent a deadline from repeated status checks. If it
+   finishes or the task
    deadline is reached, stop it, submit no finding, and report its status and error as a blocker.
    Stop your discovery browser before waiting for canonical finding validations; each validation uses its
    own browser and must not adopt another discovery run's mutable authentication state.
