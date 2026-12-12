@@ -981,10 +981,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   if (authenticatedDiscovery) {
     const sessionSchema = { sessionId: z.string().trim().min(1) };
-    // Session lifecycle commands share the same strict identity and internal API boundary.
-    const registerDiscoveryCommand = ({ name, method, suffix = "", ...metadata }: {
+    // Session requests share the same strict identity and internal API boundary.
+    const registerDiscoveryRequest = ({ name, method, suffix = "", ...metadata }: {
       name: string; title: string; description: string; annotations: ToolAnnotations;
-      method: "POST" | "DELETE"; suffix?: string
+      method?: "POST" | "DELETE"; suffix?: string
     }) => server.registerTool(name, { ...metadata, inputSchema: z.object(sessionSchema).strict() },
       async ({ sessionId }) => toolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}${suffix}`, { method }
@@ -1016,16 +1016,12 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       }))
     );
 
-    server.registerTool(
-      "get_discovery_session",
-      {
-        title: "Get authenticated discovery status",
-        description: "Read an authenticated discovery session's current status, expiry and error. Prefer wait_for_discovery_session while queued or starting.",
-        inputSchema: z.object(sessionSchema).strict(),
-        annotations: readOnlyAnnotations
-      },
-      async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
-    );
+    registerDiscoveryRequest({
+      name: "get_discovery_session",
+      title: "Get authenticated discovery status",
+      description: "Read an authenticated discovery session's current status, expiry and error. Prefer wait_for_discovery_session while queued or starting.",
+      annotations: readOnlyAnnotations
+    });
 
     server.registerTool(
       "wait_for_discovery_session",
@@ -1045,7 +1041,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       }
     );
 
-    registerDiscoveryCommand({
+    registerDiscoveryRequest({
       name: "stop_discovery_session", method: "DELETE",
       title: "Stop authenticated browser discovery",
       description: "Destroy this run's isolated browser and discard its private authentication state. Stop discovery before waiting for canonical finding validations, which use independent browsers. Credentials and cookies are never returned to the agent.",
@@ -1200,14 +1196,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       ))
     );
 
-    registerDiscoveryCommand({
+    registerDiscoveryRequest({
       name: "browser_start_recording", method: "POST", suffix: "/recording/start",
       title: "Start clean authenticated evidence recording",
       description: "Restart this discovery's isolated context from its own current state and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
     });
 
-    registerDiscoveryCommand({
+    registerDiscoveryRequest({
       name: "browser_stop_recording", method: "POST", suffix: "/recording/stop",
       title: "Finish authenticated evidence recording",
       description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",
