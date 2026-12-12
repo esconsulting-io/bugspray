@@ -44,10 +44,23 @@ const MAX_INLINE_ARTIFACT_BYTES = 25 * 1024 * 1024;
 const MAX_INLINE_ARTIFACT_BASE64_LENGTH = Math.ceil(MAX_INLINE_ARTIFACT_BYTES / 3) * 4;
 const API_REQUEST_TIMEOUT_MS = 120_000;
 const MCP_ACTIVITY_REQUEST_TIMEOUT_MS = 2_000;
-const FINDING_WAIT_POLL_INTERVAL_MS = 2_000;
+const STATUS_WAIT_POLL_INTERVAL_MS = 2_000;
+const waitTimeoutSecondsSchema = z.number().int().min(1).max(55).default(45);
 const RUNTIME_IDENTITY_MAX_LENGTH = 100;
 
 type ArtifactMode = "path" | "inline";
+
+/** End only the wait when its deadline expires; leave the underlying job untouched. */
+async function waitForMcpState<T>(read: () => Promise<T>, isComplete: (state: T) => boolean, timeoutSeconds: number) {
+  const deadline = Date.now() + timeoutSeconds * 1_000;
+  while (true) {
+    const state = await read();
+    if (isComplete(state)) return { state, timedOut: false };
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return { state, timedOut: true };
+    await new Promise((resolve) => setTimeout(resolve, Math.min(STATUS_WAIT_POLL_INTERVAL_MS, remainingMs)));
+  }
+}
 
 export type BugsprayMcpServerOptions = {
   apiBaseUrl?: string;
@@ -154,7 +167,7 @@ Use this sequence:
    ${reproStepMarkerContract}
    ${reproInputGuidance}
 7. Call search_findings before submitting. It includes unpublished validation drafts. Inspect plausible matches with get_finding, repair an action_required match, and rerun an exact fixed match as a regression candidate instead of creating a duplicate. Pass the queries and your review result in submit_finding.duplicateCheck.
-8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start your own discovery session and keep its returned ID. Queued means waiting for capacity: poll that ID within the task deadline, without borrowing or starting another session. Once ready, inspect and reproduce through the browser tools. Stop your discovery before waiting for canonical finding validations, which use their own browsers. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
+8. For protected pages, call list_auth_profiles and select a matching ready profile or one with automatic reauthentication configured. If authenticated discovery tools are available, start your own discovery session and keep its returned ID. Queued and starting are pending: use wait_for_discovery_session on that ID until ready or finished. A wait timeout ends only that wait; keep waiting within the actual task deadline, without cancelling, borrowing, or starting another session merely because it is pending. Do not invent a deadline from repeated status checks. Once ready, inspect and reproduce through the browser tools. Stop your discovery before waiting for canonical finding validations, which use their own browsers. If authenticate_profile is available, a configured profile needs a session, and the user agrees to an interactive sign-in, call it while they are present, then list profiles again. Protected findings without a matching profile are out of scope and must not be submitted.
 9. Immediately before submit_finding, retry_repro_validation, or replace_repro_script, call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then submit one reproducible, user-impacting finding with the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 ${slackNotificationGuidance}
@@ -692,7 +705,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
         "Wait for one or more queued finding validations, repro replacements, or canonical repro runs. Returns compact statuses when every finding is terminal or the bounded timeout expires. Prefer this batch wait over repeated get_finding calls.",
       inputSchema: z.object({
         findingIds: z.array(z.string().trim().min(1)).min(1).max(25),
-        timeoutSeconds: z.number().int().min(1).max(55).default(45)
+        timeoutSeconds: waitTimeoutSecondsSchema
       }).strict(),
       annotations: readOnlyAnnotations
     },
@@ -703,21 +716,15 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   );
 
   async function waitForFindingStatuses(findingIds: string[], timeoutSeconds: number) {
-    const deadline = Date.now() + timeoutSeconds * 1_000;
-    while (true) {
-      const findings = await Promise.all(findingIds.map(async (id) => findingStatusView(
+    const { state: findings, timedOut } = await waitForMcpState(
+      () => Promise.all(findingIds.map(async (id) => findingStatusView(
         decorateValidationState(await api(`/findings/${encodeURIComponent(id)}?view=status`))
-      ) as Record<string, unknown>));
-      const pendingFindingIds = findings.filter(findingStatusIsPending).map((finding) => String(finding.id));
-      if (!pendingFindingIds.length) {
-        return { completed: true, timedOut: false, pendingFindingIds, findings };
-      }
-      const remainingMs = deadline - Date.now();
-      if (remainingMs <= 0) {
-        return { completed: false, timedOut: true, pendingFindingIds, findings };
-      }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(FINDING_WAIT_POLL_INTERVAL_MS, remainingMs)));
-    }
+      ) as Record<string, unknown>)),
+      (values) => !values.some(findingStatusIsPending),
+      timeoutSeconds
+    );
+    const pendingFindingIds = findings.filter(findingStatusIsPending).map((finding) => String(finding.id));
+    return { completed: !pendingFindingIds.length, timedOut, pendingFindingIds, findings };
   }
 
   server.registerTool(
@@ -974,10 +981,10 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   }
   if (authenticatedDiscovery) {
     const sessionSchema = { sessionId: z.string().trim().min(1) };
-    // Session lifecycle commands share the same strict identity and internal API boundary.
-    const registerDiscoveryCommand = ({ name, method, suffix = "", ...metadata }: {
+    // Session requests share the same strict identity and internal API boundary.
+    const registerDiscoveryRequest = ({ name, method, suffix = "", ...metadata }: {
       name: string; title: string; description: string; annotations: ToolAnnotations;
-      method: "POST" | "DELETE"; suffix?: string
+      method?: "POST" | "DELETE"; suffix?: string
     }) => server.registerTool(name, { ...metadata, inputSchema: z.object(sessionSchema).strict() },
       async ({ sessionId }) => toolResult(await api(
         `/discovery-sessions/${encodeURIComponent(sessionId)}${suffix}`, { method }
@@ -992,7 +999,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       {
         title: "Start authenticated browser discovery",
         description:
-          "Queue an isolated bugspray browser. Up to three credential-backed sessions can run concurrently; extra sessions wait for capacity. Keep the returned session ID and poll get_discovery_session until ready or finished within the task's time budget. Credentials and cookies remain inside bugspray.",
+          "Queue an isolated bugspray browser. Up to three credential-backed sessions can run concurrently; extra sessions wait for capacity. Keep the returned session ID and use wait_for_discovery_session until ready or finished within the actual task deadline. Queued and starting are pending, not failures. Credentials and cookies remain inside bugspray.",
         inputSchema: z.object({
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional(),
@@ -1009,18 +1016,32 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       }))
     );
 
+    registerDiscoveryRequest({
+      name: "get_discovery_session",
+      title: "Get authenticated discovery status",
+      description: "Read an authenticated discovery session's current status, expiry and error. Prefer wait_for_discovery_session while queued or starting.",
+      annotations: readOnlyAnnotations
+    });
+
     server.registerTool(
-      "get_discovery_session",
+      "wait_for_discovery_session",
       {
-        title: "Get authenticated discovery status",
-        description: "Poll an authenticated discovery session until ready, or inspect its expiry and error state.",
-        inputSchema: z.object(sessionSchema).strict(),
+        title: "Wait for authenticated discovery",
+        description: "Wait until this session is ready or finished, or the bounded wait expires. A timedOut result leaves the browser pending: wait again on the same ID within the actual task deadline. A wait timeout is not a startup failure or a reason to stop the session.",
+        inputSchema: z.object(sessionSchema).extend({ timeoutSeconds: waitTimeoutSecondsSchema }).strict(),
         annotations: readOnlyAnnotations
       },
-      async ({ sessionId }) => toolResult(await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`))
+      async ({ sessionId, timeoutSeconds }) => {
+        const { state: session, timedOut } = await waitForMcpState(
+          async () => await api(`/discovery-sessions/${encodeURIComponent(sessionId)}`) as Record<string, unknown>,
+          (value) => value.ready === true || value.status === "finished",
+          timeoutSeconds
+        );
+        return toolResult({ ready: session.ready === true, timedOut, session });
+      }
     );
 
-    registerDiscoveryCommand({
+    registerDiscoveryRequest({
       name: "stop_discovery_session", method: "DELETE",
       title: "Stop authenticated browser discovery",
       description: "Destroy this run's isolated browser and discard its private authentication state. Stop discovery before waiting for canonical finding validations, which use independent browsers. Credentials and cookies are never returned to the agent.",
@@ -1175,14 +1196,14 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       ))
     );
 
-    registerDiscoveryCommand({
+    registerDiscoveryRequest({
       name: "browser_start_recording", method: "POST", suffix: "/recording/start",
       title: "Start clean authenticated evidence recording",
       description: "Restart this discovery's isolated context from its own current state and begin video. Reproduce only the final deterministic action sequence after calling this tool.",
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }
     });
 
-    registerDiscoveryCommand({
+    registerDiscoveryRequest({
       name: "browser_stop_recording", method: "POST", suffix: "/recording/stop",
       title: "Finish authenticated evidence recording",
       description: "Finalize the current WebM for discovery review. Discovery video cannot be attached to submit_finding; Bugspray records the submitted repro instead.",

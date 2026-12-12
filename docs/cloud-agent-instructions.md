@@ -37,11 +37,14 @@ resolve them. These priorities never authorize shared-data changes.
 
 Start authenticated discovery with the selected profile ID. Preserve the exact `id` returned by
 `start_authenticated_discovery` and pass that value unchanged in the `sessionId` argument to every
-discovery status, browser, evidence, and stop call; never substitute the profile ID. Poll until ready and
+discovery status, browser, evidence, and stop call; never substitute the profile ID. Use
+`wait_for_discovery_session` until ready and
 wait for the application's relevant loading indicators and requests to reach a settled final state. Bound
-discovery polling by the assigned task deadline. A queued session is waiting for capacity; retain its ID
-and keep polling rather than starting another or borrowing a session. If it finishes or the task deadline
-is reached, stop it when possible, submit no finding, and report its status and error as a blocker.
+discovery polling by the assigned task deadline. Queued and starting are pending; a wait timeout ends
+only that wait. Keep waiting on the same ID rather than cancelling, starting another, or borrowing a
+session merely because it is pending. Do not invent a deadline from repeated status checks.
+If it finishes or the task deadline is reached, stop it when possible, submit no finding, and report its
+status and error as a blocker.
 Stop your discovery browser before waiting for canonical finding validations; each validation uses its
 own browser and must not adopt another discovery run's mutable authentication state.
 
