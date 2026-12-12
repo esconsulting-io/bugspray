@@ -3,7 +3,7 @@ import type { CatalogStore } from "./catalog-store.js";
 import { requireSlackReviewer } from "./slack-finding-actions.js";
 import { slackCall } from "./slack.js";
 import { HttpError } from "./validation.js";
-import { slackAgentCallbackUrl, type SlackAgentSurface } from "../../shared/slack-agent.js";
+import { isSlackDirectMessageChannel, slackAgentCallbackUrl, type SlackAgentSurface } from "../../shared/slack-agent.js";
 import { readBoundedRequestBody } from "../../shared/http-body.js";
 import { rememberSlackRetestOrigin } from "./slack-retests.js";
 
@@ -53,7 +53,9 @@ export function createSlackAgentRelay(deps: {
       if (envelope.type !== "event_callback")
         return { ok: true };
       const event = z.object({ type: id, bot_id: z.string().optional(), subtype: z.string().optional() }).passthrough().parse(payload.event);
-      if (event.type !== "app_mention" || event.bot_id || event.subtype)
+      const directMessage = event.type === "message" && event.channel_type === "im" &&
+        typeof event.channel === "string" && isSlackDirectMessageChannel(event.channel);
+      if ((event.type !== "app_mention" && !directMessage) || event.bot_id || event.subtype)
         return { ok: true };
     }
     let teamId: string, channelId: string, userId: string;
@@ -74,7 +76,8 @@ export function createSlackAgentRelay(deps: {
     const settings = await installation();
     if (settings?.slack_team_id !== teamId)
       throw new HttpError(403, "This Slack workspace is not connected to this Bugspray tenant.");
-    if (settings?.slack_channel_id !== channelId) return { ok: true };
+    const directMessage = isSlackDirectMessageChannel(channelId);
+    if (settings?.slack_channel_id !== channelId && !directMessage) return { ok: true };
     const token = await deps.token();
     try {
       await requireSlackReviewer({ store: deps.store, userId,
@@ -85,7 +88,8 @@ export function createSlackAgentRelay(deps: {
         throw error;
       // Permission denials are handled privately; acknowledge them so Slack does not retry the turn.
       try {
-        await slackCall(deps.apiUrl, token, "chat.postEphemeral", { channel: channelId, user: userId, text: error.message }, { signal: deadline });
+        await slackCall(deps.apiUrl, token, directMessage ? "chat.postMessage" : "chat.postEphemeral",
+          { channel: channelId, ...(!directMessage ? { user: userId } : {}), text: error.message }, { signal: deadline });
       }
       catch {
         console.warn("Slack agent membership notice could not be delivered.");
@@ -96,7 +100,7 @@ export function createSlackAgentRelay(deps: {
     const current = await installation();
     if (current?.slack_team_id !== settings.slack_team_id || current?.slack_channel_id !== settings.slack_channel_id ||
       current?.slack_access_token !== settings.slack_access_token) {
-      throw new HttpError(409, "The Slack connection changed. Mention Bugspray again in its configured findings channel.");
+      throw new HttpError(409, "The Slack connection changed. Send Bugspray a new message.");
     }
     if (surface === "events") {
       const event = payload.event;

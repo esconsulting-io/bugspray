@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Finding, ReproRun } from "../../shared/types.js";
 import { findingPath } from "../../shared/findings.js";
+import { isSlackDirectMessageChannel } from "../../shared/slack-agent.js";
 import type { CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
 import { requireSlackReviewer, type SlackFindingDependencies } from "./slack-finding-actions.js";
 import { escapeSlack, slackCall, SlackApiError } from "./slack.js";
@@ -19,7 +20,7 @@ function requestId(origin: Origin) {
   return createHash("sha256").update(JSON.stringify(origin)).digest("hex");
 }
 
-/** Records only an ingress-verified mention; the tool cannot manufacture a delivery destination. */
+/** Records only an ingress-verified request; the tool cannot manufacture a delivery destination. */
 export async function rememberSlackRetestOrigin(store: CatalogStore, input: Origin & { thread_ts: string; user_id: string }) {
   const origin = slackMessageSchema.parse({ team_id: input.team_id, channel_id: input.channel_id, message_ts: input.message_ts });
   timestamp.parse(input.thread_ts);
@@ -44,8 +45,9 @@ export function createSlackRetests(deps: Dependencies) {
   async function connection(request: CatalogRow) {
     const read = async () => (await rows("SELECT slack_team_id, slack_channel_id, slack_access_token FROM settings WHERE id=1"))[0];
     const before = await read();
-    if (!before?.slack_access_token || before.slack_team_id !== request.team_id || before.slack_channel_id !== request.channel_id)
-      throw new HttpError(403, "The Slack request no longer belongs to this tenant's configured channel.");
+    if (!before?.slack_access_token || before.slack_team_id !== request.team_id ||
+      (before.slack_channel_id !== request.channel_id && !isSlackDirectMessageChannel(String(request.channel_id))))
+      throw new HttpError(403, "The Slack request no longer belongs to this tenant's configured channel or direct messages.");
     const token = await deps.token();
     await requireSlackReviewer({ store: deps.store, userId: String(request.user_id),
       lookupUser: user => slackCall(deps.apiUrl, token, "users.info", new URLSearchParams({ user })) });
@@ -62,14 +64,14 @@ export function createSlackRetests(deps: Dependencies) {
     const input = parsed.data;
     const id = requestId(input.slackMessage);
     const [origin] = await rows("SELECT * FROM slack_retest_requests WHERE id=?", [id]);
-    if (!origin) throw new HttpError(403, "No verified Slack mention matches these request identifiers.");
+    if (!origin) throw new HttpError(403, "No verified Slack request matches these request identifiers.");
     await connection(origin);
     const finding = await deps.getFinding(input.findingId);
     if (!finding || finding.archivedAt) throw new HttpError(404, "Finding unavailable.");
     if (origin.finding_id && origin.finding_id !== finding.id)
       throw new HttpError(409, "This Slack request already owns another retest.");
     if (origin.state === "authorized" && Date.parse(String(origin.authorized_at)) < Date.now() - requestLifetimeMs)
-      throw new HttpError(409, "This Slack request expired. Mention Bugspray again to request a retest.");
+      throw new HttpError(409, "This Slack request expired. Send Bugspray a new message to request a retest.");
     const reproRunId = `repro_${id.slice(0, 32)}`;
     await execute(`UPDATE slack_retest_requests SET finding_id=?, repro_run_id=?, state='queued'
       WHERE id=? AND state='authorized'`, [finding.id, reproRunId, id]);

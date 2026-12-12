@@ -835,7 +835,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
     "retest_slack_finding",
     {
       title: "Retest a finding and reply in Slack",
-      description: "Queue a canonical retest from the current verified Slack mention. Copy team_id, channel_id and message_ts from slack_context into slackMessage. Bugspray tracks completion durably and posts each attempt's actual outcome in the original thread even after the agent finishes. Repeating the same Slack request does not start another run. Never invent request identifiers.",
+      description: "Queue a canonical retest from the current verified Slack message or mention. Copy team_id, channel_id and message_ts from slack_context into slackMessage. Bugspray tracks completion durably and posts each attempt's actual outcome in the original thread even after the agent finishes. Repeating the same Slack request does not start another run. Never invent request identifiers.",
       inputSchema: slackRetestSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
     },
