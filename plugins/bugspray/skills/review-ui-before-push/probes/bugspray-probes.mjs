@@ -8,6 +8,92 @@
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export const canonicalProbes = {
+    "return-preserves-context": {
+        version: 1,
+        targets: {
+            launcher: "Opens detail from the retained workspace.", detail: "The destination for that specific record.",
+            dismiss: "Close or Back control in the detail.",
+            signals: "Visible nonempty values to compare on return, such as search, selected option, record identifier and draft.",
+            scroller: "The collection viewport, already scrolled away from its origin."
+        },
+        expect: [
+            { observation: "detail-opened", state: "visible", before: false, after: true },
+            { observation: "detail-dismissed", state: "visible", before: true, after: false },
+            { observation: "context-restored", state: "present", before: true, after: true }
+        ]
+    },
+    "select-visible-labels": {
+        version: 1,
+        targets: { controls: "All visible native selects or combobox controls in one group, including each side of a comparison." },
+        expect: [{ observation: "missing-or-duplicate-label", state: "present", before: false, after: false }]
+    },
+    "row-roles-aligned": {
+        version: 1,
+        targets: {
+            values: "At least two visible content elements, one per row for the same role. Target the ink or icon wrapper, not the full cell.",
+            edge: "Logical start (default) or end. Include long, missing and alternative values."
+        },
+        expect: [{ observation: "misaligned-edges", state: "present", before: false, after: false }]
+    },
+    "invalid-field-revealed": {
+        version: 1,
+        targets: { submit: "Submit control on an invalid draft.", field: "The first invalid input, initially collapsed.", error: "Its correction message." },
+        expect: [
+            { observation: "invalid-field", state: "visible", before: false, after: true },
+            { observation: "field-focus", state: "focused", before: false, after: true },
+            { observation: "field-error", state: "visible", before: false, after: true }
+        ]
+    },
+    "dismissal-guards-draft": {
+        version: 1,
+        targets: {
+            reset: "Prepare the same disposable dirty draft before each path.",
+            field: "Focused editor with unsaved text.", close: "The surface Close button.", confirmation: "The discard decision."
+        },
+        expect: [
+            { observation: "discard-confirmation-on-escape", state: "visible", before: false, after: true },
+            { observation: "discard-confirmation-on-close", state: "visible", before: false, after: true }
+        ]
+    },
+    "focus-indicator-visible": {
+        version: 1,
+        targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only." },
+        expect: [{ observation: "focus-indicator", state: "visible", before: false, after: true }]
+    },
+    "pending-action-blocks-repeat": {
+        version: 1,
+        targets: {
+            control: "Initially enabled submit button in a disposable fixture.",
+            name: "Expected accessible button name throughout submission.",
+            request: "Exact URL pattern for the commit request. The probe intercepts and aborts it. Use only synthetic, isolated data."
+        },
+        expect: [
+            { observation: "duplicate-request", state: "present", before: false, after: false },
+            { observation: "action-name", state: "present", before: true, after: true },
+            { observation: "pending-disabled", state: "disabled", before: false, after: true }
+        ]
+    },
+    "actions-reachable-short-host": {
+        version: 1,
+        targets: {
+            host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.",
+            controls: "First and last body controls and all enabled header and footer actions, in the host."
+        },
+        expect: [{ observation: "unreachable-control", state: "present", before: false, after: false }]
+    },
+    "remove-last-filter": {
+        version: 1,
+        targets: {
+            remove: "Remove button of the last applied filter in a no-match state.",
+            noMatches: "Filtered empty result.", record: "Record restored after clearing the filter.", search: "Search input with a nonempty query."
+        },
+        expect: [
+            { observation: "matches-restored", state: "visible", before: false, after: true },
+            { observation: "no-matches", state: "visible", before: true, after: false },
+            { observation: "query-preserved", state: "present", before: true, after: true },
+            { observation: "remove-filter", state: "visible", before: true, after: false }
+        ]
+    },
     "row-opens-record": {
         version: 1,
         targets: {
@@ -321,7 +407,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         await page.evaluate(() => document.activeElement?.blur());
         for (let presses = 1; presses <= 40; presses++) {
             await page.keyboard.press("Tab");
-            if (await target.evaluate(element => element === document.activeElement).catch(() => false))
+            if (await measureState(target, "focused"))
                 return presses;
         }
         return 0;
@@ -410,6 +496,205 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         });
     }
     const helpers = {
+        async "return-preserves-context"({ launcher, detail, dismiss, signals, scroller }) {
+            const offset = () => scroller.evaluate(node => node.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
+            const read = async () => {
+                if (!signals.length || !(await Promise.all(signals.map(signal => signal.isVisible()))).every(Boolean))
+                    return null;
+                const values = await readEffectSignals(signals).catch(() => null);
+                return values && JSON.parse(values).every((v) => v != null && v !== "") ? values : null;
+            };
+            const initial = await read(), top = await offset();
+            await step("return-preserves-context", "Open the selected record", () => launcher.click(), [{ observation: "detail-opened", locator: detail }]);
+            let returning = false;
+            await step("return-preserves-context", "Return to the retained workspace", async () => {
+                if (!await detail.isVisible())
+                    throw new Error("Detail did not open.");
+                await dismiss.click();
+                returning = true;
+            }, [
+                { observation: "detail-dismissed", locator: detail },
+                { observation: "context-restored", locator: scroller, measure: async () => {
+                        if (!initial || !top)
+                            return null;
+                        if (!returning)
+                            return true;
+                        const current = await offset();
+                        return current !== null && Math.abs(current - top) <= 1 && await read() === initial;
+                    } }
+            ]);
+        },
+        async "select-visible-labels"({ controls }) {
+            let invalid = false;
+            await step("select-visible-labels", "Check associated visible labels within one group", async () => {
+                invalid = await controls.evaluateAll(elements => {
+                    if (!elements.length || elements.some(el => !el.matches("select,[role=combobox]") || !el.checkVisibility()))
+                        return null;
+                    const labels = elements.map(control => {
+                        const root = control.getRootNode();
+                        const refs = control.getAttribute("aria-labelledby")?.trim();
+                        const nodes = refs ? refs.split(/\s+/).map(id => root.getElementById(id))
+                            : control instanceof HTMLSelectElement || control instanceof HTMLInputElement || control instanceof HTMLButtonElement
+                                ? Array.from(control.labels ?? []) : [];
+                        return nodes.filter(node => node?.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+                            .map(node => {
+                            const copy = node.cloneNode(true);
+                            copy.querySelectorAll("select,option,input,button,[role=combobox],[hidden]").forEach(el => el.remove());
+                            return copy.textContent;
+                        }).join(" ").trim().replace(/\s+/g, " ").toLowerCase();
+                    });
+                    return labels.includes("") || new Set(labels).size !== labels.length;
+                });
+            }, [{ observation: "missing-or-duplicate-label", locator: controls, measure: async () => invalid }]);
+        },
+        async "row-roles-aligned"({ values, edge = "start" }) {
+            let spread = null;
+            let measured = false;
+            let rows = 0;
+            await step("row-roles-aligned", "Compare logical content edges after fonts settle", async () => {
+                const positions = await values.evaluateAll(async (elements, edge) => {
+                    await document.fonts.ready;
+                    return elements.map(element => {
+                        const style = getComputedStyle(element);
+                        const rect = element.getBoundingClientRect();
+                        if (!rect.width || !rect.height || style.visibility !== "visible")
+                            return null;
+                        return (style.direction === "rtl") === (edge === "start") ? rect.right : rect.left;
+                    });
+                }, edge);
+                measured = true;
+                rows = positions.length;
+                const visible = positions.filter((x) => x !== null);
+                if (rows >= 2 && rows === visible.length)
+                    spread = Math.max(...visible) - Math.min(...visible);
+            }, [{ observation: "misaligned-edges", locator: values, measure: async () => !measured ? false : spread === null ? null : spread > 1,
+                    facts: () => ({ rows, edge, spread: spread ?? -1 }) }]);
+        },
+        "invalid-field-revealed": ({ submit, field, error }) => step("invalid-field-revealed", "Submit the collapsed invalid field", () => submit.click(), [
+            { observation: "invalid-field", locator: field }, { observation: "field-focus", locator: field },
+            { observation: "field-error", locator: error }
+        ]),
+        async "dismissal-guards-draft"({ field, close, confirmation, reset }) {
+            for (const path of ["escape", "close"]) {
+                await reset();
+                await step("dismissal-guards-draft", "Dismiss a dirty draft via " + path, async () => {
+                    if (!await field.isVisible() || !await measureState(field, "focused"))
+                        throw new Error("Focus the dirty field first.");
+                    if (path === "escape")
+                        await page.keyboard.press("Escape");
+                    else
+                        await close.click();
+                }, [{ observation: "discard-confirmation-on-" + path, locator: confirmation }]);
+            }
+        },
+        async "focus-indicator-visible"({ control, ring = control }) {
+            const paint = () => ring.evaluate(element => {
+                const style = getComputedStyle(element);
+                const opaque = (color) => !/^(transparent|rgba\([^)]*, 0\))$/.test(color);
+                const outline = parseFloat(style.outlineWidth) > 0 && !["none", "hidden"].includes(style.outlineStyle)
+                    && opaque(style.outlineColor) ? style.outline : "";
+                const shadow = style.boxShadow !== "none" && !style.boxShadow.startsWith("rgba(0, 0, 0, 0)") ? style.boxShadow : "";
+                return { outline, shadow };
+            }, undefined, { timeout: 1000 }).catch(() => null);
+            const initial = await paint();
+            // Compare the entire viewport so an outer ring or a focus-within
+            // ancestor isn't cropped. Never attach or persist the screenshots.
+            const frame = () => page.screenshot({ caret: "hide", timeout: 2000 }).catch(() => null);
+            const resting = await frame();
+            let attempted = false;
+            await step("focus-indicator-visible", "Tab to the control and compare focus paint", async () => {
+                if (!initial || await measureState(control, "focused") || !await tabTo(control))
+                    throw new Error("No keyboard transition");
+                attempted = true;
+            }, [{ observation: "focus-indicator", locator: ring, measure: async () => {
+                        if (!attempted)
+                            return false;
+                        const current = await paint();
+                        if (!current || !initial || !await ring.isVisible() || !await measureState(control, "focused"))
+                            return null;
+                        const focused = await frame();
+                        if (!resting || !focused)
+                            return null;
+                        if (resting.equals(focused))
+                            return false;
+                        if (current.outline && current.outline !== initial.outline || current.shadow && current.shadow !== initial.shadow)
+                            return true;
+                        // A pseudo-element, border or other treatment needs separate visual evidence.
+                        return null;
+                    } }]);
+        },
+        async "pending-action-blocks-repeat"({ control, name, request }) {
+            let requests = 0;
+            let release;
+            const held = new Promise(resolve => { release = resolve; });
+            const intercept = async (route) => {
+                requests++;
+                await held;
+                await route.abort().catch(() => undefined);
+            };
+            const named = control.and(page.getByRole("button", { name, exact: true }));
+            await page.route(request, intercept);
+            try {
+                await step("pending-action-blocks-repeat", "Hold the first commit and retry by pointer and keyboard", async () => {
+                    await control.click({ noWaitAfter: true });
+                    await settle();
+                    if (!requests)
+                        throw new Error("Commit request was not intercepted.");
+                    const box = await control.boundingBox();
+                    if (!box)
+                        throw new Error("Pending button disappeared.");
+                    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+                    if (!await control.evaluate(element => element.matches(":disabled")))
+                        await control.press("Enter");
+                }, [
+                    { observation: "duplicate-request", locator: control, measure: async () => requests > 1, facts: () => ({ requests }) },
+                    { observation: "action-name", locator: named, measure: async () => name.trim() ? named.isVisible() : null },
+                    { observation: "pending-disabled", locator: control }
+                ]);
+            }
+            finally {
+                release();
+                await page.unroute(request, intercept);
+            }
+        },
+        async "actions-reachable-short-host"({ host, controls }) {
+            let blocked = false;
+            await step("actions-reachable-short-host", "Tab to and hit-test the body and surface actions", async () => {
+                const bounds = await host.boundingBox();
+                const stops = await controls.all();
+                if (!bounds || bounds.height > 193 || stops.length < 2)
+                    throw new Error("Short host and controls required.");
+                for (const stop of stops) {
+                    if (!await stop.isVisible() || !await tabTo(stop)) {
+                        blocked = null;
+                        return;
+                    }
+                    const point = await stop.boundingBox();
+                    if (!point)
+                        throw new Error("Missing control.");
+                    const x = point.x + point.width / 2, y = point.y + point.height / 2;
+                    if (x < bounds.x || x > bounds.x + bounds.width || y < bounds.y || y > bounds.y + bounds.height ||
+                        !await stop.evaluate(element => {
+                            const rect = element.getBoundingClientRect();
+                            const hit = element.getRootNode().elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                            return element.contains(hit);
+                        })) {
+                        blocked = true;
+                        return;
+                    }
+                }
+            }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked }]);
+        },
+        async "remove-last-filter"({ remove, noMatches, record, search }) {
+            const query = () => search.inputValue({ timeout: 1000 }).catch(() => null);
+            const initial = await query();
+            await step("remove-last-filter", "Remove the last condition without clearing search", () => remove.click(), [
+                { observation: "matches-restored", locator: record },
+                { observation: "no-matches", locator: noMatches },
+                { observation: "query-preserved", locator: search, measure: async () => initial ? (await query()) === initial : null },
+                { observation: "remove-filter", locator: remove }
+            ]);
+        },
         async "row-opens-record"({ cell, destination, keyboardTarget, cellControl, reset }) {
             const point = await clickNoninteractive(cell);
             await step("row-opens-record", "Click a noninteractive cell in the row", () => cell.click({ position: { x: point.x, y: point.y } }), [{ observation: "record-detail", locator: destination, facts: { clickedInteractive: point.interactive } }]);

@@ -100,6 +100,15 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "return-preserves-context": "Returning restores query, selection and scroll position",
+  "select-visible-labels": "Selectors have distinct visible labels",
+  "row-roles-aligned": "Comparable values share an edge",
+  "invalid-field-revealed": "Submission reveals and focuses the invalid field",
+  "dismissal-guards-draft": "Escape and Close both guard unsaved changes",
+  "focus-indicator-visible": "Tab focus shows a visible ring",
+  "pending-action-blocks-repeat": "A pending commit retains its name and blocks repeats",
+  "actions-reachable-short-host": "Surface controls remain reachable in a short host",
+  "remove-last-filter": "Clearing a filter restores results and retains search",
   "row-opens-record": "Clicking a row opens it, and controls inside a row don't",
   "keyboard-opens-record": "An item opens with the keyboard alone",
   "destructive-opens-confirmation": "A destructive action asks to confirm first",

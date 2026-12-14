@@ -157,6 +157,15 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "return-preserves-context": "The detail did not open and close with the original values and scroll position intact.",
+  "select-visible-labels": "A selector lacks a visible label or shares its name with a peer.",
+  "row-roles-aligned": "Values in the same column start or end at different positions.",
+  "invalid-field-revealed": "The invalid field or its message stayed hidden, or the field did not receive focus.",
+  "dismissal-guards-draft": "One dismissal path skipped the discard decision.",
+  "focus-indicator-visible": "The keyboard stop has no visible focus ring.",
+  "pending-action-blocks-repeat": "A pending action changed name, stayed enabled or sent a second request.",
+  "actions-reachable-short-host": "A keyboard stop was clipped or covered in a short surface.",
+  "remove-last-filter": "Clearing the last filter lost the query or left the wrong results visible.",
   "row-opens-record": "Bugspray's click-through showed the row doesn't open its item the way it should (by clicking the row, by keyboard, or a control inside a row opened it too).",
   "keyboard-opens-record": "Bugspray's click-through couldn't open the item with the keyboard.",
   "destructive-opens-confirmation": "Bugspray's click-through showed the action didn't ask for confirmation first, or the item was gone before it was confirmed.",
