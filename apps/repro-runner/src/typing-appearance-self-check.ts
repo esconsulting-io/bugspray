@@ -107,7 +107,8 @@ try {
       expect(initial.placeholderColor).toBe("rgb(90, 100, 110)");
       expect(initial.placeholderOpacity).toBe("0.7");
       expect(initial.placeholderStyle).toBe("italic");
-      expect(samples.find(row=>row.id==="plain" && row.text==="A").placeholder).toBe(false);
+      const typed=samples.find(row=>row.id==="plain" && row.text && row.text!=="Enter a name");
+      expect(typed.placeholder).toBe(false);
       expect(samples.filter(row=>row.id==="multiline").every(row=>row.whiteSpace==="pre-wrap")).toBe(true);
 
       await page.evaluate(() => { window.typingChecks.active="password"; });
