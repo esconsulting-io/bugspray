@@ -170,8 +170,8 @@ const clickedLink = evaluateCanonicalProbe(rowRule, evidence([rowObs("record-det
   rowObs("record-detail-via-keyboard", true, { reachedByTab: true }), rowObs("record-detail-from-cell-control", false)]));
 assert.equal(clickedLink.verdict, "unverified");
 const overflowRule = uiReviewFixtureManifest.rules[3] as Extract<DesignRule, { enforcement: "probe" }>;
-const unknownProbe = evaluateCanonicalProbe({ ...overflowRule, probe: { ...overflowRule.probe, id: "row-roles-aligned", expect: undefined } }, evidence([]));
-assert.match(String(unknownProbe.reason), /no canonical helper for probe row-roles-aligned/);
+const unknownProbe = evaluateCanonicalProbe({ ...overflowRule, probe: { ...overflowRule.probe, id: "unknown-probe", expect: undefined } }, evidence([]));
+assert.match(String(unknownProbe.reason), /no canonical helper for probe unknown-probe/);
 
 // Clef request: staged gate as a second question in the same call, images forwarded in order.
 const request = buildClefRequest({ criterion: "C.", requiredText: ["a"], requiredImages: ["shot"], appliesWhen: "Is this destructive?" },

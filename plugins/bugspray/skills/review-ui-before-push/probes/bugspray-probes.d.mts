@@ -19,6 +19,181 @@ export type CanonicalExpectation = {
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export declare const canonicalProbes: {
+    readonly "return-preserves-context": {
+        readonly version: 1;
+        readonly targets: {
+            readonly launcher: "Opens detail from the retained workspace.";
+            readonly detail: "The destination for that specific record.";
+            readonly dismiss: "Close or Back control in the detail.";
+            readonly signals: "Visible nonempty values to compare on return, such as search, selected option, record identifier and draft.";
+            readonly scroller: "The collection viewport, already scrolled away from its origin.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "detail-opened";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "detail-dismissed";
+            readonly state: "visible";
+            readonly before: true;
+            readonly after: false;
+        }, {
+            readonly observation: "context-restored";
+            readonly state: "present";
+            readonly before: true;
+            readonly after: true;
+        }];
+    };
+    readonly "select-visible-labels": {
+        readonly version: 1;
+        readonly targets: {
+            readonly controls: "All visible native selects or combobox controls in one group, including each side of a comparison.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "missing-or-duplicate-label";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "row-roles-aligned": {
+        readonly version: 1;
+        readonly targets: {
+            readonly values: "At least two visible content elements, one per row for the same role. Target the ink or icon wrapper, not the full cell.";
+            readonly edge: "Logical start (default) or end. Include long, missing and alternative values.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "misaligned-edges";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "invalid-field-revealed": {
+        readonly version: 1;
+        readonly targets: {
+            readonly submit: "Submit control on an invalid draft.";
+            readonly field: "The first invalid input, initially collapsed.";
+            readonly error: "Its correction message.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "invalid-field";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "field-focus";
+            readonly state: "focused";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "field-error";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "dismissal-guards-draft": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Prepare the same disposable dirty draft before each path.";
+            readonly field: "Focused editor with unsaved text.";
+            readonly close: "The surface Close button.";
+            readonly confirmation: "The discard decision.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "discard-confirmation-on-escape";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "discard-confirmation-on-close";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "focus-indicator-visible": {
+        readonly version: 1;
+        readonly targets: {
+            readonly control: "One initially unfocused keyboard stop.";
+            readonly ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "focus-indicator";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "pending-action-blocks-repeat": {
+        readonly version: 1;
+        readonly targets: {
+            readonly control: "Initially enabled submit button in a disposable fixture.";
+            readonly name: "Expected accessible button name throughout submission.";
+            readonly request: "Exact URL pattern for the commit request. The probe intercepts and aborts it. Use only synthetic, isolated data.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "duplicate-request";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "action-name";
+            readonly state: "present";
+            readonly before: true;
+            readonly after: true;
+        }, {
+            readonly observation: "pending-disabled";
+            readonly state: "disabled";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "actions-reachable-short-host": {
+        readonly version: 1;
+        readonly targets: {
+            readonly host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.";
+            readonly controls: "First and last body controls and all enabled header and footer actions, in the host.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unreachable-control";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "remove-last-filter": {
+        readonly version: 1;
+        readonly targets: {
+            readonly remove: "Remove button of the last applied filter in a no-match state.";
+            readonly noMatches: "Filtered empty result.";
+            readonly record: "Record restored after clearing the filter.";
+            readonly search: "Search input with a nonempty query.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "matches-restored";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "no-matches";
+            readonly state: "visible";
+            readonly before: true;
+            readonly after: false;
+        }, {
+            readonly observation: "query-preserved";
+            readonly state: "present";
+            readonly before: true;
+            readonly after: true;
+        }, {
+            readonly observation: "remove-filter";
+            readonly state: "visible";
+            readonly before: true;
+            readonly after: false;
+        }];
+    };
     readonly "row-opens-record": {
         readonly version: 1;
         readonly targets: {
@@ -286,6 +461,50 @@ export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
 export declare function readVisibleText(locator: Locator): Promise<string | undefined>;
 export declare function measureState(locator: Locator, state: MeasuredState): Promise<boolean | null>;
 type Targets = {
+    "return-preserves-context": {
+        launcher: Locator;
+        detail: Locator;
+        dismiss: Locator;
+        signals: readonly Locator[];
+        scroller: Locator;
+    };
+    "select-visible-labels": {
+        controls: Locator;
+    };
+    "row-roles-aligned": {
+        values: Locator;
+        edge?: "start" | "end";
+    };
+    "invalid-field-revealed": {
+        submit: Locator;
+        field: Locator;
+        error: Locator;
+    };
+    "dismissal-guards-draft": {
+        field: Locator;
+        close: Locator;
+        confirmation: Locator;
+        reset: () => Promise<void>;
+    };
+    "focus-indicator-visible": {
+        control: Locator;
+        ring?: Locator;
+    };
+    "pending-action-blocks-repeat": {
+        control: Locator;
+        name: string;
+        request: string | RegExp;
+    };
+    "actions-reachable-short-host": {
+        host: Locator;
+        controls: Locator;
+    };
+    "remove-last-filter": {
+        remove: Locator;
+        noMatches: Locator;
+        record: Locator;
+        search: Locator;
+    };
     "row-opens-record": {
         cell: Locator;
         destination: Locator;

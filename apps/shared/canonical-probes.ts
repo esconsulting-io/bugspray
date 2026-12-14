@@ -12,6 +12,92 @@ export type CanonicalExpectation = { observation: string; state: "visible" | "fo
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export const canonicalProbes = {
+  "return-preserves-context": {
+    version: 1,
+    targets: {
+      launcher: "Opens detail from the retained workspace.", detail: "The destination for that specific record.",
+      dismiss: "Close or Back control in the detail.",
+      signals: "Visible nonempty values to compare on return, such as search, selected option, record identifier and draft.",
+      scroller: "The collection viewport, already scrolled away from its origin."
+    },
+    expect: [
+      { observation: "detail-opened", state: "visible", before: false, after: true },
+      { observation: "detail-dismissed", state: "visible", before: true, after: false },
+      { observation: "context-restored", state: "present", before: true, after: true }
+    ]
+  },
+  "select-visible-labels": {
+    version: 1,
+    targets: { controls: "All visible native selects or combobox controls in one group, including each side of a comparison." },
+    expect: [{ observation: "missing-or-duplicate-label", state: "present", before: false, after: false }]
+  },
+  "row-roles-aligned": {
+    version: 1,
+    targets: {
+      values: "At least two visible content elements, one per row for the same role. Target the ink or icon wrapper, not the full cell.",
+      edge: "Logical start (default) or end. Include long, missing and alternative values."
+    },
+    expect: [{ observation: "misaligned-edges", state: "present", before: false, after: false }]
+  },
+  "invalid-field-revealed": {
+    version: 1,
+    targets: { submit: "Submit control on an invalid draft.", field: "The first invalid input, initially collapsed.", error: "Its correction message." },
+    expect: [
+      { observation: "invalid-field", state: "visible", before: false, after: true },
+      { observation: "field-focus", state: "focused", before: false, after: true },
+      { observation: "field-error", state: "visible", before: false, after: true }
+    ]
+  },
+  "dismissal-guards-draft": {
+    version: 1,
+    targets: {
+      reset: "Prepare the same disposable dirty draft before each path.",
+      field: "Focused editor with unsaved text.", close: "The surface Close button.", confirmation: "The discard decision."
+    },
+    expect: [
+      { observation: "discard-confirmation-on-escape", state: "visible", before: false, after: true },
+      { observation: "discard-confirmation-on-close", state: "visible", before: false, after: true }
+    ]
+  },
+  "focus-indicator-visible": {
+    version: 1,
+    targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only." },
+    expect: [{ observation: "focus-indicator", state: "visible", before: false, after: true }]
+  },
+  "pending-action-blocks-repeat": {
+    version: 1,
+    targets: {
+      control: "Initially enabled submit button in a disposable fixture.",
+      name: "Expected accessible button name throughout submission.",
+      request: "Exact URL pattern for the commit request. The probe intercepts and aborts it. Use only synthetic, isolated data."
+    },
+    expect: [
+      { observation: "duplicate-request", state: "present", before: false, after: false },
+      { observation: "action-name", state: "present", before: true, after: true },
+      { observation: "pending-disabled", state: "disabled", before: false, after: true }
+    ]
+  },
+  "actions-reachable-short-host": {
+    version: 1,
+    targets: {
+      host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.",
+      controls: "First and last body controls and all enabled header and footer actions, in the host."
+    },
+    expect: [{ observation: "unreachable-control", state: "present", before: false, after: false }]
+  },
+  "remove-last-filter": {
+    version: 1,
+    targets: {
+      remove: "Remove button of the last applied filter in a no-match state.",
+      noMatches: "Filtered empty result.", record: "Record restored after clearing the filter.", search: "Search input with a nonempty query."
+    },
+    expect: [
+      { observation: "matches-restored", state: "visible", before: false, after: true },
+      { observation: "no-matches", state: "visible", before: true, after: false },
+      { observation: "query-preserved", state: "present", before: true, after: true },
+      { observation: "remove-filter", state: "visible", before: true, after: false }
+    ]
+  },
   "row-opens-record": {
     version: 1,
     targets: {
