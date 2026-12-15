@@ -29,4 +29,4 @@ A PR should explain the resulting behavior, relevant checks and limitations. Inc
 
 ## Publication and rights
 
-Project licensing and AgentFlow package redistribution require separate owner decisions. Do not assume permission to redistribute this checkout, contribute code you cannot authorize, or add a license on a maintainer's behalf. Do not commit secrets, local data, provider exports, customer manifests or screenshots containing private information. Follow the [publication checklist](docs/releases.md) for a proposed public export.
+See the [project license and notice](README.md#license) for the terms covering Bugspray-owned source and separately licensed components. Contribute only code and materials you have the right to submit. Keep secrets, local data, provider exports, customer manifests and screenshots containing private information out of commits. Follow the [publication checklist](docs/releases.md) for a proposed public export.
