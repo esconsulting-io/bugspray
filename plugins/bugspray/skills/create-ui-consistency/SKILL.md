@@ -13,6 +13,8 @@ Make the intended UI automatic where the owning code can guarantee it. For varia
 2. Find the smallest owner that can guarantee the expectation. Keep one-off defects in the owning component or route with a focused regression check where useful.
 3. Check for an existing rule before creating one. Call `get_reporting_guide` before using Bugspray MCP. Resolve the project from `.bugspray/ui-review.json` or `list_ui_review_projects`, then use `list_design_rules` and inspect rule-set precedence and existing scope. Read any applicable blueprint with [build-with-blueprints](../build-with-blueprints/SKILL.md) when the expectation concerns page layout.
 
+Use the returned `reference` and a short title when citing a decision. Resolve a number with `get_design_rule` in its owning set. Check `hiddenBy` before using it in a project. Distinguish list positions from saved references. Use the canonical `rule.id` for edits. Keep new product rules in the verified extension set with distinct IDs. When a principle spans several checks, cite each relevant reference and its scope together. Propose the shared change separately if it applies across apps. Leave proposals unnumbered until saved.
+
 ## Trace the surrounding user workflow
 
 Start from the issue and follow the user's task from entry to outcome. Check where users find the action, what the UI asks them to do, what confirms or cancels the change, what gets saved and when, how failures are handled, and where users return. Follow the paths relevant to the issue.

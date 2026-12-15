@@ -173,7 +173,7 @@ function searchableText(rule: DesignRule) {
 function matchesSearch(item: ProjectDesignRule, query: string) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  const text = searchableText(item.rule);
+  const text = `${item.reference?.toLowerCase() ?? ""}\n${searchableText(item.rule)}`;
   return words.some((word) => text.includes(word));
 }
 
@@ -270,6 +270,7 @@ function RulesList({ list, projects, canEdit, onChanged }: { list: ProjectDesign
             <tr key={`${item.ruleSet.id}:${item.rule.id}`} className="cursor-pointer" data-muted={item.hiddenBy ? "" : undefined} onClick={(event) => { if (!(event.target as HTMLElement).closest("a,button")) navigate(ruleLink(item)); }}>
               <th scope="row">
                 <div className="flex min-w-0 flex-col gap-0.5 py-2">
+                  {item.reference && <span className="bugspray-next-mono mr-2 text-xs font-medium">{item.reference}</span>}
                   <Link to={ruleLink(item)} className="bugspray-next-mono break-words text-[13px] font-medium leading-5 text-[#171717] hover:underline">{item.rule.id}</Link>
                   <span className={`line-clamp-2 text-xs font-normal leading-4 ${secondaryText}`} title={ruleExplanation(item.rule)}>{ruleExplanation(item.rule)}</span>
                 </div>
@@ -348,6 +349,7 @@ function RuleView({ list, selected, canEdit, onChanged }: { list: ProjectDesignR
   );
   const meta = (
     <span className="flex flex-wrap items-center gap-2">
+      {stored?.reference && <Tag>{stored.reference}</Tag>}
       <Tag>{ruleSetName}</Tag>
       {item?.hiddenBy && <Tag tone="warning">Hidden by {item.hiddenBy.name}</Tag>}
       {stored && <span>Last changed {formatDateTime(stored.updatedAt)} by {stored.author}</span>}
@@ -658,7 +660,8 @@ function RuleEditor({ project, existing, onClose, onSaved }: { project: ProjectD
   const fieldId = (key: string) => `${uid}-${key.replace(/\./g, "-")}`;
   const check = useFieldErrors(fieldId, normalizeFieldErrors(submission.fieldErrors));
   const error = check.message;
-  const [draft, setDraft] = useState(() => draftFrom(existing?.ruleSet.id ?? sets[0]?.id ?? "", existing?.rule));
+  const defaultSet = sets.length === 2 && sets[0].name === "acorn-ui" ? sets[1] : sets[0];
+  const [draft, setDraft] = useState(() => draftFrom(existing?.ruleSet.id ?? defaultSet?.id ?? "", existing?.rule));
   const [expectedRevisionId, setExpectedRevisionId] = useState(existing?.revisionId);
   const [latest, setLatest] = useState<StoredDesignRule | null>(null);
   const [newSetName, setNewSetName] = useState("");

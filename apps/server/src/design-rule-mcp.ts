@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
-  createDesignRuleSchema, deleteDesignRuleSchema, designRuleIdSchema, restoreRuleRevisionSchema,
+  acornProjectSchema, createDesignRuleSchema, deleteDesignRuleSchema, designRuleIdSchema, restoreRuleRevisionSchema,
   uiReviewProjectKeySchema, updateDesignRuleSchema, updateUiReviewProjectSchema
 } from "../../shared/design-rule-sets.js";
 import { uiRuleTraceIdSchema } from "../../shared/ui-review.js";
@@ -25,8 +25,12 @@ export function registerDesignRuleTools(server: McpServer, api: CatalogMcpApi) {
     description: "List the workspace's UI review projects (the project keys select_ui_rules and review_ui take) with their rule sets in precedence order, version and Clef confidence threshold, plus repositories: the repositories (owner/name, lowercased, most recently seen first) whose .bugspray/ui-review.json project link named the project in select_ui_rules or review_ui. source is database once any project is saved, environment while the BUGSPRAY_UI_REVIEW_PROJECTS fallback is in use, or none; environment describes that fallback.",
     inputSchema: z.strictObject({}), annotations: { readOnlyHint: true }
   }, async () => send("GET", "/ui-review/projects"));
+  server.registerTool("create_acorn_project", {
+    description: `Admin only. Create a UI review project with shared acorn-ui first, an empty project extension set and Acorn detection. Pass key, name and requestId. Optionally specify extension for a name conflict. Save the returned link.content at link.path in the new repository after verifying the key. ${retry}`,
+    inputSchema: acornProjectSchema
+  }, async input => send("POST", "/ui-review/projects", { ...input, setup: "acorn" }));
   server.registerTool("update_ui_review_project", {
-    description: `Edit an existing UI review project by key using its last-read expectedVersion: rename it, replace its ordered ruleSets (IDs or names; the first set wins a duplicated rule ID) set clefMinConfidence (null clears it) or set changeDetection, how describe-ui-change finds components and surfaces: {preset: "acorn"} follows the built-in Acorn preset, {preset: "custom", componentSources: [{packages: ["@acme/ui-*"], tagPrefix: "Acme" | null, namePrefix: "Acme" | null}], surfaces: {table: ["DataTable"], ...}} holds your own, and null clears it. Projects are created and deleted by admins in the Bugspray UI. Admin role required. ${retry} A version_conflict means re-read with list_ui_review_projects.`,
+    description: `Edit an existing UI review project by key using its last-read expectedVersion: rename it, replace its ordered ruleSets (IDs or names; the first set wins a duplicated rule ID) set clefMinConfidence (null clears it) or set changeDetection, how describe-ui-change finds components and surfaces: {preset: "acorn"} follows the built-in Acorn preset, {preset: "custom", componentSources: [{packages: ["@acme/ui-*"], tagPrefix: "Acme" | null, namePrefix: "Acme" | null}], surfaces: {table: ["DataTable"], ...}} holds your own, and null clears it. Admins can create Acorn projects with create_acorn_project. Use Settings for custom setup or deletion. Admin role required. ${retry} A version_conflict means re-read with list_ui_review_projects.`,
     inputSchema: updateUiReviewProjectSchema.safeExtend({ key: uiReviewProjectKeySchema })
   }, async ({ key, ...input }) => send("PATCH", `/ui-review/projects/${segment(key)}`, input));
 
@@ -35,7 +39,7 @@ export function registerDesignRuleTools(server: McpServer, api: CatalogMcpApi) {
     inputSchema: z.strictObject({ project: uiReviewProjectKeySchema }), annotations: { readOnlyHint: true }
   }, async ({ project }) => send("GET", `/ui-review/projects/${segment(project)}/change-detection`));
   server.registerTool("list_design_rules", {
-    description: "List design rules either for a project (every rule of its sets in precedence order; hiddenBy names the higher-precedence set whose rule with the same ID wins, so hidden rows are not applied) or for one rule set (current rules with a bounded cursor). Each rule carries the revisionId that last changed it; pass it as expectedRevisionId when editing.",
+    description: "List design rules either for a project (every rule of its sets in precedence order; hiddenBy names the higher-precedence set whose rule with the same ID wins, so hidden rows are not applied) or for one rule set (current rules with a bounded cursor). Use reference for human citations and rule.id for writes. Each rule carries the revisionId that last changed it; pass it as expectedRevisionId when editing.",
     inputSchema: z.strictObject({ project: uiReviewProjectKeySchema.optional(), ruleSet: ruleSet.optional(), ...page })
       .refine(input => Boolean(input.project) !== Boolean(input.ruleSet), "Pass either project or ruleSet."),
     annotations: { readOnlyHint: true }
@@ -43,8 +47,8 @@ export function registerDesignRuleTools(server: McpServer, api: CatalogMcpApi) {
     ? send("GET", `/ui-review/projects/${segment(project)}/rules`)
     : send("GET", `/design-rule-sets/${segment(set!)}/rules${searchQuery(cursor)}`));
   server.registerTool("get_design_rule", {
-    description: "Read one rule's current content, or its exact content as of revisionId (current tells whether that is still the live version). A rule that did not exist at that revision is unavailable (404); the latest is never substituted.",
-    inputSchema: z.strictObject({ ruleSet, ruleId: designRuleIdSchema, revisionId: z.string().min(1).max(64).optional() }), annotations: { readOnlyHint: true }
+    description: "Read by rule ID or numbered reference (such as AC-001). Get the current content, or its exact content as of revisionId (current tells whether that is still the live version). A rule that did not exist at that revision is unavailable (404); the latest is never substituted.",
+    inputSchema: z.strictObject({ ruleSet, ruleId: z.union([designRuleIdSchema, z.string().regex(/^[A-Z0-9-]+(?:~\d+)?-\d{3,}$/i).max(100)]), revisionId: z.string().min(1).max(64).optional() }), annotations: { readOnlyHint: true }
   }, async ({ ruleSet: set, ruleId, revisionId }) => send("GET", `${rulePath(set, ruleId)}${searchQuery({ revisionId })}`));
   server.registerTool("create_design_rule", {
     description: `Add a rule to a rule set. ${ruleShape} ${instant} ${retry}`,

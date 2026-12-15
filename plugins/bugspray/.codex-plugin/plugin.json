@@ -1,6 +1,6 @@
 {
   "name": "bugspray",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Build UI from blueprints, turn recurring UI issues into reliable checks, review changes, and report reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
@@ -32,7 +32,7 @@
     "defaultPrompt": [
       "Review this UI change with Bugspray before I push.",
       "Find the Bugspray blueprint for this page and check it.",
-      "Use Bugspray to test this app for reproducible bugs."
+      "Set up this Acorn project with shared and project-specific design rules."
     ]
   }
 }

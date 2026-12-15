@@ -1,6 +1,8 @@
 # Bugspray plugin
 
-One install for Claude Code and Codex gives your agent three UI skills and connects the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
+One install for Claude Code and Codex gives your agent four UI skills and connects the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
+
+For a new app, ask **“Set up Checkout with Acorn and its own design rules.”** The [setup-acorn-project skill](skills/setup-acorn-project/SKILL.md) connects the shared rules, a separate set for the app and Acorn change detection. It verifies and writes the project link. The workspace needs a populated `acorn-ui` set and an admin to create projects.
 
 - `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it.
 - `review-ui-before-push`: review a UI change against your project's design rules before pushing.

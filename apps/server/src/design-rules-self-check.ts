@@ -44,6 +44,8 @@ export async function checkDesignRules(store: CatalogStore) {
   await rejects(admin.createRuleSet({ requestId: "set-core", name: "other" }), "request_conflict", 409);
   await rejects(admin.createRuleSet({ requestId: "set-dup", name: "acorn-ui" }), "name_conflict", 409);
   const coreId = core.result.ruleSetId;
+  await rejects(admin.createProject({ setup: "acorn", requestId: "empty-acorn", key: "demo", name: "Demo" }), "acorn_unavailable", 409);
+  assert.equal(await count("ui_review_projects"), 0);
   assert.equal((await reader.getRuleSet("acorn-ui")).id, coreId);
   assert.equal((await reader.getRuleSet(coreId)).owner, "acorn-ui");
   assert.equal((await reader.getRuleSet(coreId)).export.status, "never_exported");
@@ -61,6 +63,8 @@ export async function checkDesignRules(store: CatalogStore) {
   const label = await once(editor.createRule(coreId, { requestId: "r1", rule: judge("forms/label") }));
   const units = await once(editor.createRule("acorn-ui", { requestId: "r2", rule: lint("css/units") }));
   assert.ok(label.result.revisionId && units.result.revisionId); assert.equal(label.result.ruleId, "forms/label");
+  assert.equal((await reader.getRule(coreId, "AC-001")).rule.id, "forms/label");
+  assert.equal((await reader.getRule(coreId, "css/units")).reference, "AC-002");
   await rejects(reader.createRule(coreId, { requestId: "r1", rule: judge("forms/label") }), "forbidden", 403); // replay still needs permission
   assert.deepEqual(await editor.createRule(coreId, { requestId: "r1", rule: judge("forms/label") }), { ...label, replayed: true });
   await rejects(editor.createRule(coreId, { requestId: "r1", rule: judge("forms/label", "Changed") }), "request_conflict", 409);
@@ -104,6 +108,8 @@ export async function checkDesignRules(store: CatalogStore) {
   assert.equal(restoredRule.revisionId, undeleted.result.revisionId);
   assert.equal((restoredRule.rule as Extract<DesignRule, { enforcement: "judge" }>).judge.criterion, "Inputs show a visible label.");
   const restoreRevision = await reader.getRevision(coreId, undeleted.result.revisionId!);
+  assert.equal(restoredRule.reference, "AC-001", "restoring a deleted rule preserves its number");
+  assert.equal((await reader.getRule(coreId, "ac-001", label.result.revisionId!)).reference, "AC-001");
   assert.equal(restoreRevision.operation, "restore"); assert.equal(restoreRevision.restoredFrom, updated.result.revisionId);
   assert.equal(restoreRevision.changes[0].before, null);
   const older = await once(editor.restoreRevision(coreId, label.result.revisionId!, { requestId: "restore-2", ruleId: "forms/label" }));

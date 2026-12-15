@@ -9,12 +9,13 @@ import { maxRulesPerSet } from "./design-rules-content.js";
 import { ruleCountAfter, ruleLimitError, transitionsTo, type ruleSetMutator } from "./design-rules-write.js";
 
 // The latest change to one rule at or before a revision: an index seek on (rule_set_id, rule_id, sequence DESC).
-const asOf = `SELECT t.id AS target_id, c.after_json AS rule_json, c.revision_id, r.author, r.created_at AS updated_at,
+const asOf = `SELECT t.id AS target_id, c.after_json AS rule_json, c.revision_id, r.author, r.created_at AS updated_at, refs.reference,
     (SELECT revision_id FROM design_rules WHERE rule_set_id = t.rule_set_id AND rule_id = ?) AS current_revision_id
   FROM design_rule_revisions t
   LEFT JOIN design_rule_revision_changes c ON c.rule_set_id = t.rule_set_id AND c.rule_id = ? AND c.sequence = (
     SELECT MAX(sequence) FROM design_rule_revision_changes WHERE rule_set_id = t.rule_set_id AND rule_id = ? AND sequence <= t.sequence)
   LEFT JOIN design_rule_revisions r ON r.id = c.revision_id
+  LEFT JOIN design_rule_references refs ON refs.rule_set_id = c.rule_set_id AND refs.rule_id = c.rule_id
   WHERE t.id = ? AND t.rule_set_id = ?`;
 
 export function designRuleRevisions(store: CatalogStore, context: DesignRuleContext, reads: ReturnType<typeof designRuleReads>,
@@ -28,8 +29,13 @@ export function designRuleRevisions(store: CatalogStore, context: DesignRuleCont
   return {
     async getRule(ruleSet, ruleId, revisionId) {
       const set = await reads.resolveSetRow(ruleSet), ref = setRef(set);
+      if (!ruleId.includes("/")) {
+        const match = (await store.all("SELECT rule_id FROM design_rule_references WHERE rule_set_id = ? AND reference = ?", [ref.id, ruleId.toUpperCase()]))[0];
+        if (!match) throw new CatalogError(404, "not_found", "Rule reference not found in this rule set.");
+        ruleId = String(match.rule_id);
+      }
       if (revisionId === undefined) {
-        const row = (await store.all("SELECT * FROM design_rules WHERE rule_set_id = ? AND rule_id = ?", [ref.id, ruleId]))[0];
+        const row = (await store.all("SELECT * FROM design_rules LEFT JOIN design_rule_references USING (rule_set_id, rule_id) WHERE rule_set_id = ? AND rule_id = ?", [ref.id, ruleId]))[0];
         if (!row) throw new CatalogError(404, "not_found", "Rule not found in this rule set.");
         return { ...reads.storedDesignRule(ref, row), current: true };
       }

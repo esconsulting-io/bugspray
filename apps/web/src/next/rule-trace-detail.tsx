@@ -69,7 +69,7 @@ function RuleLink({ project, rule, revisionId = rule.revisionId, className = "" 
   const path = ruleRevisionPath(project, { ...rule, revisionId });
   const style = `bugspray-next-mono break-all text-xs ${secondaryText} ${className}`;
   if (!path) return <span className={style} title={`From ${rule.source}; it has no rule set to open.`}>{rule.ruleId}</span>;
-  return <Link to={path} className={`${style} underline-offset-2 hover:text-[#171717] hover:underline`} title={revisionId ? `Open revision ${revisionId} on the Rules page` : "Open on the Rules page"}>{rule.ruleId}</Link>;
+  return <Link to={path} className={`${style} underline-offset-2 hover:text-[#171717] hover:underline`} title={revisionId ? `Open revision ${revisionId} on the Rules page` : "Open on the Rules page"}>{rule.reference && `${rule.reference} · `}{rule.ruleId}</Link>;
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -163,11 +163,11 @@ function TraceBody({ trace }: { trace: UiRuleTrace }) {
 function checklist(trace: UiRuleTrace, rules: TraceRule[]) {
   const lines = [`# Rule trace: ${screenName(trace.screen)}${trace.screen?.file ? ` (${trace.screen.file})` : ""}`, ""];
   const section = (title: string, entries: string[]) => { if (entries.length) lines.push(`## ${title}`, ...entries, ""); };
-  section("Fix what failed", rules.filter((rule) => ruleStatus(rule) === "fail").map((rule) => `- [ ] ${rule.priority} ${rule.ruleId}: ${rule.summary}${latestEvent(rule, "verdict")?.reason ? ` (${latestEvent(rule, "verdict")!.reason})` : ""}`));
-  section("Finish the evidence", rules.filter((rule) => ruleStatus(rule) === "unverified").map((rule) => `- [ ] ${rule.priority} ${rule.ruleId}: ${blocker(rule)?.detail ?? blocker(rule)?.title ?? rule.summary}`));
+  section("Fix what failed", rules.filter((rule) => ruleStatus(rule) === "fail").map((rule) => `- [ ] ${rule.priority} ${rule.reference ? `${rule.reference} · ` : ""}${rule.ruleId}: ${rule.summary}${latestEvent(rule, "verdict")?.reason ? ` (${latestEvent(rule, "verdict")!.reason})` : ""}`));
+  section("Finish the evidence", rules.filter((rule) => ruleStatus(rule) === "unverified").map((rule) => `- [ ] ${rule.priority} ${rule.reference ? `${rule.reference} · ` : ""}${rule.ruleId}: ${blocker(rule)?.detail ?? blocker(rule)?.title ?? rule.summary}`));
   const delegated = rules.filter((rule) => ruleStatus(rule) === "delegated");
   section("Run locally", lintBatches(delegated.filter((rule) => rule.enforcement === "lint")).map((batch) => `- [ ] \`${batch.command}\` (${batch.rules.length} lint ${batch.rules.length === 1 ? "rule" : "rules"})`));
-  section("Agent checks", delegated.filter((rule) => rule.enforcement !== "lint").map((rule) => `- [ ] ${rule.priority} ${rule.ruleId}: ${stringValue(instructionsOf(rule).check) ?? rule.summary}`));
+  section("Agent checks", delegated.filter((rule) => rule.enforcement !== "lint").map((rule) => `- [ ] ${rule.priority} ${rule.reference ? `${rule.reference} · ` : ""}${rule.ruleId}: ${stringValue(instructionsOf(rule).check) ?? rule.summary}`));
   return lines.join("\n").trim();
 }
 
@@ -256,7 +256,7 @@ function RulesTab({ trace, rules, onExplain }: { trace: UiRuleTrace; rules: Trac
 
   const needle = query.trim().toLowerCase();
   const visible = rules.filter((rule) => (!filter || ruleStatus(rule) === filter) && (!method || rule.enforcement === method) && (!priority || rule.priority === priority)
-    && (!needle || rule.ruleId.toLowerCase().includes(needle) || rule.summary.toLowerCase().includes(needle)));
+    && (!needle || rule.reference?.toLowerCase().includes(needle) || rule.ruleId.toLowerCase().includes(needle) || rule.summary.toLowerCase().includes(needle)));
   // Delegated lint rules share a handful of commands, so they collapse into one batch row.
   const groups = statusOrder.map((status) => {
     const members = visible.filter((rule) => ruleStatus(rule) === status);
@@ -381,7 +381,7 @@ function RuleRow({ entry, status, selected, onSelect }: { entry: ListEntry; stat
     const rule = entry.rule!;
     const { namespace, name } = splitRuleId(rule.ruleId);
     title = name;
-    meta = [namespace, kindLabel(rule.enforcement), blocker(rule)?.short].filter(Boolean).join(" · ");
+    meta = [rule.reference, namespace, kindLabel(rule.enforcement), blocker(rule)?.short].filter(Boolean).join(" · ");
     trailing = rule.priority;
     priorityMuted = rule.priority === "P2" || rule.priority === "P3";
   }

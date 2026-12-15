@@ -101,6 +101,8 @@ assert.deepEqual(row.explanation.conditions.map(condition => [condition.value, c
 assert.deepEqual(row.timeline, []);
 // A duplicate ID in a later set keeps its own row, hidden by the earlier set's revision.
 const hidden = rule(selected, inventory, app.id);
+assert.match(rule(selected, inventory).reference!, /^AC-\d+$/);
+assert.notEqual(hidden.reference, rule(selected, inventory).reference);
 assert.deepEqual([hidden.explanation.outcome, hidden.explanation.hiddenBy], ["duplicate", { ruleSet: { id: core.id, name: "acorn-ui" }, revisionId: await revisionOf("acorn-ui", inventory) }]);
 assert.equal(rule(selected, inventory).explanation.outcome, "recommended");
 

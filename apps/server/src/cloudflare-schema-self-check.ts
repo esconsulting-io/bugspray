@@ -98,6 +98,7 @@ const surfaceCoverageStateMigration = await readFile(
   path.join(rootDir, "migrations/0042_surface_coverage_state.sql"), "utf8"
 );
 const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/0062_design_rule_sets.sql"), "utf8");
+const ruleReferencesMigration = await readFile(path.join(rootDir, "migrations/0075_design_rule_references.sql"), "utf8");
 const projectRepositoriesMigration = await readFile(path.join(rootDir, "migrations/0063_ui_review_project_repositories.sql"), "utf8");
 const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_ui_rule_traces.sql"), "utf8");
 const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0065_ui_review_change_detection.sql"), "utf8");
@@ -621,6 +622,19 @@ assert.ok(
   database.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'design_rule_revision_changes_rule'").get(),
   "rule history reads are indexed by rule set, rule and sequence"
 );
+// Upgrade a set with existing history, including a retired rule. Reopening must never reassign a number.
+database.exec(`INSERT INTO design_rule_revision_changes (revision_id, rule_set_id, sequence, rule_id, before_json, after_json, diff_json)
+  VALUES ('rev_1', 'set_core', 1, 'forms/visible', NULL, '{}', '[]'),
+         ('rev_1', 'set_core', 1, 'forms/retired', '{}', NULL, '[]')`);
+database.exec(ruleReferencesMigration);
+const reference = (id: string) => database.prepare("SELECT reference FROM design_rule_references WHERE rule_set_id = 'set_core' AND rule_id = ?").get(id)?.reference;
+assert.equal(reference("forms/retired"), "AC-001");
+assert.equal(reference("forms/visible"), "AC-002");
+database.exec(`INSERT INTO design_rule_revision_changes (revision_id, rule_set_id, sequence, rule_id, after_json, diff_json)
+  VALUES ('rev_1', 'set_core', 1, 'forms/added', '{}', '[]')`);
+database.exec(ruleReferencesMigration);
+assert.equal(reference("forms/added"), "AC-003");
+assert.equal(reference("forms/visible"), "AC-002");
 // Project repositories are keyed by project and repository, re-run safely, and go with their project.
 database.exec(projectRepositoriesMigration);
 database.exec(projectRepositoriesMigration);

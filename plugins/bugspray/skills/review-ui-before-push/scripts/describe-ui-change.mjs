@@ -554,7 +554,8 @@ const projectLinkHelp = (problem, file) => [
   "",
   `${JSON.stringify({ version: 1, project: "<project key>" }, null, 2)}`,
   "",
-  "Call list_ui_review_projects on the Bugspray MCP server to find the project key (or create the project in Bugspray Settings → UI review), commit the file, and rerun this script."
+  "Call list_ui_review_projects on the Bugspray MCP server to find the project key (or create the project in Bugspray Settings → UI review), commit the file, and rerun this script.",
+  "For a new Acorn app, the setup-acorn-project skill can connect shared rules, project extensions and Acorn detection in one step."
 ].join("\n");
 
 /**

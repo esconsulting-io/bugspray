@@ -17,7 +17,7 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 | Workflow lifecycle | `move_product_workflow`, `archive_product_workflow`, `restore_product_workflow` |
 | Authentication | `list_auth_profiles`; bridge `authenticate_profile`; hosted authenticated discovery/browser tools when supported |
 | Local UI review | `list_ui_review_projects`, `get_ui_change_detection`, `select_ui_rules`, `review_ui` (hosted workspaces); `list_ui_rule_traces`, `get_ui_rule_trace`, `explain_rule_for_trace` |
-| UI review rules | `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
+| UI review rules | `create_acorn_project`, `list_design_rules`, `get_design_rule`, `create_design_rule`, `update_design_rule`, `delete_design_rule`, `list_rule_revisions`, `restore_rule_revision`, `update_ui_review_project` ([edit rules from an agent](#edit-rules-from-an-agent)) |
 | Page shapes | `select_blueprint`, `get_blueprint`, `check_blueprint`, `list_blueprint_checks`, `suggest_blueprint` ([build screens from blueprints](#build-screens-from-blueprints)); `add_blueprint_example`, `edit_blueprint`, `archive_blueprint`, `restore_blueprint` for authors ([author blueprints](#author-blueprints)) |
 | Suite planning | `plan_pr_suites`, `plan_and_save_pr_suites` |
 
@@ -243,6 +243,10 @@ Judge rules use [`@cf/cloudflare/clef`](https://developers.cloudflare.com/worker
 
 ### Configure projects
 
+For a new Acorn app, call `create_acorn_project` with `{ "name": "Checkout", "key": "checkout", "requestId": "start-checkout" }`. This requires a populated `acorn-ui` workspace set. The transaction links that set first, creates a separate empty set and enables Acorn detection. The optional `extension` specifies a unique set name. By default the name comes from the key with dots and underscores replaced by hyphens, limited to 64 characters. Reuse the request ID for a retry. Verify the key and save `link.content` as `.bugspray/ui-review.json`.
+
+The workspace assigns a permanent `reference` to each rule in its set. Acorn uses `AC`, other sets use their original uppercase names with a suffix for collisions. Edits, retirement and restoration preserve the reference. Look up a reference with `get_design_rule` using `ruleSet` and `ruleId`, or pass it in `review_ui.ruleIds` for an explicit check. Only effective references work in a project review. Use the underlying rule ID for writes. Temporary manifest replacements have no workspace reference.
+
 Workspace administrators create rule sets and UI review projects in Bugspray Settings. A project has a `key` (the `project` argument; lowercase letters, digits, dots, underscores and hyphens, up to 80 characters), its rule sets in precedence order, an optional `clefMinConfidence` (0.1 to 0.99; default 0.17), and optional `changeDetection` settings. The project form shows the project link snippet to commit as `.bugspray/ui-review.json`.
 
 The `uiReviewProjects` tenant manifest is the fallback used only while the database has no project. Each fallback project has an `id`, an optional `clefMinConfidence`, and `manifests`, `rules`, or both:
@@ -291,11 +295,11 @@ Who may do what follows the caller's Bugspray role. A signed-in client acts as i
 | --- | --- | --- |
 | Read rules, revisions and projects | `list_design_rules`, `get_design_rule`, `list_rule_revisions`, `list_ui_review_projects`, `get_ui_change_detection` | Every role, including `read_only` |
 | Edit rules | `create_design_rule`, `update_design_rule`, `delete_design_rule`, `restore_rule_revision` | `reviewer`, `admin` and `owner` |
-| Administer a project | `update_ui_review_project` (rename, reorder its `ruleSets`, set `clefMinConfidence` or `changeDetection`) | `admin` and `owner` |
+| Administer a project | `create_acorn_project`, `update_ui_review_project` (rename, reorder its `ruleSets`, set `clefMinConfidence` or `changeDetection`) | `admin` and `owner` |
 
 Unlike other administrator-only configuration, design rules and UI review projects can also be administered by an `mcp`-scoped service token, which has no member role; a local install can do both too. Anything else gets `forbidden`.
 
-Some changes stay in Bugspray Settings and have no MCP tool: creating and deleting UI review projects; creating rule sets and changing a set's name, owner or repository binding; and importing a set from, or exporting it to, a repository `rules.json`.
+Use Bugspray Settings for custom project creation, project deletion, standalone rule set creation, changes to a set's name, owner or repository binding, and repository imports and exports.
 
 ### Use Bugspray with your own design system
 

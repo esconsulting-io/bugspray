@@ -48,7 +48,7 @@ export type RuleExplanation = {
  * (SelectedRule.source.manifest: `owner/repo:path` or `rule-set:name`), which tells apart rules from submitted or
  * GitHub manifests that carry no rule set.
  */
-export type TraceRuleRef = { ruleId: string; ruleSet: RuleSetRef | null; revisionId: string | null; source: string };
+export type TraceRuleRef = { ruleId: string; reference?: string; ruleSet: RuleSetRef | null; revisionId: string | null; source: string };
 
 export type UiRuleTraceEvent =
   | { kind: "recommended"; at: string; instructions: Record<string, unknown> }

@@ -24,11 +24,13 @@ export type LoadedManifest = {
   headRevisionId?: string | null;
   // Rule ID to the revision that last changed it; database provenance only.
   revisionIds?: Readonly<Record<string, string>>;
+  references?: Readonly<Record<string, string | undefined>>;
   manifest: DesignRuleManifest;
 };
 
 export type RuleSource = { url: string | null; revision: string; provenance: LoadedManifest["provenance"]; manifest: string };
 export type SelectedRule = {
+  reference?: string;
   id: string;
   summary: string;
   priority: DesignRule["priority"];
@@ -71,7 +73,8 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
     const manifest = manifestIdentity(loaded);
     for (const rule of loaded.manifest.rules) {
       selection.considered++;
-      const ref = { ruleSet: loaded.ruleSet ?? null, revisionId: loaded.revisionIds?.[rule.id] ?? null };
+      const reference = loaded.references?.[rule.id];
+      const ref = { ruleSet: loaded.ruleSet ?? null, revisionId: loaded.revisionIds?.[rule.id] ?? null, ...(reference ? { reference } : {}) };
       const match = matchRule(rule, change);
       const consideration = { ruleId: rule.id, ...ref, source: manifest, enforcement: rule.enforcement, priority: rule.priority, summary: rule.summary,
         ...(rule.explanation ? { ruleExplanation: rule.explanation } : {}) };
@@ -83,7 +86,7 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
           summary: `Hidden: ${winner.ruleSet ? `rule set ${winner.ruleSet.name}` : "an earlier manifest"} defines ${rule.id} earlier in precedence order.` } });
         continue;
       }
-      seen.set(rule.id, ref);
+      seen.set(rule.id, { ruleSet: ref.ruleSet, revisionId: ref.revisionId });
       const { reasons, files, targets, ...explanation } = match;
       if (match.outcome !== "recommended") {
         selection.skipped++;

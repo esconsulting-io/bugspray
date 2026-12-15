@@ -71,6 +71,7 @@ export async function loadDatabaseManifests(loaded: ProjectRuleSets, requests: U
     if (!request) {
       manifests.push({ ...base, ...(bound?.branch ? { branch: bound.branch } : {}), provenance: "database",
         revisionIds: Object.fromEntries(ruleSet.rules.map(({ rule, revisionId }) => [rule.id, revisionId])),
+        references: Object.fromEntries(ruleSet.rules.map(({ rule, reference }) => [rule.id, reference])),
         manifest: { version: 1, owner: ruleSet.owner, rules: ruleSet.rules.map(({ rule }) => rule) } });
       continue;
     }

@@ -17,7 +17,7 @@ import { createWorkerMcpApiRequest } from "./worker-app.js";
 
 const toolNames = ["list_ui_review_projects", "update_ui_review_project", "list_design_rules", "get_design_rule", "create_design_rule",
   "update_design_rule", "delete_design_rule", "list_rule_revisions", "restore_rule_revision", "list_ui_rule_traces", "get_ui_rule_trace", "explain_rule_for_trace",
-  "get_ui_change_detection"];
+  "get_ui_change_detection", "create_acorn_project"];
 type Result = { isError?: boolean; structuredContent?: unknown };
 type Tool = { name: string; description?: string };
 const content = (result: Result) => result.structuredContent as Record<string, any>;
@@ -112,9 +112,35 @@ async function checkTools(call: (name: string, args?: Record<string, unknown>) =
     detection: { preset: null, componentSources: custom.componentSources, surfaces: custom.surfaces } });
   assert.deepEqual(configured, await read("/ui-review/projects/acme.forms/change-detection"), "MCP and the HTTP API agree");
   assert.equal(content(await call("get_ui_change_detection", { project: "acme.none" })).status, 404);
+
+  const setup = { requestId: "acorn-start", key: "demo.app", name: "Demo" };
+  const started = content(await call("create_acorn_project", setup));
+  assert.equal(started.extension, "demo-app", JSON.stringify(started));
+  assert.equal(started.link.path, ".bugspray/ui-review.json");
+  assert.deepEqual(JSON.parse(started.link.content), { version: 1, project: "demo.app" });
+  assert.equal(content(await call("create_acorn_project", setup)).replayed, true);
+  const loaded = await read("/ui-review/projects/demo.app");
+  assert.deepEqual(loaded.ruleSets.map((set: { name: string }) => set.name), ["acorn-ui", "demo-app"]);
+  assert.deepEqual(loaded.changeDetection, { preset: "acorn" });
+  const add = (set: string, id: string) => call("create_design_rule", { ruleSet: set, requestId: `${set}-${id}`, rule: agentRule(id) });
+  await add("demo-app", "demo/details");
+  await add("demo-app", "forms/shared");
+  await add("acorn-ui", "forms/later");
+  const list = content(await call("list_design_rules", { project: "demo.app" }));
+  assert.deepEqual(list.items.map((item: { reference: string }) => item.reference), ["AC-002", "AC-001", "DEMO-APP-001", "DEMO-APP-002"]);
+  assert.equal(list.items.at(-1).hiddenBy.name, "acorn-ui");
+  assert.equal(content(await call("get_design_rule", { ruleSet: "acorn-ui", ruleId: "AC-001" })).rule.id, "forms/shared");
+  assert.equal((await call("get_design_rule", { ruleSet: "demo-app", ruleId: "AC-001" })).isError, true);
+  const collision = { requestId: "second-start", name: "Another", key: "demo-app" };
+  assert.equal(content(await call("create_acorn_project", collision)).code, "extension_conflict");
+  assert.equal(content(await call("create_acorn_project", { ...collision, extension: "another" })).extension, "another");
+  const second = content(await call("list_design_rules", { project: "demo-app" }));
+  assert.deepEqual(second.items.map((item: { reference: string }) => item.reference), ["AC-002", "AC-001"]);
 }
 
 const seed = [
+  ["/design-rule-sets", { requestId: "seed-core", name: "acorn-ui" }],
+  ["/design-rule-sets/acorn-ui/rules", { requestId: "seed-shared", rule: agentRule("forms/shared") }],
   ["/design-rule-sets", { requestId: "seed-set", name: "forms-ui" }],
   ["/ui-review/projects", { requestId: "seed-project", key: "acme.forms", name: "Forms", ruleSets: ["forms-ui"] }]
 ] as const;
@@ -146,6 +172,7 @@ await withClient({ apiRequest: readOnly }, async call => {
   assert.equal(denied.isError, true); assert.match(content(denied).error, /read_only bugspray role cannot perform POST/);
 });
 await withClient({ apiRequest: reviewer }, async call => {
+  assert.equal((await call("create_acorn_project", { key: "denied", name: "Denied", requestId: "no" })).isError, true);
   const denied = await call("update_ui_review_project", { key: "acme.forms", requestId: "reviewer-project", expectedVersion: 1, name: "Nope" });
   assert.equal(denied.isError, true, "project changes are admin work");
 });
