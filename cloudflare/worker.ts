@@ -36,7 +36,7 @@ import {
 import { createDesignRules } from "../apps/server/src/design-rules.js";
 import { createHostedUiReview } from "../apps/server/src/ui-review-hosted.js";
 import { createUiRuleTraces } from "../apps/server/src/ui-rule-traces.js";
-import { workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
+import { workerPreflightReceipts, workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
   authenticateMcpOAuthToken,
@@ -523,6 +523,9 @@ async function handleMcpRequest(
           : { type: "service", id: "bootstrap-service-token", name: "Default service token" }
     ),
     artifactMode: "inline",
+    preflight: interactiveIdentity
+      ? { actor: interactiveIdentity, receipts: workerPreflightReceipts(requestBindings) }
+      : undefined,
     ...hostedUiReviewTools(requestBindings, interactiveIdentity ? `user:${interactiveIdentity.id}`
       : managedToken ? `service:${managedToken.id}` : "service:bootstrap-service-token"),
     authenticatedDiscovery: true,
