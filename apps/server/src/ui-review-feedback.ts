@@ -65,6 +65,8 @@ const probeFailures: Record<string, string> = {
   "failed-load-shows-error.error-state-with-retry": "When loading fails, no error with a retry action appears.",
   "failed-load-shows-error.empty-state": "When loading fails, the empty state appears as if there were no data.",
   "no-horizontal-overflow.workspace-horizontal-scroll": "On a narrow screen the workspace scrolls sideways.",
+  "settings-action-gap.desktop-clearance": "The standalone settings action sits too close to a field on desktop.",
+  "settings-action-gap.mobile-clearance": "The standalone settings action sits too close to a field on mobile.",
   "disabled-when-unavailable.control-disabled": "The control stays enabled when it cannot be used."
 };
 const probeFixes: Record<string, string> = {
@@ -76,6 +78,7 @@ const probeFixes: Record<string, string> = {
   "redundant-dismissal-controls": "Keep one dismissal control and give each other action a distinct consequence.",
   "failed-load-shows-error": "When loading fails, say so and offer Retry instead of showing the empty state.",
   "no-horizontal-overflow": "Let content wrap or stack when there isn't enough room, so nothing scrolls sideways.",
+  "settings-action-gap": "Place the standalone action in a dedicated group with at least the small spacing token between it and the nearest field.",
   "disabled-when-unavailable": "Disable the control while it cannot be used, and say why when that isn't obvious."
 };
 

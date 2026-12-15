@@ -334,6 +334,24 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "settings-action-gap": {
+        readonly version: 1;
+        readonly targets: {
+            readonly field: "The rendered input, textarea or picker closest to the standalone settings action. Use one visible control.";
+            readonly action: "The nearest visible button in the standalone settings action group. Exclude integrated control buttons.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "desktop-clearance";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "mobile-clearance";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
     readonly "drawer-header-scroll-fade": {
         readonly version: 2;
         readonly targets: {
@@ -547,6 +565,10 @@ type Targets = {
     "no-horizontal-overflow": {
         workspace: Locator;
         width?: number;
+    };
+    "settings-action-gap": {
+        field: Locator;
+        action: Locator;
     };
     "drawer-header-scroll-fade": {
         header: Locator;

@@ -225,6 +225,56 @@ try {
   assert.deepEqual(verdicts["working-extra"], { "workflows/failed-load-is-not-shown-as-empty": "pass", "layout/no-workspace-horizontal-overflow": "pass" });
   assert.deepEqual(verdicts["broken-extra"], { "workflows/failed-load-is-not-shown-as-empty": "fail", "layout/no-workspace-horizontal-overflow": "fail" });
 
+  const gapRule = {
+    id: "standalone/separate-settings-actions-from-fields",
+    summary: "Separate standalone settings actions from fields with at least the small spacing token.",
+    source: "SKILL.md#settings-section-composition", priority: "P2", enforcement: "probe",
+    appliesTo: { regions: [{ facts: { settingsActions: "standalone" } }] },
+    probe: { id: "settings-action-gap", steps: "Measure the nearest field and standalone action at desktop and mobile widths." }
+  };
+  const gapManifests = [{ repository: fixtureManifestSource.repository,
+    content: JSON.stringify({ version: 1, owner: "acorn-ui", rules: [gapRule] }) }];
+  const gapTarget = { file: webhooksView, view: "/webhooks", region: "settings", name: "Edit settings", kind: "drawer",
+    mode: { id: "edit", name: "Edit settings" } };
+  for (const [facts, matches] of [[{ settingsActions: "standalone" }, true], [{ settingsActions: "integrated" }, false]] as const) {
+    const result: { tiers: { probe: Selected[] } } = await tool("select_ui_rules", {
+      project: "acorn-app",
+      change: { ...change, appMap: { path: ".bugspray/app-map.json", regions: 1 }, targets: [{ ...gapTarget, facts }] },
+      manifests: gapManifests
+    });
+    assert.deepEqual(result.tiers.probe.map(rule => [rule.id, rule.instructions.probeId, rule.instructions.canonical]),
+      matches ? [[gapRule.id, "settings-action-gap", true]] : []);
+  }
+
+  const gapCases = [
+    { css: "", expected: "pass", gaps: [8, 8] },
+    { css: "@media (max-width: 500px) { section { gap: 0 } }", expected: "fail", gaps: [8, 0] },
+    { css: "section { flex-direction: row; gap: 0 }", expected: "fail", gaps: [0, 0] },
+    { css: "@media (max-width: 500px) { button { display: none } }", expected: "unverified", gaps: [8, undefined] },
+    { css: ":root { --acorn-space-sm: initial }", expected: "unverified", gaps: [undefined, undefined] }
+  ];
+  for (const { css, expected, gaps } of gapCases) {
+    await page.setContent(`<style>:root { --acorn-space-sm: 8px } section { display: flex; flex-direction: column;
+      align-items: start; gap: 8px } ${css}</style><section><label for="settings-field">Failure message</label>
+      <textarea id="settings-field"></textarea><button disabled>Reset to default</button></section>`);
+    const original = page.viewportSize();
+    const capture = createUiReviewCapture(page, "Edit settings", "settings-action-gap");
+    await createUiReviewProbes(capture, 0).run("settings-action-gap", {
+      field: page.getByRole("textbox", { name: "Failure message" }),
+      action: page.getByRole("button", { name: "Reset to default" }).describe("Settings action label ".repeat(12))
+    });
+    assert.deepEqual(page.viewportSize(), original, "settings action probe restores the caller's viewport");
+    const evidence = await capture.evidence();
+    assert.deepEqual(evidence.observations.map(item => item.probe?.facts?.gapPx), gaps);
+    const graded = await tool<{ results: { id: string; verdict: string }[]; feedback: { text: string } }>("review_ui", {
+      project: "acorn-app", ruleIds: [gapRule.id], evidence, manifests: gapManifests
+    });
+    assert.equal(graded.results.find(item => item.id === gapRule.id)?.verdict, expected, css);
+    if (css.includes("gap: 0") && css.startsWith("@media")) {
+      assert.match(graded.feedback.text, /standalone settings action sits too close to a field on mobile/);
+    }
+  }
+
   const dismissalRule = {
     id: "workflows/one-dismissal-control", summary: "Each surface offers one control that only dismisses it.",
     source: "workflows.md#make-actions-and-outcomes-clear", priority: "P1", enforcement: "probe",

@@ -117,6 +117,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "redundant-dismissal-controls": "One control dismisses the surface without changing work",
   "failed-load-shows-error": "A failed load shows an error with Try again, not an empty state",
   "no-horizontal-overflow": "The page doesn't scroll sideways at a narrow width",
+  "settings-action-gap": "Standalone settings actions have room around them on desktop and mobile",
   "drawer-header-scroll-fade": "The drawer header fades while the body is scrolled",
   "disabled-when-unavailable": "A control can't be used while it isn't available"
 };
