@@ -42,7 +42,7 @@ This starts local storage, the UI and agent connections with repro execution dis
 
 Local data lives in `data/qa.sqlite` and `data/artifacts/`. Keep it private and backed up. For disposable experiments or another checkout, set `QA_SUITE_DATA_DIR` to a distinct absolute directory. If port 3737 is occupied, use `PORT=3738 BUGSPRAY_ENABLE_REPRO_EXECUTION=0 pnpm dev` and open that port.
 
-Repository access is currently required. Public release preparation is underway; licensing and bundled AgentFlow package redistribution remain owner decisions. See the [release policy](docs/releases.md).
+Review the [license terms](#license) before self-hosting.
 
 ## Choose your next step
 
@@ -92,3 +92,9 @@ Start with the [documentation home](docs-site/index.mdx) or [full quickstart](do
 To contribute, read [Contributing](CONTRIBUTING.md), the [contributor guide](docs-site/contributing.mdx), [agent instructions](AGENTS.md) and [domain vocabulary](CONCEPTS.md). See [Security](SECURITY.md), the [Code of Conduct](CODE_OF_CONDUCT.md), and [release and publication policy](docs/releases.md).
 
 The [scheduled cloud QA prompt](docs/cloud-agent-instructions.md) and [PR sweep prompt](docs/pr-sweep-agent-instructions.md) are repository-specific automation references.
+
+## License
+
+Bugspray-owned source code and accompanying project documentation are available under the [MIT License](LICENSE.md). MIT permits self-hosting, internal QA at for-profit companies, and commercial reuse and redistribution of covered material. Copies or substantial portions must include the copyright and permission notices.
+
+The [project notice](NOTICE) lists separately licensed components. The five proprietary Acorn and AgentFlow archives in `vendor/` remain subject to their own terms. Permission to redistribute those archives must come from their rights holders.
