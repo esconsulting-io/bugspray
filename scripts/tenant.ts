@@ -70,6 +70,7 @@ const manifestSchema = z.object({
   }).strict(),
   acceptLegacyRunnerCallbacks: z.boolean().default(false),
   surfaceCoverageEnabled: z.boolean().default(true),
+  mcpActivityEnabled: z.boolean().optional(),
   draftRecoveryBlocksDiscovery: z.boolean().default(true),
   fixAgent: z.object({ provider: z.literal("cursor"), repository: z.string().url().refine(value => {
     const url = new URL(value);
@@ -77,8 +78,7 @@ const manifestSchema = z.object({
   }, "repository must be an HTTPS repository URL without credentials"), baseBranch: z.string().trim().min(1).max(255).default("main") }).strict().optional(),
   uiReviewProjects: uiReviewProjectsSchema.optional(),
   suiteInventory: z.object({ productId: z.uuid(), manifestPath: registryPath.default(".bugspray/suites.json"), planningPolicy: suitePlanningPolicySchema.optional(), automaticPrEnabled: z.boolean().default(false),
-    // Registered-suites policy for any repository; absent keeps the Syncly standing policy read from snc-spa main.
-    automaticPrPolicy: registeredSuitesPolicySchema.optional(), hostedAiEnabled: z.boolean().default(false),
+    automaticPrPolicy: registeredSuitesPolicySchema.optional(), recordsPilotEnabled: z.boolean().optional(), hostedAiEnabled: z.boolean().default(false),
     // Further repositories on the same GitHub installation, each with its own product, manifest and policies.
     repositories: suiteRepositoriesSchema.optional() }).strict().optional(),
   integrationBroker: z.discriminatedUnion("mode", [
@@ -554,6 +554,7 @@ function renderConfig(manifest: TenantManifest) {
     vars: {
       BUGSPRAY_ENFORCE_PUBLIC_ORIGIN: "1",
       BUGSPRAY_ENABLE_SURFACE_COVERAGE: manifest.surfaceCoverageEnabled ? "1" : "0",
+      ...(manifest.mcpActivityEnabled ? { BUGSPRAY_ENABLE_MCP_ACTIVITY: "1" } : {}),
       BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY: manifest.draftRecoveryBlocksDiscovery ? "1" : "0",
       BUGSPRAY_HUMAN_AUTH_MODE: manifest.humanAccess.mode,
       BUGSPRAY_RELEASE_SHA: currentReleaseSha(),
@@ -565,6 +566,7 @@ function renderConfig(manifest: TenantManifest) {
       ...(manifest.suiteInventory?.planningPolicy ? { BUGSPRAY_SUITE_PLANNING_POLICY: JSON.stringify(manifest.suiteInventory.planningPolicy) } : {}),
       ...(manifest.suiteInventory?.automaticPrEnabled ? { BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } : {}),
       ...(manifest.suiteInventory?.automaticPrPolicy ? { BUGSPRAY_AUTOMATIC_PR_POLICY: JSON.stringify(manifest.suiteInventory.automaticPrPolicy) } : {}),
+      ...(manifest.suiteInventory?.recordsPilotEnabled ? { BUGSPRAY_ENABLE_RECORDS_PILOT: "1" } : {}),
       ...(manifest.suiteInventory?.repositories?.length ? { BUGSPRAY_SUITE_REPOSITORIES: JSON.stringify(manifest.suiteInventory.repositories) } : {}),
       ...(manifest.suiteInventory?.hostedAiEnabled ? { BUGSPRAY_SUITE_HOSTED_AI_ENABLED: "1" } : {}),
       ...(manifest.acceptLegacyRunnerCallbacks ? { BUGSPRAY_ACCEPT_LEGACY_RUNNER_CALLBACKS: "1" } : {}),

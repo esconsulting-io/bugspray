@@ -60,6 +60,12 @@ try {
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.equal(config.vars.BUGSPRAY_ENABLE_SURFACE_COVERAGE, "1", "existing tenants keep coverage enabled");
+  assert.equal(config.vars.BUGSPRAY_ENABLE_MCP_ACTIVITY, undefined);
+  save({ ...primary, mcpActivityEnabled: true });
+  assert.equal(run("config", primaryId).status, 0);
+  assert.equal(readConfig(generated(primaryId)).vars.BUGSPRAY_ENABLE_MCP_ACTIVITY, "1");
+  save({ ...primary, mcpActivityEnabled: "true" });
+  assert.match(run("config", primaryId).stderr, /mcpActivityEnabled/);
   assert.equal(config.vars.BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY, "1", "existing tenant draft policy is retained");
   save({ ...primary, surfaceCoverageEnabled: false });
   assert.equal(run("config", primaryId).status, 0);
@@ -228,8 +234,15 @@ else if (args[2] === "queues" && args[4] === state.slackQueue) {
   assert.notEqual(run("config", "--", externalId).status, 0, "Manifest repositories need the automatic flow switched on");
   save(manifest);
   assert.equal(run("config", "--", externalId).status, 0);
-  assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_AUTOMATIC_PR_POLICY, undefined, "No policy keeps the Syncly standing-policy path");
+  assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_AUTOMATIC_PR_POLICY, undefined);
+  assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_ENABLE_RECORDS_PILOT, undefined);
   assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_SUITE_REPOSITORIES, undefined);
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, recordsPilotEnabled: true } });
+  assert.equal(run("config", "--", externalId).status, 0);
+  assert.equal(readConfig(generated(externalId)).vars.BUGSPRAY_ENABLE_RECORDS_PILOT, "1");
+  save({ ...manifest, suiteInventory: { ...manifest.suiteInventory, recordsPilotEnabled: "true" } });
+  assert.match(run("config", "--", externalId).stderr, /recordsPilotEnabled/);
+  save(manifest);
 
   assert.deepEqual(external.services, [{ binding: "INTEGRATION_BROKER", service: manifest.integrationBroker.serviceName }]);
   assert.equal(external.vars.BUGSPRAY_HUMAN_AUTH_MODE, "cloudflare-access");

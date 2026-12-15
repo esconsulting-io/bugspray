@@ -32,7 +32,7 @@ const manifestSchema = z.object({
   managePortalDomains: z.boolean().default(true),
   githubWebhook: githubWebhookSchema.optional(),
   githubWebhooks: z.array(githubWebhookSchema).min(1).max(32).optional(),
-  // Tenants that may drive the automatic "Bugspray / registered suites" check; absent keeps the Syncly-only pilot.
+  // Tenants that may drive the automatic "Bugspray / registered suites" check.
   automaticPr: z.array(automaticPrTenantSchema).max(32).optional(),
   databaseName: z.string().regex(/^[a-z][a-z0-9-]{1,62}$/),
   databaseId: z.string().regex(uuid).nullable(),

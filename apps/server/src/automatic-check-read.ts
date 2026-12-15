@@ -5,17 +5,17 @@ import { failureCode } from "./automatic-pr-evidence.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
 export type RecordsRunLookup = (requestIds: string[]) => Promise<Map<string, NonNullable<AutomaticCheckRequest["run"]>>>;
-/** Which workflow carries the evidence and which run links may be shown. Defaults to the Syncly Records pilot. */
+/** Which workflow carries the evidence and which run links may be shown. */
 export type AutomaticCheckDisplay = { runTitle(requestId: string): string; runUrl(url: string | null | undefined): string | null; workflowUrl: string; workflowName: string };
-const recordsDisplay: AutomaticCheckDisplay = { runTitle: recordsRunTitle, runUrl: recordsRunUrl, workflowUrl: RECORDS_WORKFLOW_URL, workflowName: RECORDS_WORKFLOW_NAME };
+export const recordsCheckDisplay: AutomaticCheckDisplay = { runTitle: recordsRunTitle, runUrl: recordsRunUrl, workflowUrl: RECORDS_WORKFLOW_URL, workflowName: RECORDS_WORKFLOW_NAME };
 
 /**
  * One PR commit's check for the report page. The stored work row is read first, so the verdict
  * survives GitHub outages; the CI report and run links are best-effort enrichment.
  */
 export async function readAutomaticCheck(context: { store: SuiteRegistryStore; scope: RegistryScope; pr: number; candidate: string;
-  report?: () => Promise<SuiteCiReport | null>; runs?: RecordsRunLookup; display?: AutomaticCheckDisplay }): Promise<AutomaticCheck | null> {
-  const { store, scope, pr } = context, display = context.display ?? recordsDisplay, key = [scope.workspaceId, scope.repository, scope.productId, pr];
+  display: AutomaticCheckDisplay; report?: () => Promise<SuiteCiReport | null>; runs?: RecordsRunLookup }): Promise<AutomaticCheck | null> {
+  const { store, scope, pr, display } = context, key = [scope.workspaceId, scope.repository, scope.productId, pr];
   const where = "workspace_id=? AND repository=? AND product_id=? AND pull_request_number=?";
   const work = await store.all(`SELECT candidate_commit,state,reason,request_id,created_at,updated_at FROM automatic_pr_work WHERE ${where} ORDER BY updated_at DESC LIMIT 20`, key);
   const row = work.find(w => w.candidate_commit === context.candidate); if (!row) return null;

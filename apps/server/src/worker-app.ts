@@ -214,7 +214,7 @@ import { exchangeLinearCode, linearAuthorizationUrl } from "./linear.js";
 import { listLinearTeams, revokeLinearTokens } from "./linear.js";
 import { linearAccessToken, linearApiUrl, linearConfig, workerLinearAuthorization } from "./worker-linear.js";
 import type { LinearOAuthTokens } from "./linear.js";
-import { isMcpActivityDeployment, isSurfaceCoverageEnabled, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
+import { isMcpActivityEnabled, isSurfaceCoverageEnabled, readTenantDeployment, requestHasTenantHeader } from "./tenant.js";
 import type { SlackFindingNotificationKind as WorkerSlackFindingNotificationKind } from "./slack.js";
 import { isPlaywrightReadinessTimeout, TRANSIENT_REPRO_RETRY_DELAY_SECONDS } from "./repro-retry.js";
 import { reproStepNumbers } from "./repro-script-preflight.js";
@@ -398,7 +398,7 @@ const PREVIEW_ORIGIN_LABEL = /^pr-\d{1,10}$/;
 const PREVIEW_ORIGIN_WILDCARD_LABEL = "pr-*";
 const PREVIEW_ORIGIN_PATTERN_HELP =
   "previewOriginPatterns must contain HTTPS per-pull-request preview origins such as " +
-  `https://${PREVIEW_ORIGIN_WILDCARD_LABEL}.next.syncly-dev.net or https://pr-1234.next.syncly-dev.net. ` +
+  `https://${PREVIEW_ORIGIN_WILDCARD_LABEL}.preview.example.com or https://pr-1234.preview.example.com. ` +
   `The leading label must be pr- followed by digits, or ${PREVIEW_ORIGIN_WILDCARD_LABEL} standing for ` +
   "one or more digits, over at least two further labels. Ports, paths, and credentials are not allowed.";
 
@@ -1324,7 +1324,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
   if (!row) throw new Error("The settings row is missing. Apply the D1 migrations before starting bugspray.");
   const broker = await readIntegrationBrokerConfig(env);
   return workerSettings.settingsFromRow(row, {
-    mcpActivityAvailable: isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL),
+    mcpActivityAvailable: isMcpActivityEnabled(env),
     mcpOauthAvailable: true,
     reproExecutionAvailable: true,
     localAuthBrowserAvailable: false,
@@ -3181,7 +3181,7 @@ function registerApplicationRoutes(
   app.get("/api/ingestion-stats", asyncRoute(async (_req, res) => res.json(await getWorkerIngestionStats(env))));
 
   app.get("/api/mcp-activity", asyncRoute(async (_req, res) => {
-    if (!isMcpActivityDeployment(env.QA_SUITE_PUBLIC_URL)) {
+    if (!isMcpActivityEnabled(env)) {
       throw new HttpError(404, "API route not found.");
     }
     const activity = (await all(

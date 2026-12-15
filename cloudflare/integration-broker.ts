@@ -126,11 +126,10 @@ export function githubWebhookRoutes(env: BrokerBindings): GitHubWebhookRoute[] {
 
 /**
  * Which tenants may use the automatic registered-suites routes, and for registered suites exactly
- * which installation, repository, workflow and ref. Absent keeps the original Syncly-only pilot so a
- * broker release cannot change who is allowed before its manifest does. Malformed allows nobody.
+ * which installation, repository, workflow and ref. Missing or malformed configuration allows nobody.
  */
 export function automaticPrTenants(env: Pick<BrokerBindings, "BUGSPRAY_AUTOMATIC_PR_TENANTS">): AutomaticPrTenant[] {
-  if (env.BUGSPRAY_AUTOMATIC_PR_TENANTS === undefined) return [{ tenantId: "syncly", mode: "records-pilot" }];
+  if (env.BUGSPRAY_AUTOMATIC_PR_TENANTS === undefined) return [];
   try { return z.array(automaticPrTenantSchema).max(32).parse(JSON.parse(env.BUGSPRAY_AUTOMATIC_PR_TENANTS)); }
   catch { console.error("BUGSPRAY_AUTOMATIC_PR_TENANTS is invalid; automatic PR routes are disabled."); return []; }
 }

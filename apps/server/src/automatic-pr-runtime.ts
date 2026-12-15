@@ -2,9 +2,9 @@ import { z } from "zod";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { createAutomaticPrFlow } from "./automatic-pr.js";
-import { readAutomaticCheck } from "./automatic-check-read.js";
+import { readAutomaticCheck, recordsCheckDisplay } from "./automatic-check-read.js";
 import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
-import { workerRecordsActions } from "./records-pilot-provider.js";
+import { recordsPilotEnabled, workerRecordsActions } from "./records-pilot-provider.js";
 import { githubRepositoryTarget } from "./github-app.js";
 import { suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
 import { RECORDS_SUITES, RECORDS_WORKFLOW, RECORDS_WORKFLOW_JOBS } from "../../shared/records-pilot.js";
@@ -44,9 +44,9 @@ export function standingRecordsInventory(inventory: SuiteInventory, observed: re
     suite.runner.suite !== suite.id) } };
 }
 
-/** The tenant manifest's registered-suites policy, or null for the Syncly standing-policy path. An invalid policy disables the flow. */
-export function registeredSuitesPolicy(env: BugsprayBindings): RegisteredSuitesPolicy | null | undefined {
-  if (!env.BUGSPRAY_AUTOMATIC_PR_POLICY) return null;
+/** A registered-suites policy, null for the opted-in Records pilot, or undefined when disabled. */
+export function registeredSuitesPolicy(env: Pick<BugsprayBindings, "BUGSPRAY_AUTOMATIC_PR_POLICY" | "BUGSPRAY_ENABLE_RECORDS_PILOT">): RegisteredSuitesPolicy | null | undefined {
+  if (env.BUGSPRAY_AUTOMATIC_PR_POLICY === undefined) return recordsPilotEnabled(env) ? null : undefined;
   try { return registeredSuitesPolicySchema.parse(JSON.parse(env.BUGSPRAY_AUTOMATIC_PR_POLICY)); }
   catch { console.warn("Automatic PR policy is invalid", { kind: "registered_suites_policy_invalid" }); return undefined; }
 }
@@ -183,6 +183,8 @@ async function repositoryContext(env: BugsprayBindings, repositoryId: number) {
 }
 async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepository) {
   if (env.BUGSPRAY_AUTOMATIC_PR_ENABLED !== "1") return null;
+  const registered = repository ? repository.automaticPrPolicy : registeredSuitesPolicy(env);
+  if (registered === undefined) return null;
   const binding = repository ? suiteRepositoryBinding(env, repository) : undefined;
   const store = createD1SuiteRegistryStore(env.DB), config = binding?.config ?? await workerSuiteDiscovery(env).configuration();
   const connection = binding ? await binding.connection()
@@ -193,8 +195,6 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   // Only a tenant on bugspray.io gets a Details link; the broker rejects any other origin.
   const origin = /^https:\/\/[a-z0-9-]{1,63}\.bugspray\.io$/.test(env.QA_SUITE_PUBLIC_URL ?? "") ? env.QA_SUITE_PUBLIC_URL : undefined;
   const reportUrl = origin ? (pr: number, candidate: string) => `${origin}/automatic-checks/${pr}/${candidate}` : undefined;
-  const registered = repository ? repository.automaticPrPolicy : registeredSuitesPolicy(env);
-  if (registered === undefined) return null;
   let provider: ReturnType<typeof createAutomaticRecordsProvider> | ReturnType<typeof createRegisteredSuitesProvider>, projection: () => Promise<(inventory: SuiteInventory) => SuiteInventory>;
   let display: Parameters<typeof readAutomaticCheck>[0]["display"];
   if (registered) {
@@ -210,6 +210,7 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
   } else {
     const actions = await workerRecordsActions(env, scope, connection); if (!actions) return null;
     const records = createAutomaticRecordsProvider({ actions, reportUrl }); provider = records;
+    display = recordsCheckDisplay;
     // The projection follows the policy on reviewed main, so plan and policy inventories always agree.
     projection = async () => { const observed = await records.observedSuiteIds(); return inventory => standingRecordsInventory(inventory, observed); };
   }

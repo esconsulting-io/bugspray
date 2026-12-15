@@ -1004,7 +1004,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
           profileId: z.string().trim().min(1).describe("A ready or automatic-reauthentication profile ID returned by list_auth_profiles."),
           sourceRunId: z.string().trim().min(1).max(200).optional(),
           applicationUrl: httpUrl.optional().describe(
-            "Optional preview host to explore instead of the profile's own application origin, such as https://pr-1234.next.syncly-dev.net. Rejected unless the profile lists a matching preview origin."
+            "Optional preview host to explore instead of the profile's own application origin, such as https://pr-1234.preview.example.com. Rejected unless the profile lists a matching preview origin."
           )
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }

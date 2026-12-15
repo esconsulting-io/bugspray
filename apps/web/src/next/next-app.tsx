@@ -82,7 +82,7 @@ function ApplicationNavigation({ pathname, user, findingsTotal }: { pathname: st
             <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#171717] text-[#fafafa]"><Bug aria-hidden="true" className="h-3.5 w-3.5" /></span>
             <span className="flex flex-1 flex-col">
               <span className="text-sm font-medium leading-[18px]">Bugspray</span>
-              <span className="text-xs leading-4 text-[#6b6b6b]">Syncly team</span>
+              <span className="text-xs leading-4 text-[#6b6b6b]">QA workspace</span>
             </span>
             <ChevronsUpDown aria-hidden="true" className="h-3.5 w-3.5 text-[#6b6b6b]" />
           </Link>

@@ -23,7 +23,6 @@ export type TenantDeployment = {
 };
 
 const tenantIdPattern = /^[a-z][a-z0-9-]{1,38}[a-z0-9]$/;
-const PRIMARY_BUGSPRAY_ORIGIN = "https://syncly.bugspray.io";
 
 function defaultEnabledFlag(raw: string | undefined, name: string) {
   const value = raw?.trim();
@@ -42,8 +41,8 @@ export function shouldBlockDiscoveryOnDrafts(env: { BUGSPRAY_DRAFT_RECOVERY_BLOC
   return defaultEnabledFlag(env.BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY, "BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY");
 }
 
-export function isMcpActivityDeployment(publicOrigin: string | null | undefined) {
-  return publicOrigin === PRIMARY_BUGSPRAY_ORIGIN;
+export function isMcpActivityEnabled(env: { BUGSPRAY_ENABLE_MCP_ACTIVITY?: string }) {
+  return env.BUGSPRAY_ENABLE_MCP_ACTIVITY === "1";
 }
 
 export function readTenantDeployment(env: TenantBindings): TenantDeployment {
