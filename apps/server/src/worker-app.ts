@@ -2682,6 +2682,35 @@ function registerApplicationRoutes(
     res.status(201).json(asTenantMember((await first(env.DB, "SELECT * FROM tenant_memberships WHERE email = ?", [email]))!));
   }));
 
+  app.put("/api/members/:email/github", asyncRoute(async (req, res) => {
+    // Require an interactive owner even if the request came through a service adapter.
+    const identity = res.locals.bugsprayIdentity as AccessIdentity | undefined;
+    if (!identity || (identity.role !== "owner" && !(identity.id === "password-admin" && !identity.email))) {
+      throw new HttpError(403, "Only a workspace owner can link GitHub accounts.");
+    }
+    const email = requiredEmail(routeParam(req.params.email));
+    const githubUserId = req.body?.githubUserId;
+    if (githubUserId !== null && (!Number.isSafeInteger(githubUserId) || githubUserId < 1)) {
+      throw badRequest("githubUserId must be a positive GitHub account ID, or null to unlink.");
+    }
+    if (!await first(env.DB, "SELECT 1 FROM tenant_memberships WHERE email = ?", [email])) {
+      throw new HttpError(404, "Tenant member not found.");
+    }
+    const workspace = env.BUGSPRAY_TENANT_ID;
+    if (githubUserId && await first(env.DB,
+      "SELECT 1 FROM preflight_members WHERE workspace_id = ? AND github_user_id = ? AND email <> ?",
+      [workspace, githubUserId, email])) throw new HttpError(409, "That GitHub account is already linked.");
+    await env.DB.batch([
+      githubUserId === null
+        ? statement(env.DB, "DELETE FROM preflight_members WHERE workspace_id = ? AND email = ?", [workspace, email])
+        : statement(env.DB, `INSERT INTO preflight_members (workspace_id, email, github_user_id) VALUES (?, ?, ?)
+            ON CONFLICT(workspace_id, email) DO UPDATE SET github_user_id = excluded.github_user_id`, [workspace, email, githubUserId]),
+      auditStatement(env, responseActor(res), githubUserId === null ? "UNLINK_GITHUB_MEMBER" : "LINK_GITHUB_MEMBER",
+        `/api/members/${email}/github`, 200)
+    ]);
+    res.json({ email, githubUserId });
+  }));
+
   app.patch("/api/members/:email", asyncRoute(async (req, res) => {
     const email = requiredEmail(routeParam(req.params.email));
     const role = requiredProductManagedTenantRole(req.body.role);

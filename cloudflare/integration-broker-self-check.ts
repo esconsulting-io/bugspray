@@ -199,6 +199,18 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
   }
   if (url.pathname === `/repos/acme/widgets/git/trees/${"a".repeat(40)}`) return Response.json({ tree: [{ path: "suites.json", type: "blob", mode: "100644", sha: "b".repeat(40), size: 2 }] });
   if (url.pathname === `/repos/acme/widgets/git/blobs/${"b".repeat(40)}`) return new Response("{}");
+  if (url.pathname === "/repos/acme/widgets/pulls/80" || url.pathname === "/repos/acme/widgets/pulls/81") {
+    return Response.json({ base: { repo: { id: 456 } }, head: { repo: { id: url.pathname.endsWith("/80") ? 456 : 789 } } });
+  }
+  if (/^\/user\/[123]$/.test(url.pathname)) {
+    const id = Number(url.pathname.at(-1));
+    return Response.json({ id, login: `dev${id}`, type: "User" });
+  }
+  if (url.pathname.startsWith("/repos/acme/widgets/collaborators/")) {
+    const login = url.pathname.split("/")[5];
+    assert.ok(url.pathname.endsWith("/permission"));
+    return Response.json({ permission: login === "dev2" ? "read" : "write", user: { id: login === "dev1" ? 1 : 2, login } });
+  }
   if (url.pathname === "/repos/acme/widgets/pulls/77" && method === "GET") {
     return Response.json({
       html_url: "https://github.com/acme/widgets/pull/77",
@@ -588,6 +600,14 @@ try {
     "the archive minted exactly one token for exactly one repository"
   );
 
+  const writer = (githubUserId: number, pullRequestNumber?: number) =>
+    gate("/internal/github/repository/preflight-writer", { ...target, githubUserId, pullRequestNumber });
+  assert.deepEqual((await writer(1, 80)).body, { status: "writer", login: "dev1" });
+  assert.deepEqual((await writer(1, 81)).body, { status: "fork" });
+  assert.deepEqual((await writer(2)).body, { status: "not_writer" });
+  assert.deepEqual((await writer(3)).body, { status: "not_writer" }, "recycled login");
+  assert.deepEqual(tokenRequests.at(-1), { repository_ids: [456], permissions: { metadata: "read" } });
+
   const importedManifest = await gate("/internal/github/repository/manifest", { ...target, candidate: headSha, path: "suites.json" });
   assert.equal(importedManifest.status, 200);
   assert.deepEqual(importedManifest.body, { status: "found", text: "{}", blobSha: "b".repeat(40) });
@@ -613,6 +633,7 @@ try {
     "/internal/github/repository/tarball",
     "/internal/github/repository/manifest",
     "/internal/github/repository/lookup",
+    "/internal/github/repository/preflight-writer",
     "/internal/github/repository/head",
     "/internal/github/repository/rules-export"
   ]) {

@@ -9,7 +9,7 @@ import { createSuiteDiscovery } from "./suite-discovery.js";
 import { createCandidateInventoryImports } from "./suite-inventory-import.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
-import { getGitHubManifestBlob, getGitHubPullRequestHead, githubAppConfig } from "./github-app.js";
+import { getGitHubManifestBlob, getGitHubPullRequestHead, getPreflightWriter, githubAppConfig } from "./github-app.js";
 import { brokerRequest, readIntegrationBrokerConfig } from "./integration-broker.js";
 import type { GitHubManifestBlob } from "./github-app.js";
 import type { InventoryImportConfig, InventoryProvider, RepositoryConnection } from "./suite-inventory-import.js";
@@ -17,6 +17,8 @@ import type { SuiteRepository } from "../../shared/registered-suites.js";
 import type { ManifestReader } from "./ui-review-manifests.js";
 import type { RuleRepositoryAccess } from "./design-rule-types.js";
 import { directRuleRepositoryAccess } from "./design-rule-repository.js";
+import { createPreflightReceipts } from "./preflight-receipts.js";
+import { PREFLIGHT_CONFIG_PATH } from "../../shared/preflight.js";
 
 export async function readInventoryProvider(env: BugsprayBindings, installationId: number): Promise<InventoryProvider | null> {
   const broker = await readIntegrationBrokerConfig(env);
@@ -56,6 +58,10 @@ export async function workerRuleRepositoryAccess(env: BugsprayBindings): Promise
   const rows = await createD1SuiteRegistryStore(env.DB).all("SELECT github_installation_id FROM settings WHERE id = 1", []);
   const installationId = Number(rows[0]?.github_installation_id);
   if (!Number.isSafeInteger(installationId) || installationId < 1) return null;
+  return repositoryAccess(env, installationId);
+}
+
+async function repositoryAccess(env: BugsprayBindings, installationId: number): Promise<RuleRepositoryAccess | null> {
   const broker = await readIntegrationBrokerConfig(env);
   if (!broker) {
     const app = githubAppConfig(env);
@@ -68,6 +74,38 @@ export async function workerRuleRepositoryAccess(env: BugsprayBindings): Promise
     read: (repo, commit, path) => call("/internal/github/repository/manifest", { repositoryId: repo.id, repository: repo.fullName, candidate: commit, path }),
     write: (repo, file) => call("/internal/github/repository/rules-export", { repositoryId: repo.id, repository: repo.fullName, ...file })
   };
+}
+
+// Resolve policy afresh from the installed repository's default branch. The
+// submitting branch cannot switch receipts on or relax the eligible check list.
+export function workerPreflightReceipts(env: BugsprayBindings) {
+  const store = createD1SuiteRegistryStore(env.DB);
+  return createPreflightReceipts({ workspaceId: env.BUGSPRAY_TENANT_ID, store, async access(repository) {
+    const [settings] = await store.all("SELECT github_installation_id FROM settings WHERE id = 1", []);
+    const installationId = Number(settings?.github_installation_id);
+    if (!Number.isSafeInteger(installationId) || installationId < 1) return null;
+    const access = await repositoryAccess(env, installationId);
+    if (!access) return null;
+    const repo = await access.lookupRepository(repository).catch(error => {
+      if (error.status === 404) return null;
+      throw error;
+    });
+    if (!repo || repo.fullName.toLowerCase() !== repository) return null;
+    const { commit } = await access.resolveHead(repo);
+    const file = await access.read(repo, commit, PREFLIGHT_CONFIG_PATH);
+    return {
+      config: file.status === "found" ? JSON.parse(file.text) : null,
+      async writer(githubUserId, pullRequestNumber) {
+        const broker = await readIntegrationBrokerConfig(env);
+        if (broker) return brokerRequest<Awaited<ReturnType<typeof getPreflightWriter>>>(broker,
+          "/internal/github/repository/preflight-writer", env.BUGSPRAY_TENANT_ID,
+          { installationId, repositoryId: repo.id, repository, githubUserId, pullRequestNumber });
+        const app = githubAppConfig(env);
+        if (!app) throw new Error("preflight_repository_not_installed");
+        return getPreflightWriter(app, installationId, repo, githubUserId, pullRequestNumber);
+      }
+    };
+  } });
 }
 
 export function workerSuiteDiscovery(env: BugsprayBindings) {

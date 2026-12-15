@@ -55,6 +55,9 @@ for (const pathname of ["/api/admin/metrics/", "/api/Admin/Metrics", "/API/ADMIN
   assert.equal(tenantRoleAllowsRequest("admin", "GET", pathname), true);
 }
 assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/members"), false);
+for (const role of ["read_only", "reviewer", "admin", "owner"] as const) {
+  assert.equal(tenantRoleAllowsRequest(role, "PUT", "/api/members/member@example.com/github"), role === "owner");
+}
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/audit-events"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "GET", "/api/service-tokens"), false);
 assert.equal(tenantRoleAllowsRequest("admin", "POST", "/api/future-sensitive-operation"), false);

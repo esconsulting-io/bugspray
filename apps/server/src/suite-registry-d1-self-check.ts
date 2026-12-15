@@ -7,6 +7,7 @@ import path from "node:path";
 import { getPlatformProxy, unstable_splitSqlQuery } from "wrangler";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { checkSuiteRegistry } from "./suite-registry-self-check.js";
+import { checkPreflightReceipts, membershipMigration, preflightMigration } from "./preflight-receipts-self-check.js";
 
 const directory = await mkdtemp(path.join(tmpdir(), "suite-registry-d1-"));
 const configPath = path.join(directory, "wrangler.json");
@@ -31,5 +32,10 @@ try {
   await proxy.env.DB.exec("CREATE TABLE artifacts (id TEXT PRIMARY KEY,filename TEXT,mime_type TEXT,size_bytes INTEGER)");
   await checkAutomaticInventoryStore(createD1SuiteRegistryStore(proxy.env.DB));
   await checkSuiteDiscoveryStore(createD1SuiteRegistryStore(proxy.env.DB));
+  for (const migration of [membershipMigration, preflightMigration, preflightMigration]) {
+    await proxy.env.DB.batch(unstable_splitSqlQuery(migration).map(sql => proxy.env.DB.prepare(sql)));
+  }
+  await checkPreflightReceipts(createD1SuiteRegistryStore(proxy.env.DB));
+  console.log("Preflight receipts passed on local D1");
   console.log("Suite registry actual local D1: same validation, scope, freshness, concurrency and immutability contract passed");
 } finally { await proxy.dispose(); await rm(directory, { recursive: true, force: true }); }
