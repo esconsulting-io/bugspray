@@ -13,6 +13,7 @@ import type {
 import { findingSeverityLevel } from "../../shared/severity.js";
 import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { badRequest } from "./validation.js";
+import { GITHUB_USER_LOGIN } from "./merge-risk-marker.js";
 
 const GITHUB_API_VERSION = "2026-03-10";
 // GitHub rejects any REST request without a User-Agent, with a 403 and an HTML
@@ -532,6 +533,33 @@ class GitHubTextEncodingError extends Error {}
 async function contentsReader(config: GitHubAppConfig, installationId: number, repository: GitHubRepositoryRef) {
   const token = await createInstallationToken(config, installationId, { repositoryId: repository.id, permissions: { contents: "read" } });
   return { headers: { Authorization: `Bearer ${token}` }, base: repositoryPath(repository.fullName) };
+}
+
+// Look up the stable account ID first. A renamed or recycled handle must never grant another user access.
+export async function getPreflightWriter(config: GitHubAppConfig, installationId: number,
+  repository: GitHubRepositoryRef, githubUserId: number, pullRequestNumber?: number) {
+  const token = await createInstallationToken(config, installationId, {
+    repositoryId: repository.id, permissions: pullRequestNumber ? { pull_requests: "read" } : { metadata: "read" }
+  });
+  const read = async (path: string) => {
+    const response = await githubFetch(config, path, { headers: { Authorization: `Bearer ${token}` }, redirect: "error" }, true);
+    if (response.status === 404) return null;
+    return JSON.parse(await boundedGitHubText(response, 1024 * 1024));
+  };
+  const base = repositoryPath(repository.fullName);
+  if (pullRequestNumber) {
+    const pr = await read(`${base}/pulls/${pullRequestNumber}`);
+    if (pr?.base?.repo?.id !== repository.id || pr?.head?.repo?.id !== repository.id) return { status: "fork" } as const;
+  }
+  const user = await read(`/user/${githubUserId}`);
+  if (user?.type === "User" && user.id === githubUserId && typeof user.login === "string" && GITHUB_USER_LOGIN.test(user.login)) {
+    const result = await read(`${base}/collaborators/${user.login}/permission`);
+    if (result?.user?.id === githubUserId && result.user.login === user.login &&
+      ["write", "maintain", "admin"].includes(result.permission)) {
+      return { status: "writer", login: user.login as string } as const;
+    }
+  }
+  return { status: "not_writer" } as const;
 }
 
 /** Finds a repository the installation can reach by owner/name (case-insensitive), with its default branch. */

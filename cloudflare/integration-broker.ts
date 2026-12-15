@@ -34,6 +34,7 @@ import {
   listGitHubPullRequestFiles,
   listGitHubRepositories,
   lookupGitHubRepository,
+  getPreflightWriter,
   readGitHubAppConfig,
   updateGitHubCheckRun,
   updateGitHubFindingIssue,
@@ -206,6 +207,12 @@ export default {
           return json(result);
         }
         if (url.pathname === "/internal/github/repository/lookup") return await githubRepositoryLookup(env, tenant, body);
+        if (url.pathname === "/internal/github/repository/preflight-writer") {
+          const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+          return json(await getPreflightWriter(githubConfig(env), installationId, githubRepositoryRef(body),
+            requiredPositiveInteger(body.githubUserId, "githubUserId"),
+            body.pullRequestNumber === undefined ? undefined : requiredPositiveInteger(body.pullRequestNumber, "pullRequestNumber")));
+        }
         if (url.pathname === "/internal/github/repository/head") return await githubRepositoryHead(env, tenant, body);
         if (url.pathname === "/internal/github/repository/rules-export") return await githubRulesExport(env, tenant, body);
         if (url.pathname === "/internal/github/records-actions") {

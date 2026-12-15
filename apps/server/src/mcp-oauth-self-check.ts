@@ -412,11 +412,23 @@ try {
     () => reviewerApi("/discovery-sessions", { method: "POST", body: "{}" }),
     /reviewer bugspray role cannot perform POST \/api\/discovery-sessions/
   );
+  const link = (githubUserId: unknown) => fetch(`${baseUrl}/api/members/reviewer%40example.com/github`, {
+    method: "PUT", headers: { Cookie: cookie, Origin: publicOrigin, "Content-Type": "application/json" },
+    body: JSON.stringify({ githubUserId })
+  });
+  const linked = () => database.prepare("SELECT github_user_id FROM preflight_members WHERE workspace_id='syncly'").get()?.github_user_id;
+  assert.equal((await link("untrusted-login")).status, 400);
+  assert.equal((await link(42)).status, 200);
+  assert.equal(linked(), 42);
+  assert.equal((await link(null)).status, 200);
+  assert.equal(linked(), undefined);
+  assert.equal((await link(43)).status, 200);
   const deleteMember = await fetch(`${baseUrl}/api/members/reviewer%40example.com`, {
     method: "DELETE",
     headers: { Cookie: cookie, Origin: publicOrigin }
   });
   assert.equal(deleteMember.status, 200, await deleteMember.clone().text());
+  assert.equal(linked(), undefined, "rejoining must not restore a previous GitHub link");
   assert.equal(await authenticateMcpOAuthToken(bindings, memberAccessToken), null);
   const readdedAt = new Date().toISOString();
   database.prepare(
