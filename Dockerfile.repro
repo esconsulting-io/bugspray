@@ -29,6 +29,8 @@ COPY apps/server/src/import-graph.ts apps/server/src/import-graph.ts
 COPY apps/server/src/route-manifest.ts apps/server/src/route-manifest.ts
 COPY apps/server/src/js-source-scan.ts apps/server/src/js-source-scan.ts
 COPY apps/repro-runner/src/index.ts apps/repro-runner/src/index.ts
+COPY apps/repro-runner/src/discovery-files.ts apps/repro-runner/src/discovery-files.ts
+COPY apps/shared/discovery-controls.ts apps/shared/discovery-controls.ts
 COPY apps/repro-runner/src/video-cursor.mjs apps/repro-runner/src/video-cursor.mjs
 COPY apps/repro-runner/src/native-zoom-extension apps/repro-runner/src/native-zoom-extension
 COPY apps/repro-runner/src/recording-self-check.ts apps/repro-runner/src/recording-self-check.ts

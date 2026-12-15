@@ -29,6 +29,8 @@ import { catalogMcpCall } from "./catalog-mcp-call.js";
 import { registerCatalogTools } from "./catalog-mcp.js";
 import { registerDesignRuleTools } from "./design-rule-mcp.js";
 import { registerBlueprintTools } from "./blueprints-mcp.js";
+import { registerDiscoveryControlTools } from "./discovery-control-mcp.js";
+import { registerTestTenantTools } from "./test-tenant-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
@@ -171,6 +173,8 @@ Use this sequence:
 9. Immediately before submit_finding, retry_repro_validation, or replace_repro_script, call validate_repro_script on the final script. Fix every error, review every warning, and rerun preflight after revisions. Then submit one reproducible, user-impacting finding with the checked Playwright repro. Do not attach screenshots or video; Bugspray generates the authoritative visual evidence while validating the exact submitted script.
 
 ${slackNotificationGuidance}
+
+For relevant workflows, use browser_set_environment and browser_tap to vary viewport, touch, locale, timezone, theme or browser Date. Environment changes reopen the page. Use browser_upload_files for imports and browser_list_downloads/browser_read_download for exports. Copy environment settings and exact file bytes into the independent repro script. Test-workspace setup/reset requires an operator-configured disposable adapter; verify its returned startUrl through normal UI and release it before finishing. Fixture setup is not replayed automatically and never waives the finding bar or shared-data permissions.
 
 The repro is a publication gate. submit_finding creates a validation draft and runs the exact uploaded script twice sequentially. Both runs must produce the expected decisive outcome with non-empty video before publication. Call wait_for_findings with the new finding ID until reproValidationStatus changes from pending; pass multiple IDs together instead of polling each finding. Only passed findings are published and may be described as submitted. After publication, call get_finding_video_download and review the retained video before declaring the submission complete; if the exact named symptom is not readable in the recorded viewport, replace the repro script and validate it again. For action_required, fetch the full finding, improve the script and retry, or withdraw the draft if the claimed bug is invalid. For platform_error, repair a broken script through retry_repro_validation, or retry the existing script unchanged after infrastructure recovers. Revised scripts must pass preflight and both recorded validation runs; withdraw only an invalid claim. Hosted Bugspray automatically retries one failed-to-run validation or Playwright readiness timeout, and that platform retry does not count as an agent retry.
 
@@ -993,6 +997,8 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
       `/discovery-sessions/${encodeURIComponent(sessionId)}/action`,
       { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
     );
+    registerDiscoveryControlTools(server, action, discoveryLocatorSchema);
+    registerTestTenantTools(server, api);
 
     server.registerTool(
       "start_authenticated_discovery",

@@ -35,6 +35,13 @@ only with verified restoration, a published finding, or evidence establishing th
 Keep unresolved items prominent in the final handoff. Rotating areas or passing another check does not
 resolve them. These priorities never authorize shared-data changes.
 
+When relevant to the selected workflows, vary browser settings with `browser_set_environment` and
+use `browser_tap` for touch. Use `browser_upload_files` for imports and the download tools for exports.
+Test-workspace setup/reset requires an explicitly configured disposable adapter; open its returned
+start URL, verify state through normal UI, and release the workspace before finishing. These controls
+do not expand shared-data permissions. Preserve settings and exact file bytes in the independent
+repro; discovery fixture setup is not replayed automatically and never waives the finding bar.
+
 Start authenticated discovery with the selected profile ID. Preserve the exact `id` returned by
 `start_authenticated_discovery` and pass that value unchanged in the `sessionId` argument to every
 discovery status, browser, evidence, and stop call; never substitute the profile ID. Use

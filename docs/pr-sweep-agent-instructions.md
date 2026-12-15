@@ -96,6 +96,13 @@ containing backticks. Never include credentials or secrets.
 Use Bugspray's authenticated discovery browser tools for all authenticated flows. Never extract or copy
 cookies into computer use.
 
+Where the route justification calls for it, use environment/touch controls or file upload/download
+tools. Keep all existing preview write restrictions. Test-workspace controls require a separate,
+explicitly configured disposable adapter for this exact profile and preview origin; the profile's
+preview allowlist alone grants no reset permission. Verify setup through normal UI and release the
+workspace before finishing. Carry settings and file bytes into the repro; fixture setup is not replayed
+automatically and does not waive the finding bar.
+
 Targeting a preview origin in step 3 depends on `<AUTH_PROFILE>` being authorized for preview hosts. That
 authorization is an operator action taken once per profile, not something this sweep can arrange for
 itself; [the auth profile origin record](pr-gate-auth-profile-origin.md) describes the mechanism. If the

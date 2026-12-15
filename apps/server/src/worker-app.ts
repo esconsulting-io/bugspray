@@ -103,6 +103,8 @@ import { optimisticFindingUpdateGuard, parseFindingFieldUpdates } from "./findin
 import { auditStatement } from "./audit-events.js";
 import { registerMcpOAuthRoutes } from "./mcp-oauth.js";
 import { registerMcpGatewayTenantRoutes } from "./mcp-gateway.js";
+import { configuredTestTenantAdapter, controlTestTenant, type TestTenantScope } from "./test-tenant-adapter.js";
+import { testTenantRequestSchema } from "../../shared/test-tenant-controls.js";
 import {
   createCloudflareAccessVerifier,
   TenantMembershipRequiredError,
@@ -2064,6 +2066,15 @@ async function touchDiscoverySession(env: BugsprayBindings, row: Record<string, 
   );
 }
 
+async function discoveryTestTenantScope(env: BugsprayBindings, row: Record<string, unknown>): Promise<TestTenantScope> {
+  const profile = await requireWorkerAuthProfileRow(env, String(row.auth_profile_id));
+  return {
+    sessionId: String(row.id), profileId: String(row.auth_profile_id),
+    applicationOrigin: String(row.application_origin || new URL(String(profile.verify_url)).origin),
+    expiresAt: String(row.hard_expires_at)
+  };
+}
+
 async function discoveryResponse(response: Response) {
   const text = await response.text();
   let body: unknown = text;
@@ -2262,6 +2273,20 @@ export function createWorkerMcpApiRequest(
       if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");
       return startDiscoverySession(env, parseMcpJsonBody(init?.body));
     }
+    const testTenantMatch = url.pathname.match(/^\/api\/discovery-sessions\/([^/]+)\/test-tenant\/(capabilities|setup|reset|release)$/);
+    if (method === "POST" && testTenantMatch) {
+      const sessionId = decodeRouteSegment(testTenantMatch[1]);
+      const operation = testTenantMatch[2];
+      const row = operation === "release" ? await getDiscoverySession(env, sessionId)
+        : await requireActiveDiscoverySession(env, sessionId);
+      const input = testTenantRequestSchema.parse({ ...parseMcpJsonBody(init?.body), operation });
+      const result = await controlTestTenant({
+        configuration: env.BUGSPRAY_TEST_TENANT_ADAPTERS,
+        scope: await discoveryTestTenantScope(env, row), input
+      });
+      if (row.status === "running") await touchDiscoverySession(env, row);
+      return result;
+    }
     const discoveryMatch = url.pathname.match(/^\/api\/discovery-sessions\/([^/]+)(?:\/(action|screenshot|recording\/start|recording\/stop))?$/);
     if (discoveryMatch) {
       if (!discoveryControl) throw new HttpError(501, "Authenticated discovery is unavailable in this deployment.");
@@ -2270,6 +2295,14 @@ export function createWorkerMcpApiRequest(
       if (method === "GET" && !operation) return discoverySessionStatus(env, discoveryControl, sessionId);
       if (method === "DELETE" && !operation) {
         const row = await getDiscoverySession(env, sessionId);
+        // Release app-owned fixtures before claiming cleanup; a failed release remains retryable.
+        if (env.BUGSPRAY_TEST_TENANT_ADAPTERS) {
+          const scope = await discoveryTestTenantScope(env, row);
+          if (configuredTestTenantAdapter(env.BUGSPRAY_TEST_TENANT_ADAPTERS, scope)) {
+            await controlTestTenant({ configuration: env.BUGSPRAY_TEST_TENANT_ADAPTERS, scope,
+              input: { operation: "release", requestId: `stop:${sessionId}` } });
+          }
+        }
         if (row.status !== "finished") {
           const timestamp = nowIso();
           await run(

@@ -11,6 +11,7 @@ import path from "node:path";
 import { FINDING_SEVERITY_BUCKETS } from "../../shared/severity.js";
 import { createBugsprayMcpServer } from "./mcp.js";
 import { expectedRemoteMcpToolNames } from "./mcp-tools.fixture.js";
+import { MAX_DISCOVERY_UPLOAD_BYTES, MAX_DISCOVERY_ACTION_BYTES } from "../../shared/discovery-controls.js";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
 const tempDir = await mkdtemp(path.join(tmpdir(), "bugspray-mcp-"));
@@ -1280,6 +1281,15 @@ try {
     "browser_snapshot",
     "browser_click",
     "browser_drag",
+    "browser_set_environment",
+    "browser_tap",
+    "browser_upload_files",
+    "browser_list_downloads",
+    "browser_read_download",
+    "get_test_tenant_capabilities",
+    "setup_test_tenant",
+    "reset_test_tenant",
+    "release_test_tenant",
     "browser_take_screenshot",
     "browser_start_recording",
     "browser_stop_recording",
@@ -1365,6 +1375,24 @@ try {
     sourcePosition: { x: 12, y: 8 },
     targetPosition: { x: 320, y: 180 }
   });
+  await discoveryClient.callTool({ name: "setup_test_tenant", arguments: {
+    sessionId: discoveryId, scenarioId: "empty", requestId: "setup-idempotency-1"
+  } });
+  const fixtureRequest = inlineApiRequests.find(({ pathname }) => pathname.endsWith("/test-tenant/setup"));
+  assert.deepEqual(JSON.parse(String(fixtureRequest?.init?.body)), { scenarioId: "empty", requestId: "setup-idempotency-1" });
+  const badReset = await discoveryClient.callTool({ name: "reset_test_tenant", arguments: {
+    sessionId: discoveryId, workspaceId: "someone-else", requestId: "bad-reset"
+  } });
+  assert.equal(badReset.isError, true);
+  const escapedFile = "\u0000".repeat(MAX_DISCOVERY_UPLOAD_BYTES);
+  const uploaded = await discoveryClient.callTool({ name: "browser_upload_files", arguments: {
+    sessionId: discoveryId, locator: { by: "label", value: "Accounts file" },
+    files: [{ name: "escaped.csv", mimeType: "text/csv", content: escapedFile }]
+  } });
+  assert.ok(!uploaded.isError);
+  const uploadBody = String(inlineApiRequests.filter(({ pathname }) => pathname.endsWith("/action")).at(-1)?.init?.body);
+  assert.ok(Buffer.byteLength(uploadBody) < MAX_DISCOVERY_ACTION_BYTES, "every accepted file fits the browser proxy even when JSON escaping expands UTF-8 text");
+  assert.equal(Buffer.from(JSON.parse(uploadBody).files[0].content, "base64").toString("utf8"), escapedFile);
   const stoppedDiscovery = await discoveryClient.callTool({
     name: "stop_discovery_session",
     arguments: { sessionId: discoveryId }
