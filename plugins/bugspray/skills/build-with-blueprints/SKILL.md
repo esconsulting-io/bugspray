@@ -24,12 +24,14 @@ Blueprint tools use the authenticated hosted Bugspray MCP server. Component look
 
    **Read the complete lookup response and every referenced example across both layouts before deciding the composition.** Do not truncate, summarize or sample the output with `head`, `tail` or equivalent commands. If a tool cuts off the output, continue from where it stopped until you have read everything.
 
-   Resolve the three `decisions` together against the actual entry point, data and tasks. Before coding, state all three in one brief progress update.
-   - **Placement** — Identify the top-level record or collection and why the selection belongs on a page or beside a list.
-   - **Views** — Account for every supplied set, including outstanding work. Name the tabs and their sections, or explain why one view suffices.
-   - **Owners** — Name the Acorn component and parent for each group of facts, explanation, list and per-record action. Explain departures with the specific behavior the proposed owner cannot support.
+   Walk `tree` before coding. Each `next` points to a branch in this same response. Finish every applicable path, keeping its parent. Revisit a parent if the children cannot support the task.
+   - Start at `entry` using the actual route and data. Resolve every region of the chosen layout.
+   - At `views`, account for every supplied set, including outstanding work. Choose the views, then resolve the sections and each set within its own view.
+   - Continue to the leaves. Classify each fact by what it represents, resolve each collection's direct child and place each interaction with its triggering record. Repeat for sibling groups.
 
-   Build the stated hierarchy. For changes confined to an existing region, keep the surrounding layout. If `decisions` is unavailable, use any returned regional proposals, installed APIs and project guidance. No app map, follow-up lookup or planning file is required. Never install or upgrade a package for lookup.
+   In one brief progress update before coding, state the chosen hierarchy from layout through views and sections down to field types and action owners. Name the Acorn components. Explain departures by the behavior the proposed owner cannot support. Build that hierarchy. For edits to an existing region, preserve the surrounding layout.
+
+   If the installed package predates `tree`, resolve placement, views and owners from the returned `decisions` or regional proposals and available APIs. No app map, follow-up lookup, approval between branches or planning file is needed. Never install or upgrade a package for lookup.
 
 5. **Follow the decision.**
    - **Composition:** Build each region with its chosen components, including the component that owns the region. When an installed design system provides a component or composition that supports the required behavior, use it. If it cannot support the behavior, identify the missing capability before implementing a custom alternative.

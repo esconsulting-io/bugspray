@@ -21,7 +21,8 @@ function regionExamples(components, region) {
 }
 
 function recordScreen(catalog, task) {
-  const decisions = catalog.recordDecisions;
+  const tree = catalog.recordTree;
+  const decisions = tree ? undefined : catalog.recordDecisions;
   const layouts = {};
   for (const { id, workspace, layout, regions, components } of catalog.compositions) {
     if (id !== "collection-detail" && id !== "item-detail") continue;
@@ -30,13 +31,13 @@ function recordScreen(catalog, task) {
       parts[key] = {
         structure: region.structure,
         examples: regionExamples(components, region).map(entry => entry.example),
-        ...(!decisions && region.proposal ? { proposal: region.proposal } : {})
+        ...(!tree && !decisions && region.proposal ? { proposal: region.proposal } : {})
       };
     }
     layouts[id] = { workspace, layout, regions: parts };
   }
   if (!Object.keys(layouts).length) return { status: "unavailable", reason: "No record layouts in this catalog." };
-  return { status: "available", packageName, packageVersion: catalog.packageVersion, task, decisions, layouts };
+  return { status: "available", packageName, packageVersion: catalog.packageVersion, task, tree, decisions, layouts };
 }
 
 function selectRegion(composition, region, task) {

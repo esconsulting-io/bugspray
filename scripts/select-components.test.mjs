@@ -28,7 +28,7 @@ function consumer(t) {
   const cwd = join(root, "apps", "new page");
   const pkg = join(root, "node_modules", name);
   mkdirSync(cwd, { recursive: true });
-  function install({ legacy = false, schemaVersion = 1, packageVersion = "1.0.0", catalog = composition, recordDecisions } = {}) {
+  function install({ legacy = false, schemaVersion = 1, packageVersion = "1.0.0", catalog = composition, recordDecisions, recordTree } = {}) {
     mkdirSync(join(pkg, "examples"), { recursive: true });
     const exports = { "./package.json": "./package.json" };
     if (!legacy) {
@@ -40,7 +40,7 @@ function consumer(t) {
         writeFileSync(join(pkg, path), "<template />");
       }
       writeFileSync(join(pkg, "catalog.json"), JSON.stringify({
-        schemaVersion, packageName: name, packageVersion, recordDecisions, compositions
+        schemaVersion, packageName: name, packageVersion, recordTree, recordDecisions, compositions
       }));
     }
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version: "1.0.0", exports }));
@@ -53,6 +53,37 @@ function consumer(t) {
   }
   return { install, run, select, pkg };
 }
+
+test("a whole task returns the installed tree once, keeping all layouts and examples without duplicating older advice", t => {
+  const { install, select, pkg } = consumer(t);
+  const directory = structuredClone(composition);
+  directory.regions.companion.examples = ["Item"];
+  directory.regions.primary.proposal = { base: { List: "Browse" } };
+  const page = {
+    id: "item-detail", workspace: "Workspace",
+    regions: { page: { role: "item-detail", structure: ["Page"], examples: ["Page"] } },
+    components: { Page: { example: "examples/Page.vue" } }
+  };
+  const recordTree = {
+    entry: { "collection-detail": { companion: { next: "views" } }, "item-detail": { page: { next: "views" } } },
+    views: { details: { next: "facts" }, other: "Related set" },
+    facts: { reference: "Resource", scalar: "Text" }
+  };
+  install({ catalog: [directory, page], recordTree, recordDecisions: { owners: "previous" } });
+  for (const task of ["Compare records", "Resolve a request"]) {
+    const result = select("--task", task);
+    assert.equal(result.task, task);
+    assert.deepEqual(result.tree, recordTree);
+    assert.equal("decisions" in result, false);
+    const { primary, companion } = result.layouts["collection-detail"].regions;
+    assert.equal("proposal" in primary, false);
+    assert.deepEqual(companion.examples, [join(pkg, example)]);
+    assert.deepEqual(result.layouts["item-detail"].regions.page.examples, [join(pkg, "examples/Page.vue")]);
+  }
+  const scoped = select("--collection", "Browse");
+  assert.equal("tree" in scoped, false);
+  assert.deepEqual(scoped.proposal.primary, directory.regions.primary.proposal);
+});
 
 test("one task exposes both placements, all three decisions and every regional example before layout selection", t => {
   const { install, select, pkg } = consumer(t);
