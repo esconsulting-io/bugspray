@@ -22,7 +22,9 @@ Blueprint tools use the authenticated hosted Bugspray MCP server. Component look
    node "<build-with-blueprints skill>/scripts/select-components.mjs" --collection "browse and filter records" --record-detail "inspect facts and compare related records"
    ```
 
-   Read the catalog's `proposal` first. Start with each region's `base`. Resolve `whenNeeded` and any `comparison` against the brief and the actual records, including which details must stay visible and which record each action affects. Apply these conditions even when keyword matches are empty. Open the relevant local examples.
+   **Read the complete lookup response and every example referenced by each requested region before deciding the composition.** Do not truncate, summarize or sample the output with `head`, `tail` or equivalent commands. If a tool cuts off the output, continue from where it stopped until you have read everything.
+
+   Start with each region's `base` in the catalog's `proposal`. Resolve `whenNeeded` and any `comparison` against the brief and the actual records, including which details must stay visible and which record each action affects. Apply these conditions even when keyword matches are empty.
 
    Before coding, state the chosen composition for each region in a brief progress update. Give the deciding behavior for any alternative. No app map or planning file is needed. If a proposal is unavailable, use the catalog matches, installed APIs and project guidance. Never install or upgrade a package for lookup.
 
