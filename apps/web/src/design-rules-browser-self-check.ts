@@ -297,6 +297,10 @@ async function mockFlow(base: string, page: Page) {
   await page.getByRole("button", { name: "Import from repository" }).click();
   const importDialog = page.getByRole("dialog", { name: "Import from repository" });
   await expect(importDialog).toBeVisible();
+  await importDialog.getByRole("button", { name: "Use Acorn manifest" }).click();
+  await expect(importDialog.getByRole("textbox", { name: "Repository" })).toHaveValue("esconsulting-io/agentflow-ui-neutral");
+  await expect(importDialog.getByRole("textbox", { name: "Manifest path" })).toHaveValue("context/product-design/rules.json");
+  await expect(importDialog.getByRole("textbox", { name: "New rule set name (optional)" })).toHaveValue("acorn-ui");
   await importDialog.getByRole("textbox", { name: "Repository" }).fill("not a repository");
   await importDialog.getByRole("textbox", { name: "Manifest path" }).fill("../rules.yaml");
   await importDialog.getByRole("button", { name: "Import rules" }).click();
@@ -877,6 +881,40 @@ async function realFlow(base: string, page: Page) {
   await editor.getByRole("button", { name: "Save rule" }).click();
   await expect(editor).toHaveCount(0);
   assert.equal((await call<StoredDesignRule>(base, "GET", rulePath(ids.core, ruleId))).rule.summary, "My preserved draft");
+
+  // Acorn setup needs only the project name and key. The custom path is still available.
+  await call(base, "POST", "design-rule-sets", { requestId: "acorn-seed", name: "acorn-ui" });
+  await call(base, "POST", "design-rule-sets/acorn-ui/rules", { requestId: "acorn-rule", rule: lintRule });
+  await page.goto(`${base}/next/settings?section=ui-review`);
+  await page.getByRole("button", { name: "New project" }).click();
+  const setup = dialog.getByRole("checkbox", { name: "Use Acorn and project rules" });
+  await expect(setup).toBeChecked();
+  await setup.uncheck();
+  await expect(dialog.getByRole("combobox", { name: "Add a rule set" })).toBeVisible();
+  await setup.check();
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Checkout");
+  await expect(dialog.getByRole("textbox", { name: "Project key" })).toHaveValue("checkout");
+  await expect(dialog.getByRole("textbox", { name: "Project rule set" })).toHaveValue("checkout");
+  await shootDialog(page, dialog, "acorn-setup");
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(dialog).toBeVisible();
+  assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+  await shoot(page, "acorn-setup-phone");
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.setViewportSize(viewport);
+  const checkout = await call<UiReviewProject>(base, "GET", "ui-review/projects/checkout");
+  assert.deepEqual(checkout.ruleSets.map(set => set.name), ["acorn-ui", "checkout"]);
+  await call(base, "POST", "design-rule-sets/checkout/rules", { requestId: "checkout-rule", rule: tableRule });
+  await page.goto(`${base}/next/rules?project=checkout`);
+  const combined = page.getByRole("table", { name: "Design rules for Checkout" });
+  await expect(combined).toContainText("CHECKOUT-001");
+  await page.getByRole("searchbox", { name: "Search rules" }).fill("ac-001");
+  await expect(combined).toContainText("AC-001");
+  await expect(combined).not.toContainText("CHECKOUT-001");
+  await page.getByRole("button", { name: "New rule" }).click();
+  await expect(page.getByRole("dialog", { name: "New rule" }).getByRole("combobox", { name: "Rule set", exact: true })).toContainText("checkout");
 }
 
 /* ----------------------------------------------------------------------------------------------

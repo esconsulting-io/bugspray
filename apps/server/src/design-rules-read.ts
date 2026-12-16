@@ -69,6 +69,7 @@ export function designRuleReads(store: CatalogStore, context: DesignRuleContext)
     listSetRows: () => store.all(`${setSelect} ORDER BY s.name`, []),
     async resolveSet(ruleSet: string) { return (await summaries([await resolveSetRow(ruleSet)]))[0]; },
     storedDesignRule: (ruleSet: RuleSetRef, row: CatalogRow): StoredDesignRule => ({
+      ...(row.reference ? { reference: String(row.reference) } : {}),
       ruleSet, rule: storedRule(row.rule_json), revisionId: String(row.revision_id), author: String(row.author), updatedAt: String(row.updated_at)
     })
   };

@@ -303,6 +303,7 @@ try {
   const stored = new Map<string, string>();
   for (const name of ["acorn-ui", "webhooks-app"]) for (const item of (await readOnly.listRules(name)).items) stored.set(`${name}:${item.rule.id}`, item.revisionId);
   const selected = Object.values(real.tiers).flat();
+  for (const rule of selected) assert.match(rule.reference!, rule.ruleSet?.name === "acorn-ui" ? /^AC-\d+$/ : /^WEBHOOKS-APP-\d+$/);
   assert(selected.length);
   for (const rule of selected) assert.equal(rule.revisionId, stored.get(`${rule.ruleSet?.name}:${rule.id}`), `${rule.id} cites its stored revision`);
   assert.equal(real.tiers.agent.find(rule => rule.id === inventoryRule)?.ruleSet?.name, "acorn-ui", "the first set wins in the real store too");
@@ -322,7 +323,11 @@ try {
   assert.deepEqual(first.map(item => item.repository), ["acme/web"]);
   await pause();
   const minimal = uiReviewEvidenceSchema.parse({ screen: "Webhooks", scope: "records", viewport: { width: 1280, height: 800 }, observations: [], text: [] });
-  await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: [appRule.id], repository: "acme/billing" }, configuration);
+  const reviewed = await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: [appRule.id], repository: "acme/billing" }, configuration);
+  assert.match(reviewed.feedback.text, /WEBHOOKS-APP-002/);
+  const numbered = await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: ["webhooks-app-002", "WEBHOOKS-APP-001"] }, configuration);
+  assert.match(numbered.feedback.text, /WEBHOOKS-APP-002/);
+  assert.ok(numbered.notices.some(message => message.includes("WEBHOOKS-APP-001")), "hidden references cannot select the Acorn rule");
   assert.deepEqual((await repositories()).map(item => item.repository), ["acme/billing", "acme/web"], "review_ui records too, most recent first");
   await pause();
   await reviewUi({ project: "webhooks", evidence: minimal, ruleIds: [appRule.id], repository: "ACME/web" }, configuration);

@@ -1,4 +1,6 @@
+import { z } from "zod";
 import {
+  acornProjectSchema, extensionName, uiReviewProjectLinkSnippet, UI_REVIEW_PROJECT_LINK_PATH,
   createUiReviewProjectSchema, deleteUiReviewProjectSchema, repositoryNameSchema, UI_REVIEW_PROJECT_REPOSITORY_LIMIT, updateUiReviewProjectSchema,
   type ProjectDesignRule, type RuleSetRef, type UiReviewProject
 } from "../../shared/design-rule-sets.js";
@@ -12,6 +14,7 @@ import { linkedRows, type designRuleReads } from "./design-rules-read.js";
 import type { designRuleWriter, MutationAttempt } from "./design-rules-write.js";
 
 const detectionColumn = (settings: UiChangeDetectionSettings | null | undefined) => settings ? JSON.stringify(settings) : null;
+const acornSetup = acornProjectSchema.extend({ setup: z.literal("acorn") });
 
 type ProjectApi = Pick<DesignRules, "countProjects" | "listProjects" | "getProject" | "createProject" | "updateProject" | "deleteProject" | "listProjectRules" |
   "loadProjectRuleSets" | "recordProjectRepository">;
@@ -84,8 +87,9 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
   async function projectRules(key: string) {
     const project = (await projects([await projectRow(key)]))[0];
     const rows = await store.all(`SELECT ps.position, s.id AS set_id, s.name AS set_name, s.owner, s.head_revision_id, s.repository, s.repository_id, s.path, s.branch,
-        r.rule_id, r.rule_json, r.revision_id, r.author, r.updated_at
+        r.rule_id, r.rule_json, r.revision_id, r.author, r.updated_at, refs.reference
       FROM ui_review_project_rule_sets ps JOIN design_rule_sets s ON s.id = ps.rule_set_id LEFT JOIN design_rules r ON r.rule_set_id = s.id
+      LEFT JOIN design_rule_references refs ON refs.rule_set_id = r.rule_set_id AND refs.rule_id = r.rule_id
       WHERE ps.project_id = ? ORDER BY ps.position, r.rule_id`, [project.id]);
     return { project, rows };
   }
@@ -96,7 +100,45 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
     async getProject(key) { return (await projects([await projectRow(key)]))[0]; },
     async createProject(raw) {
       requireAdmin();
-      const input = parseCatalog(createUiReviewProjectSchema, raw);
+      const input = raw && typeof raw === "object" && "setup" in raw
+        ? parseCatalog(acornSetup, raw) : parseCatalog(createUiReviewProjectSchema, raw);
+      if ("setup" in input) {
+        const extension = input.extension ?? extensionName(input.key);
+        const hash = await designRuleHash({ operation: "create_project", input });
+        const result = (receipt: CatalogRow, replayed: boolean) => ({
+          ...projectResult(receipt, replayed, input.key),
+          link: { path: UI_REVIEW_PROJECT_LINK_PATH, content: uiReviewProjectLinkSnippet(input.key) },
+          extension
+        });
+        const previous = await writer.receipt(input.requestId, hash);
+        if (previous) return result(previous, true);
+        const id = crypto.randomUUID(), setId = crypto.randomUUID();
+        const author = designRuleAuthor(context);
+        // Guard and link the live set in the same transaction. Never adopt an unrelated existing set by name.
+        const committed = await writer.commit("create_project", input.requestId, hash, { id, version: 1, definitionId: id },
+          "SELECT 1 FROM design_rule_sets s WHERE s.name = 'acorn-ui' AND EXISTS (SELECT 1 FROM design_rules WHERE rule_set_id = s.id)", [],
+          attempt => [{
+            sql: `INSERT INTO ui_review_projects (id, key, name, change_detection, version, author, created_at, updated_at)
+              SELECT ?, ?, ?, ?, 1, ?, ?, ? WHERE ${attempt.admitted}`,
+            values: [id, input.key, input.name, detectionColumn({ preset: "acorn" }), author, attempt.now, attempt.now, ...attempt.admission]
+          }, {
+            sql: `INSERT INTO design_rule_sets (id, name, owner, version, author, created_at, updated_at)
+              SELECT ?, ?, ?, 1, ?, ?, ? WHERE ${attempt.admitted}`,
+            values: [setId, extension, extension, author, attempt.now, attempt.now, ...attempt.admission]
+          }, {
+            sql: `INSERT INTO ui_review_project_rule_sets (project_id, rule_set_id, position)
+              SELECT ?, id, CASE WHEN id = ? THEN 1 ELSE 0 END FROM design_rule_sets
+              WHERE (name = 'acorn-ui' OR id = ?) AND ${attempt.admitted}`,
+            values: [id, setId, setId, ...attempt.admission]
+          }], error => {
+            keyError(error);
+            if (String(error).includes("UNIQUE constraint failed: design_rule_sets.name"))
+              throw new CatalogError(409, "extension_conflict", "Choose another extension name or use custom setup to link an existing set.",
+                { extension: ["This rule set already exists."] });
+          });
+        if (!committed) throw new CatalogError(409, "acorn_unavailable", "Import or populate the shared acorn-ui rule set before creating an Acorn project.");
+        return result(committed.receipt, committed.replayed);
+      }
       const ids = await resolveRuleSets(input.ruleSets);
       const hash = await designRuleHash({ operation: "create_project", input: { ...input, ruleSets: ids } });
       const previous = await writer.receipt(input.requestId, hash);
@@ -153,7 +195,10 @@ export function designRuleProjects(store: CatalogStore, context: DesignRuleConte
             repository: ruleSetRepository(row), rules: [] };
           ruleSets.push(set);
         }
-        if (row.rule_id !== null) set.rules.push({ rule: reads.storedDesignRule(set, row).rule, revisionId: String(row.revision_id) });
+        if (row.rule_id !== null) {
+          const { rule, revisionId, reference } = reads.storedDesignRule(set, row);
+          set.rules.push({ rule, revisionId, reference });
+        }
       }
       return { project, ruleSets };
     },

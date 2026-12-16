@@ -99,7 +99,8 @@ export function createDesignRules(store: CatalogStore, context: DesignRuleContex
       const { limit, cursor } = parseCatalog(ruleListSchema, query);
       const summary = await reads.resolveSet(ruleSet), ref = setRef(summary), scope = `rules:v1:${summary.id}`;
       const after = catalogCursor(cursor, scope);
-      const rows = await store.all(`SELECT *, rule_id AS name_key, rule_id AS id FROM design_rules WHERE rule_set_id = ? ${after ? "AND rule_id > ?" : ""}
+      const rows = await store.all(`SELECT *, rule_id AS name_key, rule_id AS id FROM design_rules
+        LEFT JOIN design_rule_references USING (rule_set_id, rule_id) WHERE rule_set_id = ? ${after ? "AND rule_id > ?" : ""}
         ORDER BY rule_id LIMIT ?`, [summary.id, ...(after ? [after[1]] : []), (limit ?? maxRulesPerSet) + 1]);
       return { ruleSet: summary, ...catalogPage(rows, limit ?? maxRulesPerSet, scope, row => reads.storedDesignRule(ref, row)) };
     },

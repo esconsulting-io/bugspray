@@ -9,6 +9,7 @@ export const expectedRemoteMcpToolNames = [
   "assign_finding",
   "attach_workflow_video",
   "check_blueprint",
+  "create_acorn_project",
   "create_design_rule",
   "create_product",
   "create_product_area",

@@ -412,8 +412,14 @@ function indexRules(manifests: LoadedManifest[]) {
 }
 
 function pickRules(manifests: LoadedManifest[], ids: string[], change: UiReviewInput["change"], notices: string[]): Omit<RuleSelection, "considered" | "skipped"> {
-  const wanted = new Set(ids);
   const originals = indexRules(manifests);
+  // A hidden extension must never select a different rule that happens to use the same machine ID.
+  const references = new Map<string, string>();
+  for (const loaded of manifests) for (const rule of loaded.manifest.rules) {
+    const reference = loaded.references?.[rule.id];
+    if (reference && originals.get(rule.id) === rule) references.set(reference, rule.id);
+  }
+  const wanted = new Set(ids.map(id => references.get(id.toUpperCase()) ?? id));
   // Explicit IDs bypass appliesTo: select the named rules as if they applied to every change.
   const named = manifests.map(loaded => ({ ...loaded, manifest: { ...loaded.manifest,
     rules: loaded.manifest.rules.filter(rule => wanted.has(rule.id)).map(rule => ({ ...rule, appliesTo: undefined })) } }));
@@ -431,7 +437,7 @@ function pickRules(manifests: LoadedManifest[], ids: string[], change: UiReviewI
       summary: `Named explicitly in review_ui ruleIds${match ? `; appliesTo ${match.outcome === "recommended" ? "also matched" : "did not match"}` : ""}.` } };
   });
   const result = { lint: relabel(selection.lint), probe: relabel(selection.probe), judge: relabel(selection.judge), agent: relabel(selection.agent), considerations };
-  const unknown = ids.filter(id => !originals.has(id));
+  const unknown = ids.filter(id => !originals.has(id) && !references.has(id.toUpperCase()));
   if (unknown.length) notices.push(`Unknown rule IDs ignored: ${unknown.join(", ")}.`);
   return result;
 }
