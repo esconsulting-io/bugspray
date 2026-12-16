@@ -8,7 +8,8 @@ import { registeredSuitesPolicySchema } from "../../shared/registered-suites.js"
 import { brokerRetireRegistered, createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuitesInventory, registeredSuiteTarget } from "./registered-suites.js";
 import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
-import { automaticPlanner, PREPARE_REUSE_MS, registeredSuitesPolicy, rememberedPrepares, suiteRepositories } from "./automatic-pr-runtime.js";
+import { automaticPlanner, PREPARE_REUSE_MS, reconcileAutomaticPrs, registeredSuitesPolicy, rememberedPrepares, suiteRepositories } from "./automatic-pr-runtime.js";
+import type { BugsprayBindings } from "./cloudflare-storage.js";
 import { planningDigest } from "./suite-planning.js";
 
 // Policy contract: tenant-bound, mandatory ⊆ observed, labels with a labeled trigger, disabled template stays inert.
@@ -22,8 +23,14 @@ for (const bad of [{ policyId: "syncly/registered-suites/v1" }, { mandatorySuite
   assert.equal(registeredSuitesPolicySchema.safeParse({ ...template, ...bad }).success, false, JSON.stringify(bad));
 assert.equal(standingExecutionPolicySchema.safeParse(f0.policy).success, false, "The Syncly provider never accepts a registered-suites policy");
 assert.equal(automaticPrPolicySchema.parse(f0.policy).schemaVersion, 3);
-assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: undefined } as never), null, "No policy keeps the Syncly path");
-assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: "{\"schemaVersion\":3}" } as never), undefined, "An invalid policy disables the flow");
+assert.equal(registeredSuitesPolicy({}), undefined, "No policy or pilot flag keeps the automatic flow off");
+assert.equal(registeredSuitesPolicy({ BUGSPRAY_ENABLE_RECORDS_PILOT: "1" }), null, "An explicit opt-in selects the legacy policy");
+assert.equal(registeredSuitesPolicy({ BUGSPRAY_ENABLE_RECORDS_PILOT: "true" }), undefined, "An invalid opt-in leaves the flow off");
+assert.deepEqual(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: JSON.stringify(f0.policy), BUGSPRAY_ENABLE_RECORDS_PILOT: "1" }), f0.policy, "A valid generic policy takes precedence");
+for (const invalid of ["", "{\"schemaVersion\":3}"]) {
+  assert.equal(registeredSuitesPolicy({ BUGSPRAY_AUTOMATIC_PR_POLICY: invalid, BUGSPRAY_ENABLE_RECORDS_PILOT: "1" }), undefined, "An invalid policy disables the flow");
+}
+assert.equal(await reconcileAutomaticPrs({ BUGSPRAY_AUTOMATIC_PR_ENABLED: "1" } as BugsprayBindings), "done", "An unconfigured sweep does not read Settings or call GitHub");
 {
   // Manifest repositories: each names its own product and repository once; an invalid list gates none of them.
   const second = { productId: f0.policy.scope.productId, automaticPrPolicy: f0.policy };

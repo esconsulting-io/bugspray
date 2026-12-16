@@ -12,8 +12,8 @@ import { suiteCiRequestId } from "../apps/server/src/suite-ci.js";
 import { planningDigest } from "../apps/server/src/suite-planning.js";
 import type { SuiteCiRequest } from "../apps/shared/suite-ci.js";
 
-// The allow-list: absent keeps the original Syncly-only pilot, malformed allows nobody.
-assert.deepEqual(automaticPrTenants({}), [{ tenantId: "syncly", mode: "records-pilot" }]);
+// Missing or malformed configuration allows nobody.
+assert.deepEqual(automaticPrTenants({}), []);
 assert.deepEqual(automaticPrTenants({ BUGSPRAY_AUTOMATIC_PR_TENANTS: "not json" }), []);
 assert.deepEqual(automaticPrTenants({ BUGSPRAY_AUTOMATIC_PR_TENANTS: JSON.stringify([{ tenantId: "esconsulting", mode: "registered-suites", installationId: 1, repositoryId: 2, repository: "a/b", workflow: "../x.yml" }]) }), [],
   "An entry naming a non-workflow path fails closed");
@@ -53,9 +53,9 @@ const github = fakeGitHub(f), restore = github.install();
 try {
   // Who may use which route.
   const records = { ...target, operation: { kind: "main" } };
-  assert.equal((await call("/internal/github/records-actions", "esconsulting", records, baseEnv)).body.error, "Records pilot is not enabled for this tenant.", "Without a manifest only Syncly reaches the pilot");
+  assert.equal((await call("/internal/github/records-actions", "syncly", records, baseEnv)).body.error, "Records pilot is not enabled for this tenant.", "Absent manifest disables the legacy pilot");
   assert.equal((await call("/internal/github/records-actions", "esconsulting", records)).body.error, "Records pilot is not enabled for this tenant.", "A registered-suites tenant never reaches the pilot route");
-  assert.notEqual((await call("/internal/github/records-actions", "syncly", records, baseEnv)).body.error, "Records pilot is not enabled for this tenant.", "Syncly keeps the pilot route with no manifest change");
+  assert.notEqual((await call("/internal/github/records-actions", "syncly", records)).body.error, "Records pilot is not enabled for this tenant.", "An explicit entry enables the pilot route subject to the existing installation and repository checks");
   assert.equal((await suite({ kind: "main" }, "esconsulting", {}, baseEnv)).body.error, "Registered suites are not enabled for this tenant.", "Absent manifest enables no registered suites");
   assert.equal((await suite({ kind: "main" }, "syncly")).body.error, "Registered suites are not enabled for this tenant.");
   assert.equal((await suite({ kind: "main" }, "other")).status, 400, "An unlisted tenant is refused");
@@ -114,4 +114,4 @@ try {
   assert.deepEqual([...new Set(database.prepare("SELECT action FROM broker_audit_events WHERE tenant_id='esconsulting'").all().map(r => String(r.action)))].sort(),
     ["DISPATCH_REGISTERED_SUITES", "PUBLISH_REGISTERED_SUITE_CHECK", "READ_REGISTERED_SUITES"]);
 } finally { restore(); database.close(); }
-console.log("Registered suites broker: manifest allow-list, Syncly-only default, repository/installation binding, single re-verified dispatch and evidence-bound success passed");
+console.log("Registered suites broker: explicit allow-list, repository/installation binding, single re-verified dispatch and evidence-bound success passed");

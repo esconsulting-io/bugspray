@@ -7,6 +7,7 @@ import { enforceCanonicalReproPause } from "./validation.js";
 import { readFixAgentConfig } from "./fix-agent.js";
 import { directRecordsActions } from "./records-github-actions.js";
 import { createRecordsPilotAdapters } from "./records-pilot-adapter.js";
+import { recordsPilotMatches } from "./records-pilot-provider.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
 import { initializeSuitePlans } from "./suite-plan-sqlite.js";
 import { createSuitePlanRuntime, suitePlanReportSource } from "./suite-plan-runtime.js";
@@ -123,7 +124,7 @@ import {
   nowIso,
   parseJson
 } from "./utils.js";
-import { isMcpActivityDeployment } from "./tenant.js";
+import { isMcpActivityEnabled } from "./tenant.js";
 import { apiErrorResponse } from "./validation.js";
 import {
   REPRO_VIDEO_CONFIG,
@@ -196,6 +197,7 @@ const ACCESS_CONTROL_ENABLED = IS_PRODUCTION || Boolean(ADMIN_PASSWORD) || requi
 const REPRO_EXECUTION_AVAILABLE = envFlag("BUGSPRAY_ENABLE_REPRO_EXECUTION", false);
 const LOCAL_AUTH_BROWSER_AVAILABLE = envFlag("BUGSPRAY_ENABLE_LOCAL_AUTH_BROWSER", !IS_PRODUCTION);
 const HOSTED_MCP_SETUP_AVAILABLE = envFlag("BUGSPRAY_ENABLE_HOSTED_MCP_SETUP", false) && !IS_PRODUCTION;
+const MCP_ACTIVITY_AVAILABLE = isMcpActivityEnabled({ BUGSPRAY_ENABLE_MCP_ACTIVITY: process.env.BUGSPRAY_ENABLE_MCP_ACTIVITY });
 const FORCE_NATIVE_REPRO_VIDEO = process.env.QA_REPRO_USE_NATIVE_VIDEO === "1";
 const LINEAR_API_URL = process.env.LINEAR_API_URL?.trim() || DEFAULT_LINEAR_API_URL;
 const LINEAR_CONFIG = readLinearOAuthConfig({
@@ -1321,7 +1323,7 @@ async function tryCreateAutomaticIssues(finding: Finding, bugsprayUrl: string) {
 function getSettings(): Settings {
   const row = db.prepare("SELECT * FROM settings WHERE id = 1").get() as Record<string, unknown>;
   return settingsFromRow(row, {
-    mcpActivityAvailable: isMcpActivityDeployment(PUBLIC_URL),
+    mcpActivityAvailable: MCP_ACTIVITY_AVAILABLE,
     mcpOauthAvailable: HOSTED_MCP_SETUP_AVAILABLE,
     reproExecutionAvailable: REPRO_EXECUTION_AVAILABLE,
     localAuthBrowserAvailable: LOCAL_AUTH_BROWSER_AVAILABLE,
@@ -2057,7 +2059,7 @@ const suitePlanningCoordinator = createSuitePlanningCoordinator({
 registerSuitePlanningRoute(app, suitePlanningCoordinator);
 const suitePlanRuntime = createSuitePlanRuntime({ store: createSqliteSuiteRegistryStore(db), configuration: suiteDiscovery.configuration, coordinator: suitePlanningCoordinator,
   inventoryProvider: suiteInventoryProvider,
-  ci: async (scope, connection) => GITHUB_CONFIG && connection.repository.id === 341532874 && connection.repository.fullName.toLowerCase() === "synclyus/snc-spa"
+  ci: async (scope, connection) => GITHUB_CONFIG && recordsPilotMatches({ BUGSPRAY_ENABLE_RECORDS_PILOT: process.env.BUGSPRAY_ENABLE_RECORDS_PILOT }, scope, connection.repository)
     ? createRecordsPilotAdapters({ scope, actions: directRecordsActions(GITHUB_CONFIG, connection.installationId, connection.repository) }) : undefined
 });
 registerSuitePlanRoutes(app, suitePlanRuntime);
@@ -2436,7 +2438,7 @@ app.get("/api/ingestion-stats", (_req, res, next) => {
 });
 
 app.get("/api/mcp-activity", (_req, res) => {
-  if (!isMcpActivityDeployment(PUBLIC_URL)) {
+  if (!MCP_ACTIVITY_AVAILABLE) {
     return res.status(404).json({ error: "API route not found." });
   }
   const activity = (db.prepare(`SELECT mcp_activity.*, findings.public_number AS finding_public_number

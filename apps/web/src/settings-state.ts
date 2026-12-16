@@ -277,13 +277,13 @@ export function useAuthProfileActions({ authProfiles, setAuthProfiles, setError,
   const authNameInputRef = useRef<HTMLInputElement>(null);
 
   const fields = {
-    name: bindInput(authName, setAuthName, { required: true, maxLength: 80, placeholder: "Syncly dev-next member" }),
+    name: bindInput(authName, setAuthName, { required: true, maxLength: 80, placeholder: "QA reviewer" }),
     loginUrl: bindInput(authLoginUrl, setAuthLoginUrl, { required: true, placeholder: "https://example.com/login" }),
     verifyUrl: bindInput(authVerifyUrl, setAuthVerifyUrl, { required: true, placeholder: "https://example.com/settings" }),
     reauthUsername: bindInput(automaticReauthUsername, setAutomaticReauthUsername, { required: true, autoComplete: "username", placeholder: "test+user@example.com" }),
     reauthPassword: bindInput(automaticReauthPassword, setAutomaticReauthPassword, { required: true, type: "password", autoComplete: "current-password" }),
     reauthOrigins: bindInput(automaticReauthOrigins, setAutomaticReauthOrigins, { placeholder: "https://auth.example.com" }),
-    previewOrigins: bindInput(previewOriginPatterns, setPreviewOriginPatterns, { placeholder: "https://pr-*.next.syncly-dev.net" })
+    previewOrigins: bindInput(previewOriginPatterns, setPreviewOriginPatterns, { placeholder: "https://pr-*.preview.example.com" })
   };
 
   function replaceProfile(updated: AuthProfile) {

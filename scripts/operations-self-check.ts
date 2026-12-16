@@ -203,7 +203,7 @@ try {
     assert.notEqual(run("broker", ["config"]).status, 0, "Ambiguous or empty webhook routing is rejected");
   }
   writeFileSync(brokerManifestPath(), JSON.stringify(brokerManifest));
-  assert.equal(webhookConfig.vars.BUGSPRAY_AUTOMATIC_PR_TENANTS, undefined, "No allow-list keeps the broker's Syncly-only default");
+  assert.equal(webhookConfig.vars.BUGSPRAY_AUTOMATIC_PR_TENANTS, undefined, "An omitted allow-list leaves the broker unconfigured");
   const automaticPr = [{ tenantId: "syncly", mode: "records-pilot" },
     { tenantId: "example", mode: "registered-suites", installationId: 123, repositoryId: 456, repository: "example/app", workflow: ".github/workflows/stack-e2e.yml" }];
   writeFileSync(brokerManifestPath(), JSON.stringify({ ...brokerManifest, automaticPr }));

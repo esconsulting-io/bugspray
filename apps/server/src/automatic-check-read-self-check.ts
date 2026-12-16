@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
-import { readAutomaticCheck } from "./automatic-check-read.js";
+import { readAutomaticCheck, recordsCheckDisplay } from "./automatic-check-read.js";
 import type { SuiteCiReport } from "../../shared/suite-ci-delivery.js";
 
 const db = new DatabaseSync(":memory:");
 for (const name of readdirSync(new URL("../../../migrations/", import.meta.url)).filter(n => n.endsWith(".sql")).sort()) db.exec(readFileSync(new URL(`../../../migrations/${name}`, import.meta.url), "utf8"));
 const store = createSqliteSuiteRegistryStore(db);
 const scope = { workspaceId: "syncly", repository: "synclyus/snc-spa", productId: "87f62a55-8d3a-4a29-bad8-bbf07da8328e" };
+const recordsContext = { store, scope, pr: 3731, display: recordsCheckDisplay };
 const old = "a".repeat(40), head = "b".repeat(40);
 const work = (s: typeof scope, pr: number, candidate: string, digest: string, state: string, reason: string | null, requestId: string | null, updated: string) =>
   db.prepare("INSERT INTO automatic_pr_work (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,state,reason,request_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
@@ -32,7 +33,7 @@ const report = async () => ({ attempts: [reported(r3, "failed"), reported(r2, "f
 let looked: string[] = [];
 const runs = async (ids: string[]) => { looked = ids; return new Map([[r3, { runId: 42623011231, status: "completed", conclusion: "failure", url: "https://github.com/SynclyUS/snc-spa/actions/runs/42623011231" }]]); };
 
-let check = await readAutomaticCheck({ store, scope, pr: 3731, candidate: head, report, runs });
+let check = await readAutomaticCheck({ ...recordsContext, candidate: head, report, runs });
 assert.ok(check);
 assert.equal(check.state, "failed"); assert.equal(check.reason, "attempt_failed"); assert.equal(check.requestId, r3);
 assert.equal(check.attempt?.status, "failed");
@@ -46,12 +47,12 @@ assert.equal(check.history!.workflowUrl, "https://github.com/SynclyUS/snc-spa/ac
 assert.deepEqual(check.history!.unavailable, []);
 
 // GitHub outages leave the stored verdict readable and name what is missing, as codes only.
-check = await readAutomaticCheck({ store, scope, pr: 3731, candidate: head, report: async () => { throw new Error("standing_policy_disabled"); }, runs: async () => { throw new TypeError("fetch failed: https://api.github.com/secret"); } });
+check = await readAutomaticCheck({ ...recordsContext, candidate: head, report: async () => { throw new Error("standing_policy_disabled"); }, runs: async () => { throw new TypeError("fetch failed: https://api.github.com/secret"); } });
 assert.equal(check?.reason, "attempt_failed"); assert.equal(check?.attempt, null); assert.equal(check?.attemptError, "standing_policy_disabled");
 assert.deepEqual(check?.history!.unavailable, ["ci_report:standing_policy_disabled", "records_runs:unexpected_error"]);
 
-assert.equal((await readAutomaticCheck({ store, scope, pr: 3731, candidate: "e".repeat(40) })), null, "unknown commit is not found");
-assert.equal((await readAutomaticCheck({ store, scope: { ...scope, productId: "missing" }, pr: 3731, candidate: head })), null, "scope comes from settings");
-check = await readAutomaticCheck({ store, scope, pr: 3731, candidate: old });
+assert.equal((await readAutomaticCheck({ ...recordsContext, candidate: "e".repeat(40) })), null, "unknown commit is not found");
+assert.equal((await readAutomaticCheck({ ...recordsContext, scope: { ...scope, productId: "missing" }, candidate: head })), null, "scope comes from settings");
+check = await readAutomaticCheck({ ...recordsContext, candidate: old });
 assert.equal(check?.state, "superseded", "an old check link keeps its own commit");
 console.log("Automatic check read: stored verdict first, scoped rows, full request history, dispatch-title run links, fail-soft enrichment passed; offline");

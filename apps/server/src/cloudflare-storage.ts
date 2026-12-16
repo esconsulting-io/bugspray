@@ -10,8 +10,9 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   AI?: Ai;
   BUGSPRAY_UI_REVIEW_PROJECTS?: string;
   BUGSPRAY_AUTOMATIC_PR_ENABLED?: string;
-  /** Tenant-manifest registered-suites policy (JSON). Absent: the Syncly standing policy path. */
+  /** Tenant-manifest registered-suites policy (JSON). */
   BUGSPRAY_AUTOMATIC_PR_POLICY?: string;
+  BUGSPRAY_ENABLE_RECORDS_PILOT?: string;
   /** Tenant-manifest repositories gated beside the Settings one (JSON array of suiteRepositorySchema). */
   BUGSPRAY_SUITE_REPOSITORIES?: string;
   BUGSPRAY_SUITE_HOSTED_AI_ENABLED?: string;
@@ -33,6 +34,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_DATA_KEY: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
   BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string;
+  BUGSPRAY_ENABLE_MCP_ACTIVITY?: string;
   BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY?: string;
   BUGSPRAY_HUMAN_AUTH_MODE?: string;
   BUGSPRAY_RELEASE_SHA?: string;

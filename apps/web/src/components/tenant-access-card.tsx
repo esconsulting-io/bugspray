@@ -236,7 +236,7 @@ export function TenantAccessCard({
               <form className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3" onSubmit={(event) => void createToken(event)}>
                 <label className="block space-y-2">
                   <span className="block text-sm font-medium text-slate-700">Token name</span>
-                  <Input required maxLength={100} value={tokenName} placeholder="Syncly QA agents" onChange={(event) => setTokenName(event.target.value)} />
+                  <Input required maxLength={100} value={tokenName} placeholder="QA automation" onChange={(event) => setTokenName(event.target.value)} />
                 </label>
                 <fieldset>
                   <legend className="text-sm font-medium text-slate-700">Scopes</legend>

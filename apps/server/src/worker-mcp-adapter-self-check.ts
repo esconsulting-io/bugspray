@@ -1854,9 +1854,16 @@ const mcpLogin = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session
 });
 assert.equal(mcpLogin.status, 200, await mcpLogin.text());
 const mcpCookie = String(mcpLogin.headers.getSetCookie()[0]).split(";")[0];
-const mcpActivityList = await fetch(`http://127.0.0.1:${workerAddress.port}/api/mcp-activity`, {
+const mcpActivityRequest = (route: string) => fetch(`http://127.0.0.1:${workerAddress.port}/api/${route}`, {
   headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, Cookie: mcpCookie }
 });
+const mcpActivitySettings = async () => (await (await mcpActivityRequest("settings")).json()) as { mcpActivityAvailable: boolean };
+assert.equal((await mcpActivitySettings()).mcpActivityAvailable, false);
+assert.equal((await mcpActivityRequest("mcp-activity")).status, 404, "The former pilot origin alone does not expose activity");
+bindings.BUGSPRAY_ENABLE_MCP_ACTIVITY = "1";
+assert.equal((await mcpActivitySettings()).mcpActivityAvailable, true);
+const mcpActivityList = await mcpActivityRequest("mcp-activity");
+delete bindings.BUGSPRAY_ENABLE_MCP_ACTIVITY;
 const mcpActivityListText = await mcpActivityList.text();
 assert.equal(mcpActivityList.status, 200, mcpActivityListText);
 const mcpActivityListBody = JSON.parse(mcpActivityListText) as { activity: Array<{

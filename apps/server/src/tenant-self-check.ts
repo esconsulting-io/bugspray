@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {
-  isMcpActivityDeployment,
+  isMcpActivityEnabled,
   isSurfaceCoverageEnabled,
   shouldBlockDiscoveryOnDrafts,
   readTenantDeployment,
@@ -26,10 +26,11 @@ assert.equal(requestHasTenantHeader(new Headers({ "X-Bugspray-Tenant": "abc-corp
 assert.equal(requestHasTenantHeader(new Headers({ "X-Bugspray-Tenant": "acme" }), tenant.id), false);
 assert.equal(requestHasTenantHeader(new Headers(), tenant.id), false);
 assert.equal(requestHasTenantHeader(new Headers(), tenant.id, true), true);
-assert.equal(isMcpActivityDeployment("https://syncly.bugspray.io"), true);
-assert.equal(isMcpActivityDeployment("https://abc-corp.bugspray.io"), false);
-assert.equal(isMcpActivityDeployment("http://syncly.bugspray.io"), false);
-assert.equal(isMcpActivityDeployment(null), false);
+assert.equal(isMcpActivityEnabled({}), false);
+assert.equal(isMcpActivityEnabled({ BUGSPRAY_ENABLE_MCP_ACTIVITY: "1" }), true);
+for (const disabled of ["0", "", "true", "2"]) {
+  assert.equal(isMcpActivityEnabled({ BUGSPRAY_ENABLE_MCP_ACTIVITY: disabled }), false);
+}
 
 assert.throws(() => readTenantDeployment({
   BUGSPRAY_TENANT_ID: "ABC",

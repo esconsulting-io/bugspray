@@ -73,7 +73,13 @@ await assert.rejects(
 
 // Standing compositions carry their larger bounded exchange budget through the real client seam.
 const f = await recordsPilotFixture();
-const records = await workerRecordsActions({...env,BUGSPRAY_TENANT_ID:"syncly"},f.scope,{installationId:123,repository:{id:341532874,fullName:"SynclyUS/snc-spa"}});
+const pilotEnv = { ...env, BUGSPRAY_TENANT_ID: f.scope.workspaceId };
+const pilotConnection = { installationId: 123, repository: { id: 341532874, fullName: f.scope.repository } };
+assert.equal(await workerRecordsActions(pilotEnv, f.scope, pilotConnection), undefined, "A matching legacy scope still needs operator opt-in");
+const enabledPilotEnv = { ...pilotEnv, BUGSPRAY_ENABLE_RECORDS_PILOT: "1" };
+assert.equal(await workerRecordsActions(enabledPilotEnv, { ...f.scope, workspaceId: "example" }, pilotConnection), undefined);
+assert.equal(await workerRecordsActions(enabledPilotEnv, f.scope, { ...pilotConnection, repository: { ...pilotConnection.repository, fullName: "example/app" } }), undefined);
+const records = await workerRecordsActions(enabledPilotEnv, f.scope, pilotConnection);
 assert.ok(records);
 const originalTimeout=AbortSignal.timeout, timeoutBudgets:number[]=[];
 AbortSignal.timeout=(ms:number)=>{timeoutBudgets.push(ms);return originalTimeout(ms);};

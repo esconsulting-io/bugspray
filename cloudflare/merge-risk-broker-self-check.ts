@@ -18,7 +18,8 @@ try {
   const read = { kind: "pr", pr: 42 };
   assert.deepEqual(await mergeRisk(read, "other", { installationId: 888 }), { status: 400, body: { error: "merge_risk_not_enabled" } }, "a tenant outside the allow-list is refused");
   const { BUGSPRAY_AUTOMATIC_PR_TENANTS: _, ...noManifest } = env;
-  assert.equal((await mergeRisk(read, "esconsulting", {}, noManifest)).body.error, "merge_risk_not_enabled", "without a manifest only the Syncly pilot is listed");
+  assert.equal((await mergeRisk(read, "esconsulting", {}, noManifest)).body.error, "merge_risk_not_enabled", "without an allow-list no registered-suites repository is enabled");
+  assert.equal((await mergeRisk(read, "syncly", { installationId: 777, repositoryId: records.id, repository: records.fullName }, noManifest)).body.error, "merge_risk_not_enabled", "legacy merge risk also requires an explicit entry");
   assert.equal((await mergeRisk(read, "esconsulting", { repositoryId: 1 })).status, 403, "only the allow-listed repository id");
   assert.equal((await mergeRisk(read, "esconsulting", { repository: "esconsulting-io/other" })).status, 403, "only the allow-listed repository name");
   assert.deepEqual(await mergeRisk(read, "esconsulting", { installationId: 555 }), { status: 403, body: { error: "merge_risk_repository_not_approved" } }, "the tenant's other installation is not the approved one");
