@@ -33,13 +33,14 @@ function consumer(t) {
     const exports = { "./package.json": "./package.json" };
     if (!legacy) {
       exports["./catalog.json"] = "./catalog.json";
-      for (const { example: path } of Object.values(catalog.components)) {
+      const compositions = [catalog].flat();
+      for (const { example: path } of compositions.flatMap(entry => Object.values(entry.components))) {
         if (!path) continue;
         exports["./" + path] = "./" + path;
         writeFileSync(join(pkg, path), "<template />");
       }
       writeFileSync(join(pkg, "catalog.json"), JSON.stringify({
-        schemaVersion, packageName: name, packageVersion, compositions: [catalog]
+        schemaVersion, packageName: name, packageVersion, compositions
       }));
     }
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version: "1.0.0", exports }));
@@ -66,6 +67,47 @@ test("a new page resolves the consuming workspace catalog and keeps the same ver
   assert.deepEqual(regions.companion.alternatives.map(choice => choice.name), ["Tabs"]);
   for (const task of ["A manager compares deliveries", "Inspecting related records"]) {
     assert.deepEqual(select("--record-detail", task).regions.companion.matches.map(entry => entry.name), ["Item"]);
+  }
+});
+
+test("one record page returns its nested views and complete example even without task matches", t => {
+  const { install, select, pkg } = consumer(t);
+  const proposal = {
+    base: { Content: "Show one record" },
+    whenNeeded: { Tabs: "Switch tasks" },
+    views: { details: { Section: "Facts" }, related: { List: "Browse" } }
+  };
+  const page = {
+    id: "item-detail", workspace: "Workspace",
+    regions: { page: { role: "item-detail", structure: ["Content"], proposal, examples: ["Content"], choices: ["Tabs"] } },
+    components: {
+      Content: { subject: "the page", example: "examples/Page.vue" },
+      Tabs: { tasks: ["switch"], subject: "tasks" }
+    }
+  };
+  install({ catalog: [composition, page] });
+  const result = select("--item-detail", "Review one record");
+  assert.equal(result.workspace, "Workspace");
+  assert.equal(result.layout, undefined);
+  assert.deepEqual(result.proposal, { page: proposal });
+  assert.deepEqual(Object.keys(result.regions), ["page"]);
+  assert.deepEqual(result.regions.page.matches, []);
+  assert.equal(result.regions.page.examples[0].example, join(pkg, "examples/Page.vue"));
+  assert.equal(select("--item-detail", "Switch tasks").regions.page.matches[0].name, "Tabs");
+  assert.deepEqual(Object.keys(select("--record-detail", "Inspect").regions), ["companion"]);
+});
+
+test("a missing page proposal never falls back to a panel and mixed page and pane flags fail", t => {
+  const { install, run, select } = consumer(t);
+  install();
+  const missing = select("--item-detail", "Inspect");
+  assert.equal(missing.status, "unavailable");
+  assert.match(missing.reason, /item-detail/);
+  assert.match(run("--item-detail", " ").stderr, /Supply/);
+  for (const flag of ["--record-detail", "--collection"]) {
+    const result = run("--item-detail", "Read", flag, "Inspect");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--item-detail alone/);
   }
 });
 

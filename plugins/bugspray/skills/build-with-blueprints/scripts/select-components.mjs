@@ -45,10 +45,14 @@ function selectRegion(composition, region, task) {
 
 function selectComponents() {
   const { values } = parseArgs({
-    options: { collection: { type: "string" }, "record-detail": { type: "string" } }
+    options: { collection: { type: "string" }, "record-detail": { type: "string" }, "item-detail": { type: "string" } }
   });
   if (!Object.keys(values).length || Object.values(values).some(task => !task.trim())) {
-    throw new Error('Supply --collection "task" and/or --record-detail "task" from the selected page layout.');
+    throw new Error('Supply --item-detail "task" for a full page, or --collection "task" and/or --record-detail "task" for list and panel regions.');
+  }
+  const fullPage = Object.hasOwn(values, "item-detail");
+  if (fullPage && Object.keys(values).length !== 1) {
+    throw new Error("Use --item-detail alone. Its proposal includes any collections inside the record page.");
   }
 
   let manifest;
@@ -65,8 +69,9 @@ function selectComponents() {
   if (catalog.schemaVersion !== 1 || catalog.packageName !== packageName || catalog.packageVersion !== manifest.version) {
     throw new Error(`Unsupported or mismatched component catalog for ${packageName}@${manifest.version}`);
   }
-  const composition = catalog.compositions.find(entry => entry.id === "collection-detail");
-  if (!composition) return { status: "unavailable", reason: "No collection-detail composition in this catalog." };
+  const id = fullPage ? "item-detail" : "collection-detail";
+  const composition = catalog.compositions.find(entry => entry.id === id);
+  if (!composition) return { status: "unavailable", reason: `No ${id} composition in this catalog.` };
   const proposal = {};
   const regions = {};
   for (const [pane, region] of Object.entries(composition.regions)) {
@@ -74,11 +79,11 @@ function selectComponents() {
     if (region.proposal) proposal[pane] = region.proposal;
     regions[pane] = selectRegion(composition, region, values[region.role]);
   }
-  if (Object.keys(regions).length !== Object.keys(values).length) throw new Error("Missing requested region in collection-detail catalog.");
-  const split = Object.keys(regions).length > 1;
+  if (Object.keys(regions).length !== Object.keys(values).length) throw new Error(`Missing requested region in ${id} catalog.`);
+  const wholePage = fullPage || Object.keys(regions).length > 1;
   return {
     status: "available", packageName, packageVersion: manifest.version,
-    ...(split ? { workspace: composition.workspace, layout: composition.layout } : {}),
+    ...(wholePage ? { workspace: composition.workspace, layout: composition.layout } : {}),
     ...(Object.keys(proposal).length ? { proposal } : {}),
     regions
   };
