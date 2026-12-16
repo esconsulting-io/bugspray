@@ -28,7 +28,7 @@ function consumer(t) {
   const cwd = join(root, "apps", "new page");
   const pkg = join(root, "node_modules", name);
   mkdirSync(cwd, { recursive: true });
-  function install({ legacy = false, schemaVersion = 1, packageVersion = "1.0.0", catalog = composition } = {}) {
+  function install({ legacy = false, schemaVersion = 1, packageVersion = "1.0.0", catalog = composition, recordDecisions } = {}) {
     mkdirSync(join(pkg, "examples"), { recursive: true });
     const exports = { "./package.json": "./package.json" };
     if (!legacy) {
@@ -40,7 +40,7 @@ function consumer(t) {
         writeFileSync(join(pkg, path), "<template />");
       }
       writeFileSync(join(pkg, "catalog.json"), JSON.stringify({
-        schemaVersion, packageName: name, packageVersion, compositions
+        schemaVersion, packageName: name, packageVersion, recordDecisions, compositions
       }));
     }
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version: "1.0.0", exports }));
@@ -53,6 +53,53 @@ function consumer(t) {
   }
   return { install, run, select, pkg };
 }
+
+test("one task exposes both placements, all three decisions and every regional example before layout selection", t => {
+  const { install, select, pkg } = consumer(t);
+  const split = structuredClone(composition);
+  split.components.List = { example: "examples/List.vue" };
+  split.regions.primary.examples = ["List"];
+  split.regions.companion.examples = ["Item"];
+  const page = {
+    id: "item-detail", workspace: "Workspace",
+    regions: { page: { role: "item-detail", structure: ["Page"], examples: ["Page"] } },
+    components: { Page: { example: "examples/Page.vue" } }
+  };
+  const recordDecisions = {
+    placement: { question: "Where did the user start?" },
+    views: { tabs: "Independent work", sections: "Read together" },
+    owners: { facts: "Section > Facts" }
+  };
+  install({ catalog: [page, split], recordDecisions });
+  for (const task of ["Inspect one", "Compare two", "Follow the next step"]) {
+    const result = select("--task", task);
+    assert.equal(result.task, task);
+    assert.deepEqual(result.decisions, recordDecisions);
+    assert.equal(result.layout, undefined);
+    assert.equal(result.layouts["collection-detail"].layout, "Split");
+    const { primary, companion } = result.layouts["collection-detail"].regions;
+    assert.deepEqual(primary.examples, [join(pkg, "examples/List.vue")]);
+    assert.deepEqual(companion.examples, [join(pkg, example)]);
+    assert.deepEqual(result.layouts["item-detail"].regions.page.examples, [join(pkg, "examples/Page.vue")]);
+  }
+});
+
+test("a whole task keeps older proposals in one response and cannot be combined with a preselected region", t => {
+  const { install, run, select } = consumer(t);
+  const catalog = structuredClone(composition);
+  catalog.regions.primary.proposal = { base: { List: "Keep the directory" } };
+  install({ catalog });
+  const result = select("--task", "Read a record");
+  assert.equal(result.decisions, undefined);
+  assert.deepEqual(Object.keys(result.layouts), ["collection-detail"]);
+  assert.deepEqual(result.layouts["collection-detail"].regions.primary.proposal, catalog.regions.primary.proposal);
+  for (const flag of ["--collection", "--record-detail", "--item-detail"]) {
+    assert.match(run("--task", "Read", flag, "Browse").stderr, /--task alone/);
+  }
+  assert.match(run("--task", " ").stderr, /Supply/);
+  install({ legacy: true });
+  assert.equal(select("--task", "Browse").status, "unavailable");
+});
 
 test("a new page resolves the consuming workspace catalog and keeps the same verb scoped to each pane", t => {
   const { install, select, pkg } = consumer(t);

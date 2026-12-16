@@ -16,24 +16,20 @@ Blueprint tools use the authenticated hosted Bugspray MCP server. Component look
    - `purpose`: one sentence naming what the user is trying to do, what they act on and any layout or interaction their task needs. For example, "Ops staff work through delivery exceptions one at a time while keeping the queue in view."
 2. **Decide whether the task and page shape fit.** Use the ranking as a shortlist. Call `get_blueprint` for plausible candidates and compare their published `useWhen`, examples, checklist and alternatives with the task, the role of the page, and the layout and interactions the task requires. A prior check, a matching label, or a component name alone does not establish fit. For example, a page for managing saved files fits a resource management collection even when its current title, search and results are arranged incorrectly. Grade those differences against the blueprint. Points marked `inheritedFrom` apply in full. Record the chosen blueprint, `revisionSequence` and why its shape fits.
 3. **Check the wider library before making an exception.** If the shortlist offers no convincing fit, call `select_blueprint` with `includeLibrary: true` and read any plausible published alternatives. On an older server, use the published Blueprints library in the app. Describe what the closest patterns cannot support. Treat `noneFit` as a ranking signal. If the library is unavailable, report the selection as unverified.
-4. **Decide the composition before writing UI.** For Acorn Vue, run one [local lookup](scripts/select-components.mjs) from the consuming package directory using the tasks in the brief. This applies even when hosted selection is unverified or no blueprint fits. A blueprint for one activity, such as a comparison, may cover only a section of the page.
-
-   - When one record occupies the page, use `--item-detail` with the whole task, including related work. Resolve the proposed `views` together. Keep facts and explanations read together in sections. Give a set people browse or work through separately its own collection tab. Omit tabs for a single view.
-   - When the user keeps a list in view while inspecting a selection, use `--collection` and `--record-detail`. For a change confined to one region, pass only its flag.
+4. **Decide the composition before writing UI.** For an Acorn Vue record screen or collection, run one [local lookup](scripts/select-components.mjs) from the consuming package directory with the whole brief before choosing a page or panel. This applies even when hosted selection is unverified or no blueprint fits. A blueprint for one activity may cover only a section.
 
    ```sh
-   node "<build-with-blueprints skill>/scripts/select-components.mjs" --item-detail "review one record and its related work"
+   node "<build-with-blueprints skill>/scripts/select-components.mjs" --task "<whole brief>"
    ```
 
-   ```sh
-   node "<build-with-blueprints skill>/scripts/select-components.mjs" --collection "browse and filter records" --record-detail "inspect facts and compare related records"
-   ```
+   **Read the complete lookup response and every referenced example across both layouts before deciding the composition.** Do not truncate, summarize or sample the output with `head`, `tail` or equivalent commands. If a tool cuts off the output, continue from where it stopped until you have read everything.
 
-   **Read the complete lookup response and every example referenced by each requested region before deciding the composition.** Do not truncate, summarize or sample the output with `head`, `tail` or equivalent commands. If a tool cuts off the output, continue from where it stopped until you have read everything.
+   Resolve the three `decisions` together against the actual entry point, data and tasks. Before coding, state all three in one brief progress update.
+   - **Placement** — Identify the top-level record or collection and why the selection belongs on a page or beside a list.
+   - **Views** — Account for every supplied set, including outstanding work. Name the tabs and their sections, or explain why one view suffices.
+   - **Owners** — Name the Acorn component and parent for each group of facts, explanation, list and per-record action. Explain departures with the specific behavior the proposed owner cannot support.
 
-   Start with each region's `base` in the catalog's `proposal`. Resolve `whenNeeded` and any `comparison` against the brief and the actual records, including which details must stay visible and which record each action affects. Apply these conditions even when keyword matches are empty.
-
-   Before coding, state the chosen composition in a brief progress update, including which sections or collections belong in each view. Give the deciding behavior for any alternative. No app map or planning file is needed. If a proposal is unavailable, use the catalog matches, installed APIs and project guidance. Never install or upgrade a package for lookup.
+   Build the stated hierarchy. For changes confined to an existing region, keep the surrounding layout. If `decisions` is unavailable, use any returned regional proposals, installed APIs and project guidance. No app map, follow-up lookup or planning file is required. Never install or upgrade a package for lookup.
 
 5. **Follow the decision.**
    - **Composition:** Build each region with its chosen components, including the component that owns the region. When an installed design system provides a component or composition that supports the required behavior, use it. If it cannot support the behavior, identify the missing capability before implementing a custom alternative.

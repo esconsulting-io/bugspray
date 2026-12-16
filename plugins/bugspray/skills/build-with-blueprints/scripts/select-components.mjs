@@ -12,14 +12,37 @@ function mentions(words, task) {
   return words.has(task) || words.has(present) || words.has(task.replace(/e$/, "") + "ing");
 }
 
-function selectRegion(composition, region, task) {
-  const words = new Set(task.toLowerCase().match(/[a-z]+/g));
-  const components = composition.components;
-  const examples = (region.examples ?? []).map(name => {
+function regionExamples(components, region) {
+  return (region.examples ?? []).map(name => {
     const choice = components[name];
     if (!choice?.example) throw new Error(`Missing regional example for ${name}`);
     return { name, subject: choice.subject, example: local.resolve(`${packageName}/${choice.example}`) };
   });
+}
+
+function recordScreen(catalog, task) {
+  const decisions = catalog.recordDecisions;
+  const layouts = {};
+  for (const { id, workspace, layout, regions, components } of catalog.compositions) {
+    if (id !== "collection-detail" && id !== "item-detail") continue;
+    const parts = {};
+    for (const [key, region] of Object.entries(regions)) {
+      parts[key] = {
+        structure: region.structure,
+        examples: regionExamples(components, region).map(entry => entry.example),
+        ...(!decisions && region.proposal ? { proposal: region.proposal } : {})
+      };
+    }
+    layouts[id] = { workspace, layout, regions: parts };
+  }
+  if (!Object.keys(layouts).length) return { status: "unavailable", reason: "No record layouts in this catalog." };
+  return { status: "available", packageName, packageVersion: catalog.packageVersion, task, decisions, layouts };
+}
+
+function selectRegion(composition, region, task) {
+  const words = new Set(task.toLowerCase().match(/[a-z]+/g));
+  const components = composition.components;
+  const examples = regionExamples(components, region);
   const matches = [];
   const alternatives = new Set();
   for (const name of region.choices) {
@@ -45,10 +68,13 @@ function selectRegion(composition, region, task) {
 
 function selectComponents() {
   const { values } = parseArgs({
-    options: { collection: { type: "string" }, "record-detail": { type: "string" }, "item-detail": { type: "string" } }
+    options: { task: { type: "string" }, collection: { type: "string" }, "record-detail": { type: "string" }, "item-detail": { type: "string" } }
   });
   if (!Object.keys(values).length || Object.values(values).some(task => !task.trim())) {
-    throw new Error('Supply --item-detail "task" for a full page, or --collection "task" and/or --record-detail "task" for list and panel regions.');
+    throw new Error('Supply --task "brief" for a record screen, or a scoped --collection, --record-detail or --item-detail task.');
+  }
+  if (values.task && Object.keys(values).length !== 1) {
+    throw new Error("Use --task alone to consider both layouts.");
   }
   const fullPage = Object.hasOwn(values, "item-detail");
   if (fullPage && Object.keys(values).length !== 1) {
@@ -69,6 +95,7 @@ function selectComponents() {
   if (catalog.schemaVersion !== 1 || catalog.packageName !== packageName || catalog.packageVersion !== manifest.version) {
     throw new Error(`Unsupported or mismatched component catalog for ${packageName}@${manifest.version}`);
   }
+  if (values.task) return recordScreen(catalog, values.task);
   const id = fullPage ? "item-detail" : "collection-detail";
   const composition = catalog.compositions.find(entry => entry.id === id);
   if (!composition) return { status: "unavailable", reason: `No ${id} composition in this catalog.` };
