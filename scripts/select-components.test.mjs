@@ -69,6 +69,32 @@ test("a new page resolves the consuming workspace catalog and keeps the same ver
   }
 });
 
+test("the installed proposal precedes matches and stays scoped even with no keywords", t => {
+  const { install, select } = consumer(t);
+  install();
+  assert.equal(select("--record-detail", "Inspect").proposal, undefined);
+  const catalog = structuredClone(composition);
+  const primary = { base: { List: "Browse the records" }, whenNeeded: { Table: "Compare columns" } };
+  const companion = {
+    base: { Panel: "Inspect the selection" },
+    whenNeeded: { Item: "Show an associated object" },
+    comparison: { use: "Item", when: "Keep details visible", alternatives: { Tabs: "Switch views" } }
+  };
+  catalog.regions.primary.proposal = primary;
+  catalog.regions.companion.proposal = companion;
+  install({ catalog });
+  const both = select("--collection", "Compare records", "--record-detail", "Compare records");
+  assert.deepEqual(both.proposal, { primary, companion });
+  assert.ok(Object.keys(both).indexOf("proposal") < Object.keys(both).indexOf("regions"));
+  assert.deepEqual(both.regions.primary.matches.map(x => x.name), ["Table"]);
+  assert.deepEqual(both.regions.companion.matches.map(x => x.name), ["Item"]);
+  const detail = select("--record-detail", "Read a summary");
+  assert.equal(detail.layout, undefined);
+  assert.deepEqual(detail.proposal, { companion });
+  assert.deepEqual(detail.regions.companion.matches, []);
+  assert.deepEqual(select("--collection", "Read").proposal, { primary });
+});
+
 test("regional examples survive missing vocabulary without manufacturing task matches", t => {
   const { install, select, run, pkg } = consumer(t);
   const catalog = structuredClone(composition);

@@ -67,15 +67,19 @@ function selectComponents() {
   }
   const composition = catalog.compositions.find(entry => entry.id === "collection-detail");
   if (!composition) return { status: "unavailable", reason: "No collection-detail composition in this catalog." };
+  const proposal = {};
   const regions = {};
   for (const [pane, region] of Object.entries(composition.regions)) {
-    if (Object.hasOwn(values, region.role)) regions[pane] = selectRegion(composition, region, values[region.role]);
+    if (!Object.hasOwn(values, region.role)) continue;
+    if (region.proposal) proposal[pane] = region.proposal;
+    regions[pane] = selectRegion(composition, region, values[region.role]);
   }
   if (Object.keys(regions).length !== Object.keys(values).length) throw new Error("Missing requested region in collection-detail catalog.");
   const split = Object.keys(regions).length > 1;
   return {
     status: "available", packageName, packageVersion: manifest.version,
     ...(split ? { workspace: composition.workspace, layout: composition.layout } : {}),
+    ...(Object.keys(proposal).length ? { proposal } : {}),
     regions
   };
 }
