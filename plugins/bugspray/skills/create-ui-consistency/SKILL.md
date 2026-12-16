@@ -5,6 +5,10 @@ description: Turn a problem observed in generated UI into lasting consistency fo
 
 # Create UI consistency
 
+**Building or changing a user interface?** If the task involves implementing a page, screen, user workflow or component composition, follow [build-with-blueprints](../build-with-blueprints/SKILL.md) before choosing components or writing UI. This includes building from a placeholder or an empty application.
+
+Return to this skill when establishing a reusable design rule or preventing a recurring UI problem.
+
 Make the intended UI automatic where the owning code can guarantee it. For variations that remain possible, choose the simplest check that can reliably distinguish the broken case from a valid one.
 
 ## Establish the expectation
