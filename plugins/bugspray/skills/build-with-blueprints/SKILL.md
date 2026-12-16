@@ -23,6 +23,9 @@ Blueprint tools use the authenticated hosted Bugspray MCP server. Component look
    ```
 
    Read each region separately. Match the subject and visibility to the user's needs, then open the relevant local example. A shared verb alone does not decide. Keep actions with the record they affect. For unavailable catalogs, empty matches or unsupported layouts, continue with the installed APIs and project guidance. Never install or upgrade a package for lookup.
+
+   When an installed design system provides a component or composition that supports the required behavior, use it. If it cannot support the behavior, identify the missing capability before implementing a custom alternative.
+
 5. **Follow the decision.**
    - **Published match:** For a new or reshaped page, design to the chosen layout and checklist. For an existing-page review, check the current page against the same standard. Make changes only within the user's requested scope.
    - **No genuine match:** When design is in scope, design the layout around the task using the project's UI guidance. If it solves a recurring problem, call `suggest_blueprint` with the screen, why the closest alternatives do not fit, and the proposed name, kind, usage sentence, checklist and alternatives. Use a new request ID and leave examples empty. A reviewer publishes the suggestion before it can be checked. For a one-off layout, record the no-match reason for reviewer approval. In a review-only task, report the gap and continue applicable design-rule checks.
