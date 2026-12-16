@@ -1,13 +1,13 @@
 ---
 name: build-with-blueprints
-description: Use before designing a new page, changing a page's layout, or reviewing or grading an existing page. Find the published Bugspray blueprint that fits the user task and layout, then check the rendered page against it. Design a new layout only when the published library has no genuine match.
+description: Use before designing a page, changing its layout, choosing components for a collection or detail panel, or reviewing or grading an existing page. Find the published blueprint, select components by region, then check the rendered page.
 ---
 
 # Build with blueprints
 
 A blueprint is an approved page shape, such as a list with a side panel, a settings page with split sections or a step-by-step flow. Product people write blueprints in plain language in Bugspray, with good and bad examples and a checklist. The published blueprints in Bugspray are the source of truth. Do not copy them into prompts, code comments or configuration. Blueprints judge the shape of a whole screen; design rules (`review-ui-before-push`) judge how components are used. Run both when both apply.
 
-All tools below are on the authenticated hosted Bugspray MCP server.
+Blueprint tools use the authenticated hosted Bugspray MCP server. Component lookup runs locally.
 
 ## Before designing or grading a page
 
@@ -16,10 +16,17 @@ All tools below are on the authenticated hosted Bugspray MCP server.
    - `purpose`: one sentence naming what the user is trying to do, what they act on and any layout or interaction their task needs. For example, "Ops staff work through delivery exceptions one at a time while keeping the queue in view."
 2. **Decide whether the task and page shape fit.** Use the ranking as a shortlist. Call `get_blueprint` for plausible candidates and compare their published `useWhen`, examples, checklist and alternatives with the task, the role of the page, and the layout and interactions the task requires. A prior check, a matching label, or a component name alone does not establish fit. For example, a page for managing saved files fits a resource management collection even when its current title, search and results are arranged incorrectly. Grade those differences against the blueprint. Points marked `inheritedFrom` apply in full. Record the chosen blueprint, `revisionSequence` and why its shape fits.
 3. **Check the wider library before making an exception.** If the shortlist offers no convincing fit, call `select_blueprint` with `includeLibrary: true` and read any plausible published alternatives. On an older server, use the published Blueprints library in the app. Describe what the closest patterns cannot support. Treat `noneFit` as a ranking signal. If the library is unavailable, report the selection as unverified.
-4. **Follow the decision.**
+4. **Choose components by region before writing UI.** For an Acorn Vue collection with a detail panel, take the regions from the selected layout and the tasks from the brief. No app map or planning file is needed. From the consuming package directory, run the [local lookup](scripts/select-components.mjs) with a short task for each region. For a change confined to one region, pass only its flag.
+
+   ```sh
+   node "<build-with-blueprints skill>/scripts/select-components.mjs" --collection "browse and filter records" --record-detail "inspect facts and compare related records"
+   ```
+
+   Read each region separately. Match the subject and visibility to the user's needs, then open the relevant local example. A shared verb alone does not decide. Keep actions with the record they affect. For unavailable catalogs, empty matches or unsupported layouts, continue with the installed APIs and project guidance. Never install or upgrade a package for lookup.
+5. **Follow the decision.**
    - **Published match:** For a new or reshaped page, design to the chosen layout and checklist. For an existing-page review, check the current page against the same standard. Make changes only within the user's requested scope.
    - **No genuine match:** When design is in scope, design the layout around the task using the project's UI guidance. If it solves a recurring problem, call `suggest_blueprint` with the screen, why the closest alternatives do not fit, and the proposed name, kind, usage sentence, checklist and alternatives. Use a new request ID and leave examples empty. A reviewer publishes the suggestion before it can be checked. For a one-off layout, record the no-match reason for reviewer approval. In a review-only task, report the gap and continue applicable design-rule checks.
-5. **Declare new regions.** If the repository commits an app map (`.bugspray/app-map.json`), declare each drawer, dialog, tab, table, form or collection you add, with facts for what it does (such as `saves: "itself"`) and one mode per behaviour when one file behaves two ways. Regenerate the map from the route registry where there is one, and commit it with the page. See "Describe your app's regions" in the `review-ui-before-push` skill.
+6. **Declare new regions.** If the repository commits an app map (`.bugspray/app-map.json`), declare each drawer, dialog, tab, table, form or collection you add, with facts for what it does (such as `saves: "itself"`) and one mode per behaviour when one file behaves two ways. Regenerate the map from the route registry where there is one, and commit it with the page. See "Describe your app's regions" in the `review-ui-before-push` skill.
 
 ## Check the rendered page
 
@@ -112,4 +119,4 @@ For a passing section, use a numbered entry with a short bullet describing what 
 
 Copy this directory and `review-ui-before-push` (for the probe helpers) to where your agent loads skills, then connect the hosted Bugspray MCP server as described in `review-ui-before-push/SKILL.md`. A copy does not update itself; recopy both directories from Bugspray's `main` when they change.
 
-For teams adopting this skill, add this instruction to the consuming repository's `AGENTS.md`: **Before designing a new page, changing its layout or reviewing an existing page, run Bugspray's `build-with-blueprints` skill. Report the blueprint decision and check result with your handoff.**
+To request the workflow explicitly, ask your agent to use `build-with-blueprints`. The skill includes the local lookup and requires no application instructions.
