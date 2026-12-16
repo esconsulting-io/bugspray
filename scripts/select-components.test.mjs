@@ -28,15 +28,18 @@ function consumer(t) {
   const cwd = join(root, "apps", "new page");
   const pkg = join(root, "node_modules", name);
   mkdirSync(cwd, { recursive: true });
-  function install({ legacy = false, schemaVersion = 1, packageVersion = "1.0.0" } = {}) {
+  function install({ legacy = false, schemaVersion = 1, packageVersion = "1.0.0", catalog = composition } = {}) {
     mkdirSync(join(pkg, "examples"), { recursive: true });
     const exports = { "./package.json": "./package.json" };
     if (!legacy) {
       exports["./catalog.json"] = "./catalog.json";
-      exports["./" + example] = "./" + example;
-      writeFileSync(join(pkg, example), "<template />");
+      for (const { example: path } of Object.values(catalog.components)) {
+        if (!path) continue;
+        exports["./" + path] = "./" + path;
+        writeFileSync(join(pkg, path), "<template />");
+      }
       writeFileSync(join(pkg, "catalog.json"), JSON.stringify({
-        schemaVersion, packageName: name, packageVersion, compositions: [composition]
+        schemaVersion, packageName: name, packageVersion, compositions: [catalog]
       }));
     }
     writeFileSync(join(pkg, "package.json"), JSON.stringify({ name, version: "1.0.0", exports }));
@@ -64,6 +67,34 @@ test("a new page resolves the consuming workspace catalog and keeps the same ver
   for (const task of ["A manager compares deliveries", "Inspecting related records"]) {
     assert.deepEqual(select("--record-detail", task).regions.companion.matches.map(entry => entry.name), ["Item"]);
   }
+});
+
+test("regional examples survive missing vocabulary without manufacturing task matches", t => {
+  const { install, select, run, pkg } = consumer(t);
+  const catalog = structuredClone(composition);
+  catalog.components.List = { subject: "records", example: "examples/Browse.vue" };
+  catalog.components.Facts = { tasks: ["facts"], subject: "labeled values", example: "examples/Details.vue" };
+  catalog.regions.primary.examples = ["List"];
+  catalog.regions.companion.choices.push("Facts");
+  catalog.regions.companion.examples = ["Facts", "Item"];
+  install({ catalog });
+  const { primary, companion } = select("--collection", "Browse", "--record-detail", "Compare shipments").regions;
+  assert.deepEqual(primary.matches, []);
+  assert.deepEqual(primary.examples.map(e => e.example), [join(pkg, "examples/Browse.vue")]);
+  assert.deepEqual(companion.examples, [
+    { name: "Facts", subject: "labeled values", example: join(pkg, "examples/Details.vue") },
+    { name: "Item", subject: "records", example: join(pkg, example) }
+  ]);
+  assert.deepEqual(companion.matches.map(e => e.name), ["Item"]);
+  assert.equal(companion.matches[0].example, undefined);
+  const scoped = select("--record-detail", "Show facts").regions;
+  assert.equal(scoped.primary, undefined);
+  assert.deepEqual(scoped.companion.matches.map(e => e.name), ["Facts"]);
+  assert.deepEqual(scoped.companion.examples, companion.examples);
+  catalog.regions.primary.examples = ["Table"];
+  install({ catalog });
+  assert.match(run("--collection", "Browse").stderr, /Missing regional example for Table/);
+  assert.deepEqual(select("--record-detail", "Compare").regions.companion.examples, companion.examples);
 });
 
 test("peer views keep Tabs and a scoped request does not introduce a page layout", t => {

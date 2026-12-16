@@ -2,7 +2,7 @@
 
 One install for Claude Code and Codex gives your agent three UI skills and connects the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
 
-- `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it. For a collection and detail panel, the skill can read the installed Acorn Vue catalog to suggest components by region before coding, even without an app map.
+- `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it. For a collection and detail panel, the skill can read the installed Acorn Vue catalog before coding. Each requested region lists its local examples alongside task matches, even without an app map.
 - `review-ui-before-push`: review a UI change against your project's design rules before pushing.
 - `create-ui-consistency` helps turn a UI issue into a shared pattern or a reliable check that catches it next time.
 

@@ -15,6 +15,11 @@ function mentions(words, task) {
 function selectRegion(composition, region, task) {
   const words = new Set(task.toLowerCase().match(/[a-z]+/g));
   const components = composition.components;
+  const examples = (region.examples ?? []).map(name => {
+    const choice = components[name];
+    if (!choice?.example) throw new Error(`Missing regional example for ${name}`);
+    return { name, subject: choice.subject, example: local.resolve(`${packageName}/${choice.example}`) };
+  });
   const matches = [];
   const alternatives = new Set();
   for (const name of region.choices) {
@@ -24,12 +29,13 @@ function selectRegion(composition, region, task) {
     if (!matched.length) continue;
     const { tasks, alternatives: nearby = [], example, ...details } = choice;
     for (const other of nearby) alternatives.add(other);
-    const source = example ? local.resolve(`${packageName}/${example}`) : undefined;
-    matches.push({ name, matched, ...details, example: source });
+    const match = { name, matched, ...details };
+    if (example && !region.examples?.includes(name)) match.example = local.resolve(`${packageName}/${example}`);
+    matches.push(match);
   }
   for (const match of matches) alternatives.delete(match.name);
   return {
-    role: region.role, task, structure: region.structure, matches,
+    role: region.role, task, structure: region.structure, examples, matches,
     alternatives: [...alternatives].map(name => {
       const { subject, visibility, placement } = components[name];
       return { name, subject, visibility, placement };
