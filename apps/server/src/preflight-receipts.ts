@@ -41,7 +41,16 @@ export function createPreflightReceipts(context: {
   const workspace = registryScopeSchema.shape.workspaceId.parse(context.workspaceId);
   const { store, now = Date.now } = context;
 
-  async function record(actor: McpOAuthIdentity, input: unknown): Promise<PreflightReceipt> {
+  async function requirePolicy(repository: string) {
+    const access = await context.access(repository);
+    if (!access) throw new Error("preflight_repository_not_installed");
+    if (!access.config) throw new Error("preflight_disabled");
+    const config = preflightConfigSchema.parse(access.config);
+    if (!config.enabled) throw new Error("preflight_disabled");
+    return { access, config };
+  }
+
+  async function recordWithChecks(actor: McpOAuthIdentity, input: unknown) {
     const submission = preflightSubmissionSchema.parse(input);
     const { repository, headRepository, pullRequestNumber, checks } = submission;
     if (headRepository !== repository) throw new Error("preflight_fork");
@@ -51,11 +60,7 @@ export function createPreflightReceipts(context: {
        WHERE workspace_id = ? AND email = ?`, [workspace, actor.email]);
     if (!actor.email || !member) throw new Error("preflight_unlinked_user");
     const githubUserId = Number(member.github_user_id);
-    const access = await context.access(repository);
-    if (!access) throw new Error("preflight_repository_not_installed");
-    if (!access.config) throw new Error("preflight_disabled");
-    const config = preflightConfigSchema.parse(access.config);
-    if (!config.enabled) throw new Error("preflight_disabled");
+    const { access, config } = await requirePolicy(repository);
     if (config.manifestPath !== submission.manifestPath) throw new Error("preflight_wrong_manifest");
     const missing = missingCheck(config, submission);
     if (missing) throw new Error(`preflight_missing_check: ${missing}`);
@@ -84,7 +89,11 @@ export function createPreflightReceipts(context: {
       sql: "INSERT INTO preflight_coverage (receipt_id, position, content) VALUES (?, ?, ?)",
       values: [receipt.id, index, chunk]
     }))]);
-    return receipt;
+    return { receipt, coveredChecks: config.eligibleChecks };
+  }
+
+  async function record(actor: McpOAuthIdentity, input: unknown): Promise<PreflightReceipt> {
+    return (await recordWithChecks(actor, input)).receipt;
   }
 
   async function lookup(repositoryName: string, key: { mergedTreeSha: string; manifestDigest: string }): Promise<PreflightReceipt | null> {
@@ -110,10 +119,52 @@ export function createPreflightReceipts(context: {
     }
     const receipt = preflightReceiptSchema.parse(data);
     if (receipt.id !== row.id || Date.parse(receipt.recordedAt) !== row.recorded_at ||
-      receipt.repository !== repository || receipt.headRepository !== repository || receipt.mergedTreeSha !== mergedTreeSha ||
-      receipt.manifestDigest !== manifestDigest || receipt.manifestPath !== policy.data.manifestPath ||
-      receipt.checks.some(c => c.exitCode !== 0) || missingCheck(policy.data, receipt)) return null;
+      receipt.repository !== repository || receipt.mergedTreeSha !== mergedTreeSha ||
+      receipt.manifestDigest !== manifestDigest || policyMismatch(receipt, policy.data)) return null;
     return receipt;
   }
-  return { record, lookup };
+
+  // Before push, a caller may only know the tree. Keep this diagnostic read
+  // separate from lookup, which always requires an exact manifest digest.
+  async function inspect(repository: string, mergedTreeSha: string, manifestDigest?: string) {
+    const { config } = await requirePolicy(repository);
+    const time = now();
+    const [row, previous] = await store.all(
+      `SELECT id, metadata, recorded_at, coverage_chunks, manifest_digest FROM preflight_receipts
+       WHERE workspace_id = ? AND repository = ? AND merged_tree_sha = ?
+         ${manifestDigest ? "AND manifest_digest = ?" : ""} AND recorded_at <= ?
+       ORDER BY recorded_at DESC, rowid DESC LIMIT 2`,
+      [workspace, repository, mergedTreeSha, ...(manifestDigest ? [manifestDigest] : []), time]);
+    const [other] = await store.all(
+      `SELECT EXISTS(SELECT 1 FROM preflight_receipts
+                     WHERE workspace_id = ? AND repository = ? AND merged_tree_sha <> ?) AS other_tree,
+              EXISTS(SELECT 1 FROM preflight_receipts
+                     WHERE workspace_id = ? AND repository = ? AND merged_tree_sha = ? AND manifest_digest <> ?) AS other_digest`,
+      [workspace, repository, mergedTreeSha, workspace, repository, mergedTreeSha, manifestDigest ?? null]);
+    const reasons: string[] = [];
+    if (other.other_tree) reasons.push("Other receipts belong to a different merged tree.");
+    if (other.other_digest) reasons.push("Other receipts for this tree have a different manifest digest.");
+    if (!row) return { receipt: null, reasons: reasons.length ? reasons : ["No receipts recorded for this repository."] };
+    if (Number(row.recorded_at) < time - config.maxAgeHours * 3600000) {
+      return { receipt: null, reasons: ["The latest matching receipt has expired.", ...reasons] };
+    }
+    const receipt = preflightReceiptSchema.parse(JSON.parse(String(row.metadata)));
+    if (receipt.id !== row.id || Date.parse(receipt.recordedAt) !== row.recorded_at ||
+      receipt.repository !== repository || receipt.mergedTreeSha !== mergedTreeSha ||
+      receipt.manifestDigest !== row.manifest_digest) throw new Error("preflight_invalid_receipt");
+    const mismatch = policyMismatch(receipt, config);
+    if (mismatch) return { receipt: null, reasons: [mismatch, ...reasons] };
+    if (previous) reasons.push("A newer receipt supersedes earlier runs.");
+    const { actorEmail, actorId, ...details } = receipt;
+    return { receipt: { ...details, hasCoverage: row.coverage_chunks !== null }, coveredChecks: config.eligibleChecks, reasons };
+  }
+  return { record, recordWithChecks, lookup, inspect };
+}
+
+function policyMismatch(receipt: PreflightReceipt, policy: PreflightConfig) {
+  if (receipt.headRepository !== receipt.repository) return "The receipt is from a fork.";
+  if (receipt.manifestPath !== policy.manifestPath) return "The configured manifest path has changed.";
+  if (receipt.checks.some(c => c.exitCode !== 0)) return "A recorded check failed.";
+  const missing = missingCheck(policy, receipt);
+  if (missing) return `The receipt is missing a required check: ${missing}.`;
 }

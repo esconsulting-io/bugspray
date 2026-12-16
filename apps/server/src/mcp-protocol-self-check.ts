@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { unsupportedMcpProtocolError } from "./mcp-protocol.js";
 import { availablePort, startTestServer, waitForServer } from "./self-check-utils.js";
+import { checkPreflightMcp, preflightBroker } from "./preflight-mcp-self-check.js";
+import { preflightMcpToolNames } from "./mcp-tools.fixture.js";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const requested = "2026-07-28";
@@ -64,7 +66,9 @@ async function assertConnection(send: Send) {
   assert.equal((await rpc(initialized)).result.protocolVersion, version);
   const tools = await send({ jsonrpc: "2.0", id: 3, method: "tools/list" }, legacyHeaders);
   assert.equal(tools.status, 200);
-  assert.ok((await rpc(tools)).result.tools.some((tool: { name: string }) => tool.name === "get_reporting_guide"));
+  const names = (await rpc(tools)).result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(names.includes("get_reporting_guide"));
+  for (const name of preflightMcpToolNames) assert.ok(!names.includes(name), "Service tokens cannot access receipts");
   const other = { jsonrpc: "2.0", id: 4, method: "tools/list" };
   assert.deepEqual(await rpc(await send(other, headers)), unsupportedMcpProtocolError(requested, other));
 }
@@ -100,18 +104,29 @@ await test("hosted MCP authenticates before version rejection and negotiates a u
     banner: { js: "import { createRequire } from 'node:module'; const require = createRequire('file:///worker.js');" },
     external: ["node:*", "cloudflare:*"]
   });
+  const broker = preflightBroker();
   const worker = new Miniflare({
     modules: true, script: bundle.outputFiles[0].text, compatibilityDate: "2026-07-13", compatibilityFlags: ["nodejs_compat"],
+    serviceBindings: { INTEGRATION_BROKER: broker.fetch },
     d1Databases: ["DB"], bindings: {
+      ...broker.bindings,
       BUGSPRAY_TENANT_ID: "protocol", BUGSPRAY_TENANT_NAME: "Protocol check", QA_SUITE_TOKEN: token,
       BUGSPRAY_ADMIN_PASSWORD: "synthetic-password",
       QA_SUITE_PUBLIC_URL: "https://protocol.bugspray.io", BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     }
   });
   try {
-    await assertConnection((body, headers) => worker.dispatchFetch("https://protocol.bugspray.io/mcp", {
+    const send: Send = (body, headers) => worker.dispatchFetch("https://protocol.bugspray.io/mcp", {
       method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...headers },
       body: JSON.stringify(body)
-    }));
+    });
+    await assertConnection(send);
+    await test("OAuth members can submit and inspect preflight receipts through the hosted worker", async () => {
+      await checkPreflightMcp(await worker.getD1Database("DB"), broker.policy, async (body, headers) => {
+        const response = await send(body, headers);
+        assert.equal(response.status, 200);
+        return rpc(response);
+      });
+    });
   } finally { await worker.dispose(); }
 });
