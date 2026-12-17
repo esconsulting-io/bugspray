@@ -6,7 +6,7 @@ import { readAutomaticCheck } from "./automatic-check-read.js";
 import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
 import { workerRecordsActions } from "./records-pilot-provider.js";
 import { githubRepositoryTarget } from "./github-app.js";
-import { suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
+import { workerPreflightReceipts, suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
 import { RECORDS_SUITES, RECORDS_WORKFLOW, RECORDS_WORKFLOW_JOBS } from "../../shared/records-pilot.js";
 import { registryScopeSchema, type SuiteInventory } from "../../shared/suite-registry.js";
 import { createSuiteRegistry } from "./suite-registry.js";
@@ -88,6 +88,7 @@ async function workerMergeRisk(env: BugsprayBindings, store: ReturnType<typeof c
     const actions = await workerMergeRiskActions(env, connection); if (!actions) return undefined;
     const reviews = createAiReviewStore(store), repositoryId = connection.repository.id, invoke = workerAiReviewInvoke(env);
     const mergeRisk = createMergeRiskPublisher({ actions, store, repositoryId, repository, autoMerge: await workerMergeRiskMergeActions(env, connection),
+      lookupReceipt: (repo, key) => workerPreflightReceipts(env).lookup(repo, key),
       linearReader: createLinearIssueReader({ apiUrl: linearApiUrl(env), authorization: workerLinearAuthorization(env) }),
       // Without Workers AI no review can run: the score stands without it and nothing waits for one.
       ...(invoke ? { aiReviews: reviews,

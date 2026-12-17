@@ -55,7 +55,7 @@ export function normalizeSourcePath(path: string) {
  * costs memory only for the files that matter. Repeated records for one path add their hits.
  */
 export function parseLcov(text: string, keep: (sourcePath: string) => boolean = () => true, limits = LCOV_LIMITS): Map<string, LineHits> {
-  if (text.length > limits.bytes) throw new Error("coverage_lcov_budget_exhausted:bytes");
+  if (text.length > limits.bytes || new TextEncoder().encode(text).length > limits.bytes) throw new Error("coverage_lcov_budget_exhausted:bytes");
   const files = new Map<string, LineHits>();
   let current: LineHits | null = null, inRecord = false, records = 0, lines = 0, lineNumber = 0;
   for (const raw of text.split("\n")) {
@@ -195,4 +195,20 @@ export function combineCoverage(changed: Map<string, number[]>, lcov: Map<string
     result.push({ path, changedLines: instrumented, coveredChangedLines: covered });
   }
   return result.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Validate every source, even those the changed-file filter would discard. */
+export function receiptLineCoverage(changed: Map<string, number[]>, text: string) {
+  const keep = sourceFilter(changed.keys());
+  let hasSource = false;
+  const lcov = parseLcov(text, path => {
+    // CI also accepts runner prefixes. Local submissions must use repository paths.
+    if (/^(?:\/|[a-z]:)/i.test(path) || path.split("/").some(part => !part || part === "." || part === "..")) {
+      throw new Error("preflight_coverage_invalid_path");
+    }
+    hasSource = true;
+    return keep(path);
+  });
+  if (!hasSource) throw new Error("preflight_coverage_empty");
+  return combineCoverage(changed, lcov);
 }

@@ -1,9 +1,12 @@
+import { getGitHubManifestBlob } from "./github-app.js";
+import { PREFLIGHT_CONFIG_PATH, preflightConfigSchema, preflightKeySchema } from "../../shared/preflight.js";
+import { registryDigest } from "./suite-registry.js";
 import { z } from "zod";
 import type { GitHubAppConfig, GitHubRepositoryRef } from "./github-app.js";
 import { actionsId as id, githubRepositoryClient, listAppCheckRuns, neutralCheckApplied, writeCheckRun, type GitHubRepositoryClient } from "./github-suite-actions.js";
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
 import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
-import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
+import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, MAX_CHANGED_LINES_PER_FILE, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
 import { AI_REVIEW_MAX_FILES, aiReviewPathNoise } from "./ai-review-diff.js";
 import { publishTicketGuidance, ticketGuidanceSchema } from "./merge-risk-guidance.js";
 import { GITHUB_USER_LOGIN, MERGE_RISK_AUTO_MERGE_STATUSES, autoMergeHeadline, autoMergeSummary, renderMergeRiskMarker } from "./merge-risk-marker.js";
@@ -50,7 +53,7 @@ const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const fileCount = z.number().int().min(0).max(MERGE_RISK_FILES_PER_PAGE * MERGE_RISK_FILE_PAGES);
 
 /**
- * Where test confidence came from, for the check text: counts and status codes only.
+ * Where test confidence came from, for the check text: counts, status codes and an optional receipt UUID.
  * `routeImpact.reached` of `sourceFiles` are the route-reachable source files the stored analysis
  * did not list as uncovered; `coverage` counts the changed lines lcov instruments and how many ran.
  */
@@ -60,7 +63,7 @@ export const mergeRiskTestSourcesSchema = z.object({
     z.object({ status: z.enum(["missing", "invalid", "over_budget", "unavailable"]) }).strict()
   ]),
   coverage: z.union([
-    z.object({ status: z.literal("used"), files: fileCount, changedLines: count, coveredChangedLines: count, patchless: fileCount }).strict()
+    z.object({ status: z.literal("used"), receiptId: z.uuid().optional(), files: fileCount, changedLines: count, coveredChangedLines: count, patchless: fileCount }).strict()
       .refine(c => c.coveredChangedLines <= c.changedLines, "Covered lines cannot exceed changed lines."),
     z.object({ status: z.enum(["missing", "pending", "unavailable", "untrusted"]) }).strict()
   ])
@@ -75,6 +78,8 @@ export const mergeRiskOperationSchema = z.union([
   z.object({ kind: z.literal("pr-files"), pr: id, page: z.number().int().min(1).max(MERGE_RISK_FILE_PAGES) }).strict(),
   // The head's changed files with their patches, for the AI review (ai-review-runtime.ts). Refused unless `candidate` is the current head.
   z.object({ kind: z.literal("pr-diff"), pr: id, candidate: sha, page: z.number().int().min(1).max(AI_REVIEW_DIFF_PAGES) }).strict(),
+  z.object({ kind: z.literal("coverage-key"), pr: id, candidate: sha }).strict(),
+  z.object({ kind: z.literal("coverage-lines"), pr: id, candidate: sha, merge: sha, base: sha }).strict(),
   // Changed-line coverage from the head's `bugspray-coverage` artifact: per-file counts, never patches or lcov.
   z.object({ kind: z.literal("coverage"), pr: id, candidate: sha }).strict(),
   // The registered suites are still running: no score yet.
@@ -148,6 +153,7 @@ async function readDiffPage(client: GitHubRepositoryClient, operation: { pr: num
 }
 
 const permissions = (kind: MergeRiskOperation["kind"]): Record<string, "read" | "write"> =>
+  kind === "coverage-key" ? { contents: "read", pull_requests: "read" } :
   kind === "merge-risk-check" ? { checks: "write", pull_requests: "read" } : kind === "ticket-guidance" ? { pull_requests: "write" } : kind === "coverage" ? { actions: "read", pull_requests: "read" } : { pull_requests: "read" };
 
 const PENDING_OUTPUT = {
@@ -197,7 +203,8 @@ export function testSourcesMessage(tests: MergeRiskTestSources): string {
     : (c.changedLines === 0 ? "no changed line is instrumented"
       : `${Math.floor(c.coveredChangedLines / c.changedLines * 100)}% of changed lines (${c.coveredChangedLines} of ${c.changedLines} instrumented, ${c.files} files)`)
       + (c.patchless ? `; ${c.patchless} files without a GitHub patch earn none` : "");
-  return `route impact: ${route}; coverage: ${coverage}`;
+  const label = c.status === "used" && c.receiptId ? `coverage from preflight receipt ${c.receiptId}` : "coverage";
+  return `route impact: ${route}; ${label}: ${coverage}`;
 }
 
 /**
@@ -223,14 +230,23 @@ async function readCoverage(client: GitHubRepositoryClient, repositoryId: number
   }
   if (!found) return { status: runs.some(r => r.status !== "completed") ? "pending" : "missing" };
 
+  const lines = await coverageLines(client, pr, found.workflowPath);
+  if (!lines) return { status: "untrusted" };
+  const { changed, patchless } = lines;
+  const { text } = await client.artifact(found.runId, found.artifactId, COVERAGE_FILE, COVERAGE_ARTIFACT_LIMITS);
+  const lcov = parseLcov(text, sourceFilter(changed.keys()));
+  return { status: "found", runId: found.runId, patchless, files: combineCoverage(changed, lcov) };
+}
+
+async function coverageLines(client: GitHubRepositoryClient, pr: MergeRiskPr, workflowPath: string) {
   const changed = new Map<string, number[]>();
   let patchless = 0, listed = 0, untrusted = false;
   const pages = Math.min(MERGE_RISK_FILE_PAGES, Math.max(1, Math.ceil(pr.changed_files / MERGE_RISK_FILES_PER_PAGE)));
   for (let page = 1; page <= pages; page++) {
-    const files = prFilesWithPatchSchema.parse(await client.json(`/pulls/${operation.pr}/files?per_page=${MERGE_RISK_FILES_PER_PAGE}&page=${page}`, 8 * 1024 * 1024));
+    const files = prFilesWithPatchSchema.parse(await client.json(`/pulls/${pr.number}/files?per_page=${MERGE_RISK_FILES_PER_PAGE}&page=${page}`, 8 * 1024 * 1024));
     listed += files.length;
     for (const file of files) {
-      if ([file.filename, file.previous_filename].some(path => path !== undefined && changesCoverageProducer(path, found.workflowPath))) untrusted = true;
+      if ([file.filename, file.previous_filename].some(path => path !== undefined && changesCoverageProducer(path, workflowPath))) untrusted = true;
       if (file.status === "removed" || file.additions === 0) continue;
       const lines = changedLinesFromPatch(file.patch);
       if (lines === null) patchless++;
@@ -240,10 +256,49 @@ async function readCoverage(client: GitHubRepositoryClient, repositoryId: number
   }
   // A PR that changes the CI producing the artifact could have written it; so could one whose file list
   // GitHub truncated, since the unlisted files cannot be checked.
-  if (untrusted || listed < pr.changed_files) return { status: "untrusted" };
-  const { text } = await client.artifact(found.runId, found.artifactId, COVERAGE_FILE, COVERAGE_ARTIFACT_LIMITS);
-  const lcov = parseLcov(text, sourceFilter(changed.keys()));
-  return { status: "found", runId: found.runId, patchless, files: combineCoverage(changed, lcov) };
+  if (untrusted || listed < pr.changed_files) return null;
+  return { changed, patchless };
+}
+
+export const coverageKeySchema = z.strictObject({ key: preflightKeySchema.extend({ merge: sha, base: sha }).nullable() });
+export const coverageLinesSchema = z.strictObject({ lines: z.strictObject({
+  patchless: fileCount, changed: z.array(z.tuple([plain(4096), z.array(count).max(MAX_CHANGED_LINES_PER_FILE)])).max(MERGE_RISK_FILES_PER_PAGE * MERGE_RISK_FILE_PAGES)
+}).nullable() });
+
+const repo = z.object({ id }).nullable();
+const receiptPr = mergeRiskPrSchema.extend({
+  head: mergeRiskPrSchema.shape.head.extend({ repo }), base: z.object({ sha, repo }), merge_commit_sha: sha.nullable()
+});
+
+// GitHub's test merge may still refer to an older base or head while it is being rebuilt.
+async function receiptInputs(client: GitHubRepositoryClient, repositoryId: number,
+  operation: Extract<MergeRiskOperation, { kind: "coverage-key" | "coverage-lines" }>,
+  manifest: (tree: string, path: string) => ReturnType<typeof getGitHubManifestBlob>) {
+  const pr = receiptPr.parse(await client.json(`/pulls/${operation.pr}`));
+  if (pr.number !== operation.pr || pr.head.sha !== operation.candidate) throw new Error("merge_risk_pr_not_current");
+  const merge = pr.merge_commit_sha;
+  if (!merge || pr.state !== "open" || pr.head.repo?.id !== repositoryId || pr.base.repo?.id !== repositoryId) return null;
+  if (operation.kind === "coverage-lines") {
+    if (merge !== operation.merge || pr.base.sha !== operation.base) return null;
+    const lines = await coverageLines(client, pr, "");
+    return lines && { patchless: lines.patchless, changed: [...lines.changed] };
+  }
+  // The default branch selects the manifest path. The tenant lookup independently
+  // enforces the current default-branch policy, including path, checks and expiry.
+  const file = await client.json(`/contents/${PREFLIGHT_CONFIG_PATH}`).catch(error => {
+    if (error.message === "records_github_http_404") return null;
+    throw error;
+  });
+  if (!file) return null;
+  const { content } = z.object({ encoding: z.literal("base64"), content: z.string() }).parse(file);
+  const bytes = Uint8Array.from(atob(content), c => c.charCodeAt(0));
+  const policy = preflightConfigSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)));
+  if (!policy.enabled) return null;
+  const ref = z.object({ sha });
+  const commit = z.object({ sha, tree: ref, parents: z.array(ref) }).parse(await client.json(`/git/commits/${merge}`));
+  if (commit.sha !== merge || commit.parents.length !== 2 || commit.parents[0].sha !== pr.base.sha || commit.parents[1].sha !== pr.head.sha) return null;
+  const blob = await manifest(commit.tree.sha, policy.manifestPath);
+  return blob.status === "found" ? { merge, base: pr.base.sha, mergedTreeSha: commit.tree.sha, manifestDigest: await registryDigest(blob.text) } : null;
 }
 
 function assertConsistent(operation: MergeRiskCheckOperation) {
@@ -309,6 +364,12 @@ export function directMergeRiskActions(config: GitHubAppConfig, installationId: 
         return files.map(({ filename, status, additions, deletions, previous_filename }) => ({ filename, status, additions, deletions, ...(previous_filename ? { previous_filename } : {}) }));
       }
       case "pr-diff": return readDiffPage(client, operation);
+      case "coverage-key":
+      case "coverage-lines": {
+        const input = await receiptInputs(client, repository.id, operation,
+          (tree, path) => getGitHubManifestBlob(config, installationId, repository, tree, path));
+        return operation.kind === "coverage-key" ? { key: input } : { lines: input };
+      }
       case "coverage": return readCoverage(client, repository.id, operation);
       case "merge-risk-check": return publishMergeRiskCheck(client, config.appId, operation);
       case "ticket-guidance": return publishTicketGuidance(client, config.appId, operation);

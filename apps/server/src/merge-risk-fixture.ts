@@ -85,5 +85,5 @@ export function fakeMergeRiskGitHub(repositories: string[] = [MERGE_RISK_REPOSIT
   };
   const install = () => installFakeFetch(MERGE_RISK_API, handler);
   const writes = () => state.calls.filter(c => /^(POST|PATCH) \/repos\//.test(c));
-  return { state, install, writes };
+  return { state, install, writes, handler };
 }
