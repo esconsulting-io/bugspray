@@ -1,7 +1,7 @@
 {
   "name": "bugspray",
-  "version": "0.3.1",
-  "description": "Build UI from blueprints, turn recurring UI issues into reliable checks, review changes, and report reproducible bugs.",
+  "version": "0.4.0",
+  "description": "Run PR preflight checks, submit receipts, build UI from blueprints, review changes and report reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
     "url": "https://bugspray.io"
@@ -9,6 +9,7 @@
   "homepage": "https://bugspray.io",
   "keywords": [
     "qa",
+    "preflight",
     "testing",
     "bugs",
     "ui-review",
@@ -21,8 +22,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Bugspray",
-    "shortDescription": "Review UI and verify reproducible bugs.",
-    "longDescription": "Build pages against published blueprints, review UI changes against your design rules before pushing, and use Bugspray's hosted tools to explore applications, prevent duplicate reports, validate Playwright repros, and submit findings with recorded evidence.",
+    "shortDescription": "Run preflight, review UI and verify bugs.",
+    "longDescription": "Submit local preflight receipts before pushing PR branches. Build pages against published blueprints, review UI changes against your design rules before pushing, and use Bugspray's hosted tools to explore applications, prevent duplicate reports, validate Playwright repros, and submit findings with recorded evidence.",
     "developerName": "Bugspray engineering",
     "category": "Developer Tools",
     "capabilities": [
