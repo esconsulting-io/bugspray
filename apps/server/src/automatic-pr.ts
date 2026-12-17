@@ -1,3 +1,4 @@
+import type { SuitePreflight } from "./registered-preflight.js";
 import { AutomaticPrEvidenceError, failureCode, type AutomaticPrCheckDetail, type AutomaticPrFailure, isTransientFailure, isFailureCode } from "./automatic-pr-evidence.js";
 import { automaticPolicyReady, automaticPrActions, automaticPrPolicySchema, automaticPrSnapshotSchema, type AutomaticPrPolicy } from "../../shared/automatic-pr.js";
 import type { SuiteCiEnvironment, SuiteCiRequest } from "../../shared/suite-ci.js";
@@ -32,7 +33,7 @@ export type AutomaticPrProviders = {
   retire?(pr: number, candidate: string, policyDigest: string, cause: RetireCause, request?: SuiteCiRequest): Promise<void>;
   /** Schedules a targeted pass for the PR soon. Absent: the next sweep or wake picks it up. */
   wake?(pr: number): Promise<void>;
-  publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail): Promise<void>;
+  publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail, preflight?: SuitePreflight): Promise<void>;
   readPolicy(): Promise<{ policy: unknown; runnerCommit: string }>;
   readPr(pr: number): Promise<unknown>;
   plan(pr: number, candidate: string, allowModel: boolean): Promise<SuitePlan | null>;
@@ -370,6 +371,11 @@ export function createAutomaticPrFlow(store: SuiteRegistryStore, providers: Auto
         { sql: "INSERT INTO automatic_pr_requests (workspace_id,repository,product_id,pull_request_number,candidate_commit,policy_digest,request_id,created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", values: [...key(p, pr, candidate),request.requestId,time] }]);
       const service = delivery(p, request), dispatchStarted = now();
       const dispatched = await service.dispatch(JSON.stringify(request));
+      if ("preflight" in dispatched && dispatched.preflight) {
+        await providers.publish(pr, candidate, p.digest, "passed", request, undefined, undefined, dispatched.preflight);
+        await update(p, pr, candidate, token, "passed", "satisfied_by_receipt");
+        return;
+      }
       if (["delivered", "delivery_unknown"].includes(dispatched.status)) logTiming("dispatched", { pr, candidate, requestId: request.requestId, ...timing,
         dispatchMs: now() - dispatchStarted, passMs: now() - started, sinceWorkMs: sinceMs(row.created_at, now()) });
       if (["delivered", "delivery_unknown", "duplicate"].includes(dispatched.status)) {

@@ -6,7 +6,7 @@ import { readAutomaticCheck } from "./automatic-check-read.js";
 import { createAutomaticRecordsProvider } from "./automatic-pr-records.js";
 import { workerRecordsActions } from "./records-pilot-provider.js";
 import { githubRepositoryTarget } from "./github-app.js";
-import { suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
+import { workerPreflightReceipts, suiteRepositoryBinding, workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator } from "./suite-inventory-provider.js";
 import { RECORDS_SUITES, RECORDS_WORKFLOW, RECORDS_WORKFLOW_JOBS } from "../../shared/records-pilot.js";
 import { registryScopeSchema, type SuiteInventory } from "../../shared/suite-registry.js";
 import { createSuiteRegistry } from "./suite-registry.js";
@@ -203,7 +203,7 @@ async function runtimeContext(env: BugsprayBindings, repository?: SuiteRepositor
       console.warn("Automatic PR policy does not match the selected repository", { kind: "registered_suites_scope_mismatch" }); return null;
     }
     const actions = await workerRegisteredSuiteActions(env, registered, connection); if (!actions) return null;
-    provider = createRegisteredSuitesProvider({ policy: registered, actions, reportUrl }); const project = registeredSuitesInventory(registered); projection = async () => project;
+    provider = createRegisteredSuitesProvider({ policy: registered, actions, reportUrl, lookup: workerPreflightReceipts(env).lookup }); const project = registeredSuitesInventory(registered); projection = async () => project;
     const runUrl = repositoryRunUrlPattern(registered.scope.repository);
     display = { runTitle: registeredSuiteRunTitle, runUrl: url => url && runUrl.test(url) ? url : null,
       workflowUrl: `https://github.com/${registered.scope.repository}/actions/workflows/${registered.runner.workflow.split("/").at(-1)}`, workflowName: registered.runner.workflow.split("/").at(-1)! };

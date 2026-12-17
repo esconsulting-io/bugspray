@@ -16,8 +16,9 @@ try {
   db.exec(readFileSync(new URL("../../../migrations/0047_suite_ci_deliveries.sql",import.meta.url),"utf8"));
   db.prepare("INSERT INTO suite_ci_deliveries (workspace_id,repository,product_id,request_id,pull_request_number,plan_id,attempt,request_json,claim_token,delivery_status,receipt_digest,receipt_json,receipt_claim,summary_digest,created_at) VALUES ('w','example/repo','p','original',7,'plan',1,'{}','claim','delivered','digest','{\"status\":\"passed\"}','receipt','summary','2026-11-05T00:00:00Z')").run();
   const original=db.prepare("SELECT * FROM suite_ci_deliveries").get()!;
-  for(const name of ["0049_automatic_pr_work.sql","0050_automatic_pr_reconciliation.sql"]) db.exec(readFileSync(new URL(`../../../migrations/${name}`,import.meta.url),"utf8"));
-  const {admission_version,...preserved}=db.prepare("SELECT * FROM suite_ci_deliveries").get()!;
+  for(const name of ["0049_automatic_pr_work.sql","0050_automatic_pr_reconciliation.sql","0075_suite_ci_preflight.sql"]) db.exec(readFileSync(new URL(`../../../migrations/${name}`,import.meta.url),"utf8"));
+  const {admission_version,preflight_json,...preserved}=db.prepare("SELECT * FROM suite_ci_deliveries").get()!;
+  assert.equal(preflight_json,null);
   assert.deepEqual(preserved,{...original},"Migration preserves exact historical request/receipt/claims/digests");assert.equal(admission_version,"plan-attempt/v1");
   const insert=db.prepare("INSERT INTO suite_ci_deliveries (workspace_id,repository,product_id,request_id,pull_request_number,plan_id,attempt,request_json,claim_token,delivery_status,created_at,admission_version) VALUES ('w','example/repo','p',?,7,'plan',1,'{}','claim','delivered','2026-11-05T00:00:00Z',?)");
   assert.throws(()=>insert.run("manual-second-environment","plan-attempt/v1"),/UNIQUE/);

@@ -120,6 +120,21 @@ export async function checkSuiteCiDelivery(store: SuiteRegistryStore) {
   await store.batch([{ sql: "UPDATE suite_ci_deliveries SET receipt_json='{}' WHERE request_id=?", values: [request.requestId] }]);
   await assert.rejects(service.report(7), /corrupt_receipt/);
   await store.batch([{ sql: "UPDATE suite_ci_deliveries SET receipt_json=? WHERE request_id=?", values: [JSON.stringify(originalReceipt), request.requestId] }]);
+  await fresh();
+  const preflight = { id: crypto.randomUUID(), recordedAt: new Date(now).toISOString(), githubLogin: "developer",
+    githubUserId: 42, manifestPath: "ci/checks.toml", manifestDigest: digest, mergedTreeSha: sha };
+  const local = createSuiteCiDelivery({ ...context, transport: { ...context.transport, preflight: async () => preflight } });
+  const beforePreflight = dispatched;
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await local.dispatch(JSON.stringify(request)), { status: "satisfied_by_receipt", preflight });
+  }
+  assert.equal(dispatched, beforePreflight);
+  assert.equal((await local.collect(request.requestId)).status, "not_found");
+  const attempt = (await local.report(7)).attempts.find(a => a.request.requestId === request.requestId)!;
+  assert.equal(attempt.deliveryStatus, "satisfied_by_receipt");
+  assert.equal(attempt.receipt, null);
+  assert.equal(attempt.evidenceDigest, null);
+  assert.equal(attempt.status, "not_run");
   console.log("Suite CI delivery SQL contract passed: synthetic provider only, real planner remains blocked");
   return { handoff, report: previewReport };
 }

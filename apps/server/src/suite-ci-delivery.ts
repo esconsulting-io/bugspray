@@ -1,4 +1,5 @@
 import { RECORDS_CI_READINESS_MS, RECORDS_CI_RESULT_MS, RECORDS_CI_DISPATCH_MS } from "./records-ci-timing.js";
+import { suitePreflightSchema, type SuitePreflight } from "./registered-preflight.js";
 import { z } from "zod";
 import { registryBindingSchema, registryScopeSchema, type RegistryBinding, type SuiteInventory } from "../../shared/suite-registry.js";
 import { suiteCiRequestSchema, suiteCiResultSchema, type SuiteCiRequest } from "../../shared/suite-ci.js";
@@ -10,6 +11,7 @@ import { failureCode, isFailureCode, isTransientFailure } from "./automatic-pr-e
 
 export type SuiteCiTransport = {
   // Implement using an authorized CI provider; never interpret manifest locators as commands.
+  preflight?(request: SuiteCiRequest, signal: AbortSignal): Promise<SuitePreflight | null>;
   dispatch(request: SuiteCiRequest, signal: AbortSignal): Promise<void>;
   // Fetch authenticated, size-bounded CI evidence. No public callback or arbitrary URL fetch.
   readResult(request: SuiteCiRequest, signal: AbortSignal): Promise<string | null>;
@@ -96,6 +98,10 @@ export function createSuiteCiDelivery(context: {
         values: [...values, request.requestId, request.pullRequestNumber, request.planId, request.attempt, JSON.stringify(request), token, new Date(now()).toISOString(), context.admission ?? "plan-attempt/v1"] }]);
       const claimed = await row(request.requestId);
       if (!claimed) return { status: "rejected" as const, reason: "attempt_already_reserved" };
+      if (claimed.delivery_status === "satisfied_by_receipt") {
+        if (blockers.length) return { status: "blocked" as const, blockers };
+        return { status: "satisfied_by_receipt" as const, preflight: suitePreflightSchema.parse(JSON.parse(String(claimed.preflight_json))) };
+      }
       if (claimed.claim_token !== token) return { status: "duplicate" as const, deliveryStatus: String(claimed.delivery_status) };
       if (blockers.length) { await deliveryState(request.requestId, token, "blocked", blockers); return { status: "blocked" as const, blockers }; }
       let invoked = false;
@@ -108,6 +114,17 @@ export function createSuiteCiDelivery(context: {
         }
         const nextBlockers = await readiness(request);
         if (nextBlockers.length) { await deliveryState(request.requestId, token, "blocked", nextBlockers); return { status: "blocked" as const, blockers: nextBlockers }; }
+        // An unavailable lookup (including an older broker) always falls through to CI.
+        if (context.transport.preflight) {
+          const preflight = await bounded(signal => context.transport.preflight!(request, signal), RECORDS_CI_DISPATCH_MS)
+            .catch(error => { console.warn("Suite preflight unavailable", { cause: failureCode(error) }); return null; });
+          if (preflight) {
+            await store.batch([{ sql: `UPDATE suite_ci_deliveries SET delivery_status='satisfied_by_receipt',preflight_json=?
+              WHERE ${where} AND request_id=? AND claim_token=? AND delivery_status='reserved'`,
+              values: [JSON.stringify(preflight), ...values, request.requestId, token] }]);
+            return { status: "satisfied_by_receipt" as const, preflight };
+          }
+        }
         invoked = true;
         await bounded(signal => context.transport.dispatch(request, signal), composed ? RECORDS_CI_DISPATCH_MS : 15000);
       } catch {
@@ -127,7 +144,7 @@ export function createSuiteCiDelivery(context: {
     },
     async collect(requestId: string) {
       const stored = await row(requestId);
-      if (!stored) return { status: "not_found" as const };
+      if (!stored || stored.delivery_status === "satisfied_by_receipt") return { status: "not_found" as const };
       const request = parseSuiteCiArtifact(suiteCiRequestSchema, String(stored.request_json)); checkScope(request);
       // Results are read the moment GitHub reports the run complete, when its artifact can still be finalizing.
       // A transient read failure leaves the request pending for the next pass instead of settling it blocked.

@@ -193,7 +193,7 @@ const fit = (lines: string[], note: string) => {
   return out;
 };
 
-export type SuiteCheckView = { state: "pending" | "passed" | "failed"; candidate: string; reason?: string; detail?: SuiteCheckDetail; copy: { pending: string; passed: string } };
+export type SuiteCheckView = { state: "pending" | "passed" | "failed"; candidate: string; reason?: string; detail?: SuiteCheckDetail; copy: { pending: string; passed: string; mergedTree?: string } };
 
 /** Title, summary and text of the check run: GitHub check-run markdown. */
 export function renderSuiteCheck(view: SuiteCheckView) {
@@ -201,7 +201,7 @@ export function renderSuiteCheck(view: SuiteCheckView) {
   const failures = suites.flatMap(s => (s.failures ?? []).map(f => ({ suiteId: s.suiteId, ...f })));
   const failedSuites = suites.filter(s => s.status === "failed");
   const testFailure = state === "failed" && (failedSuites.length > 0 || failures.length > 0);
-  const links = [`- **Commit tested:** \`${candidate}\``,
+  const links = [view.copy.mergedTree ? `- **Merged tree tested:** \`${view.copy.mergedTree}\`` : `- **Commit tested:** \`${candidate}\``,
     ...(detail?.runUrl ? [`- **GitHub Actions run:** ${detail.runUrl}`] : []), ...(detail?.jobUrl ? [`- **Job:** ${detail.jobUrl}`] : [])];
   const report = detail?.reportUrl ? ["", `_Optional, for Bugspray account holders:_ [timeline and history on Bugspray](${detail.reportUrl}). Everything needed to act on this check is above.`] : [];
 
