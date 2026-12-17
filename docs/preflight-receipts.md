@@ -61,3 +61,40 @@ access provider. See [the shared schemas](../apps/shared/preflight.ts).
 Run `pnpm test:registry:d1` to exercise the same receipt contract on SQLite and
 local D1. The OAuth and integration broker self-checks cover owner management
 and GitHub permission checks with synthetic accounts.
+
+## GitHub Actions lookup
+
+Grant the job `id-token: write`. Request a GitHub Actions OIDC token with
+audience `bugspray-preflight` (or the deployment's `BUGSPRAY_PREFLIGHT_AUDIENCE`
+override). Send it directly to the trusted workspace origin over HTTPS.
+The job needs no stored Bugspray secret.
+
+```http
+POST /api/preflight/lookup
+Authorization: Bearer <GitHub OIDC token>
+Content-Type: application/json
+
+{"mergedTreeSha":"dddddddddddddddddddddddddddddddddddddddd","manifestDigest":"1111111111111111111111111111111111111111111111111111111111111111","checks":["lint","test / unit"]}
+```
+
+Supply the tree of the tested merge, the SHA-256 digest of the manifest and
+all check names covered by this job (1–1000 distinct names). A match covers
+the whole list. Only skip on HTTP 200 with a valid positive response, for example
+`{"covered":true,"receiptId":"de3c2539-0032-40d2-913f-b30732147ab5","githubLogin":"octocat"}`.
+Log the receipt ID and login. Run normally for HTTP 200 `{"covered":false}`,
+authentication refusals (401), invalid input (400), unexpected responses,
+network failures and timeouts. The server bounds lookup at 15 seconds.
+
+Bugspray derives the repository name and ID from the verified token. It
+resolves the PR number from the signed `pull_request` merge ref or the
+`merge_group` queue ref ending in `/pr-<number>-<hex>`. GitHub's PR API
+must confirm that both base and head repository IDs match the installation's
+repository. A branch name alone cannot distinguish a fork. Unknown ref formats,
+missing repository IDs and older brokers without the PR repository fields
+leave CI enabled. Deploy the integration broker alongside the tenant Worker.
+
+On tenants behind Cloudflare Access, configure a path-specific Access
+application for `/api/preflight/lookup` to let Actions reach the Worker
+without a human login. Keep the rest of `/api` protected. The Worker enforces
+OIDC on this POST independently of Access. Verify that an unauthenticated
+POST with valid JSON fields receives 401 and no login redirect before rollout.

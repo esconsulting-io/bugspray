@@ -46,3 +46,8 @@ export const preflightReceiptSchema = preflightSubmissionSchema.extend({
 export type PreflightConfig = z.output<typeof preflightConfigSchema>;
 export type PreflightReceipt = z.output<typeof preflightReceiptSchema>;
 export type PreflightSubmission = z.output<typeof preflightSubmissionSchema>;
+
+export const preflightLookupSchema = preflightKeySchema.extend({
+  checks: z.array(name).min(1).max(1000).refine(distinct, "Duplicate checks")
+});
+export type PreflightLookupResult = { covered: false } | { covered: true; receiptId: string; githubLogin: string };
