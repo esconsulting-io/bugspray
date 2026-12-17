@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { mergeRiskCheckOutput, mergeRiskOperationSchema, type MergeRiskActions, type MergeRiskOperation } from "./merge-risk-github.js";
+import { installFakeFetch } from "./registered-suites-fixture.js";
+import { registryDigest } from "./suite-registry.js";
+import { MERGE_RISK_API, MERGE_RISK_INSTALLATION, MERGE_RISK_REPOSITORY, fakeMergeRiskGitHub, mergeRiskAppConfig } from "./merge-risk-fixture.js";
+import { directMergeRiskActions, mergeRiskCheckOutput, mergeRiskOperationSchema, type MergeRiskActions, type MergeRiskOperation } from "./merge-risk-github.js";
 import { createMergeRiskPublisher, withMergeRisk, type MergeRiskSuitesState } from "./merge-risk-runtime.js";
 import type { LinearIssueReader, LinearPlannedIssue } from "./merge-risk-ticket.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
@@ -96,6 +99,62 @@ try {
     // A new head starts over.
     await publisher.onSuitesPublished(42, "b".repeat(40), "pending");
     assert.deepEqual(f.checks().at(-1), { kind: "merge-risk-check", pr: 42, candidate: "b".repeat(40), state: "pending" });
+  }
+
+  // Run both sources through the real GitHub operations and publication schema.
+  {
+    const github = fakeMergeRiskGitHub();
+    const { pr, calls, runs, artifacts } = github.state;
+    const merge = "b".repeat(40), base = "c".repeat(40), tree = "d".repeat(40), blob = "e".repeat(40);
+    const manifest = "checks = []\n", id = crypto.randomUUID();
+    const path = "apps/web/src/export.tsx";
+    const valid = `SF:${path}\nDA:2,1\nend_of_record\n`;
+    let enabled = true, parent = base;
+    Object.assign(pr, { merge_commit_sha: merge, changed_files: 1 });
+    Object.assign(pr.base, { sha: base });
+    github.state.files = [{ filename: path, status: "modified", additions: 1, deletions: 1, patch: "@@ -1,2 +1,2 @@\n a\n-b\n+B" }];
+    runs.push({ id: 10, head_sha: candidate, status: "in_progress", conclusion: null });
+    const restore = installFakeFetch(MERGE_RISK_API, async (url, method, body) => {
+      if (url.pathname.endsWith("/contents/.bugspray/preflight.json")) return Response.json({ encoding: "base64",
+        content: btoa(JSON.stringify({ enabled, manifestPath: "checks.toml", command: "make", eligibleChecks: ["test"] })) });
+      if (url.pathname.endsWith(`/git/commits/${merge}`)) return Response.json({ sha: merge, tree: { sha: tree }, parents: [{ sha: parent }, { sha: candidate }] });
+      if (url.pathname.endsWith(`/git/trees/${tree}`)) return Response.json({ tree: [{ path: "checks.toml", type: "blob", mode: "100644", sha: blob, size: manifest.length }] });
+      if (url.pathname.endsWith(`/git/blobs/${blob}`)) return new Response(manifest);
+      return github.handler(url, method, body);
+    });
+    try {
+      const actions = directMergeRiskActions(mergeRiskAppConfig(), MERGE_RISK_INSTALLATION, MERGE_RISK_REPOSITORY);
+      const score = async (receipt: { id: string; lcov?: string } | null, lookup = true) => {
+        calls.length = 0;
+        const bindings: unknown[] = [];
+        await createMergeRiskPublisher({ actions, store: settingsStore(), repositoryId, repository, linearReader: reader(issue()),
+          lookupReceipt: async (repo, key) => { bindings.push({ repo, ...key }); return receipt; }
+        }).onSuitesPublished(42, candidate, "passed");
+        assert.deepEqual(bindings, lookup ? [{ repo: repository, mergedTreeSha: tree, manifestDigest: await registryDigest(manifest) }] : []);
+        return github.state.checks.at(-1)!.output!.summary;
+      };
+      assert.match(await score({ id, lcov: valid }), new RegExp(`coverage from preflight receipt ${id}: 100%`));
+      assert.ok(!calls.some(c => c.includes("/actions/")));
+      assert.match(await score(null), /CI was still running/);
+      assert.ok(calls.some(c => c.includes("/actions/runs")));
+      pr.head.repo.id++;
+      assert.match(await score({ id, lcov: valid }, false), /CI was still running/);
+      pr.head.repo.id--;
+      enabled = false;
+      assert.match(await score({ id, lcov: valid }, false), /CI was still running/);
+      enabled = true;
+      parent = candidate;
+      assert.match(await score({ id, lcov: valid }, false), /CI was still running/);
+      parent = base;
+      Object.assign(runs[0], { status: "completed", conclusion: "success" });
+      artifacts.push({ id: 60, runId: 10, name: "bugspray-coverage", file: "lcov.info", text: valid.replace("2,1", "2,0") });
+      for (const lcov of [undefined, " ", valid + "bad", valid.replace("SF:", "SF:../"), valid.replace("SF:", "SF:/"), "é".repeat(8388609)]) {
+        const start = warnings.length;
+        assert.match(await score({ id, lcov }), /coverage: 0% of changed lines/);
+        assert.ok(calls.some(c => c.includes("/actions/artifacts/60/zip")));
+        assert.match(JSON.stringify(warnings.slice(start)), /falling back to bugspray-coverage/);
+      }
+    } finally { restore(); }
   }
 
   // Test confidence: stored route impact and CI coverage both reach the engine, and both fail closed.
