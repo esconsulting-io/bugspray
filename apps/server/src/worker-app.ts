@@ -1,4 +1,5 @@
 import { registerApiMiddleware } from "./api-middleware.js";
+import { resumeSchema, resumeStatement } from "./preflight-drift.js";
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import {
   acquireDiscoveryContextLease,
@@ -3272,6 +3273,20 @@ function registerApplicationRoutes(
  * own preview URL, than take the one the gate derives; nothing in the gate depends on it.
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
+  app.post("/api/preflight/re-enable", asyncRoute(async (req, res) => {
+    const identity = res.locals.bugsprayIdentity as AccessIdentity | undefined;
+    if (!identity || !(identity.role === "owner" || (identity.id === "password-admin" && !identity.email))) {
+      throw new HttpError(403, "Only a workspace owner can re-enable receipts.");
+    }
+    const input = resumeSchema.safeParse(req.body);
+    if (!input.success) throw badRequest("Expected a repository and check name.");
+    const { repository, check } = input.data;
+    await env.DB.batch([
+      resumeStatement(env, identity.id, input.data),
+      auditStatement(env, responseActor(res), "REENABLE_PREFLIGHT", "/api/preflight/re-enable", 200)
+    ]);
+    res.json({ repository, check, enabled: true });
+  }));
   registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
   const suitePlanRuntime = workerSuitePlanRuntime(env);
   registerPrSuiteReportRoute(app, { store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env), source: suitePlanReportSource(suitePlanRuntime) });

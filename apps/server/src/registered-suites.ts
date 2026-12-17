@@ -288,7 +288,7 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
         const { key } = z.strictObject({ key: suiteKeySchema.nullable() }).parse(await actions({ kind: "registered-preflight-key", request }, callerSignal));
         if (!key) return null;
         const { mergedTreeSha, manifestDigest } = key;
-        const receipt = await options.lookup(policy.scope.repository, { mergedTreeSha, manifestDigest });
+        const receipt = await options.lookup(policy.scope.repository, { mergedTreeSha, manifestDigest }, request.selectedSuiteIds);
         if (!receipt || receipt.manifestPath !== key.manifestPath ||
             !request.selectedSuiteIds.every(id => receipt.checks.some(c => c.name === id && c.exitCode === 0))) return null;
         const { id, recordedAt, githubUserId, githubLogin, manifestPath } = receipt;

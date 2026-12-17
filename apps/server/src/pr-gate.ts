@@ -1,3 +1,4 @@
+import { detectDrift, driftCount } from "./preflight-drift.js";
 import { scheduleAutomaticPr, scheduleAutomaticWorkflow } from "./automatic-pr-runtime.js";
 import { workerCandidateInventoryImports } from "./suite-inventory-provider.js";
 import type {
@@ -174,13 +175,14 @@ export async function receiveGitHubWebhook(
         try { await wakePreviewWaits(); }
         catch (error) { console.warn("Could not wake gate runs waiting for a preview", error); }
       }
-      try {
-        const automatic = await scheduleAutomaticWorkflow(env,payload);
-        return logWebhookAttempt(env,attempt,{status:202,outcome:"accepted",body:{automatic}});
-      } catch {
-        console.warn("Automatic workflow scheduling unavailable", { kind: "provider_or_storage_unavailable" });
-        return logWebhookAttempt(env,attempt,{status:503,outcome:"error",body:{error:"Automatic workflow scheduling unavailable; retry delivery."},error:"automatic_workflow_schedule_unavailable"});
+      const [automatic, drift] = await Promise.allSettled([scheduleAutomaticWorkflow(env, payload), detectDrift(env, payload)]);
+      if (automatic.status === "rejected" || drift.status === "rejected") {
+        const error = drift.status === "rejected" ? "preflight_drift_unavailable" : "automatic_workflow_schedule_unavailable";
+        console.warn("Workflow processing unavailable", { kind: error });
+        return logWebhookAttempt(env, attempt, { status: 503, outcome: "error", error,
+          body: { error: "Workflow processing unavailable. Retry delivery." } });
       }
+      return logWebhookAttempt(env, attempt, { status: 202, outcome: "accepted", body: { automatic: automatic.value } });
     }
     event = classifyGitHubWebhookEvent(request.event, payload);
   } catch (error) {
@@ -470,7 +472,8 @@ export async function completePrGateRun(
     await connection.github.updateCheckRun(
       checkRunRepository(prRun),
       prRun.checkRunId,
-      { status: "completed", conclusion: input.conclusion, output: input.output }
+      { status: "completed", conclusion: input.conclusion, output: { ...input.output,
+        summary: input.output.summary + "\n\nRepository receipt drift (merged commits): " + await driftCount(env, prRun.repository) } }
     );
   }
   const completedAt = nowIso();

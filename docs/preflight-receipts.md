@@ -98,3 +98,35 @@ application for `/api/preflight/lookup` to let Actions reach the Worker
 without a human login. Keep the rest of `/api` protected. The Worker enforces
 OIDC on this POST independently of Access. Verify that an unauthenticated
 POST with valid JSON fields receives 401 and no login redirect before rollout.
+
+## Post-merge drift
+
+Deploy the broker and tenant Worker with migrations through `0076_preflight_drift.sql`
+(including the registered-suite delivery migration `0075`). Confirm the GitHub
+App subscribes to `workflow_run` and has Actions and Contents read access and
+Pull requests write access. Only a human should change the App configuration.
+Connect Slack and select the tenant channel in Settings to receive notifications.
+
+Keep full CI on default-branch pushes. Name each Actions job exactly like the
+check requested from the lookup or the selected registered suite ID. Bugspray
+uses the failed job name, not a substring of the workflow title. To include
+runner versions, add a step after setup and before tests with a name like
+`Bugspray versions {"toolVersions":{"node":"24"},"serviceVersions":{"redis":"8"}}`.
+Use actual versions from the job's setup or matrix. Only include public version
+information. GitHub supplies runner labels but no general package inventory.
+The alert marks absent versions as unreported.
+
+A signed failure triggers a lookup of the merged PR for that exact commit.
+Only a positive lookup or registered suite delivery for the PR's final head
+counts. A new failure for the same commit and check counts once across retries.
+The PR comment and configured Slack notification include the run link and
+evidence. A failed delivery returns HTTP 503. Redeliver the webhook after
+repairing the integration to retry an outstanding notification.
+
+The GitHub quality gate summary counts distinct affected commits for the
+repository. Two affected commits for the same check pause receipt reuse for
+that check. CI runs normally on any request containing a paused check.
+After investigating, a signed-in workspace owner can restart the count with
+`POST /api/preflight/re-enable` and JSON `{"repository":"acme/widgets","check":"lint"}`.
+This preserves the historical total, records the owner and time, and leaves the
+repository's ordinary eligibility rules in force.

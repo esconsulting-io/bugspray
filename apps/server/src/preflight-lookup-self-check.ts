@@ -70,6 +70,10 @@ export async function checkPreflightLookup(env: BugsprayBindings, receipt: Prefl
     } finally {
       env.DB = db;
     }
+    await db.batch(["a", "b"].map(ch => db.prepare(`INSERT INTO preflight_drift
+      (workspace_id,repository,check_name,sha,pr,receipt_id,evidence) VALUES (?,?,'lint',?,8,?,'{}')`)
+      .bind(env.BUGSPRAY_TENANT_ID, receipt.repository, ch.repeat(40), receipt.id)));
+    assert.deepEqual(await call(), miss, "paused checks must fall through to CI");
     assert.equal(requests, 2, "cache the successful JWKS response");
   } finally {
     globalThis.fetch = original;

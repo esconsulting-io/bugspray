@@ -72,8 +72,12 @@ async function lookup(context: Context, header: string, body: unknown, signal: A
     access: async () => ({ config, async writer() { throw new Error("Read-only preflight lookup"); } })
   });
   signal.throwIfAborted();
-  const receipt = await receipts.lookup(job.repository, key);
+  const receipt = await receipts.lookup(job.repository, key, checks);
   if (!receipt) return miss;
+  signal.throwIfAborted();
+  await context.store.batch([{ sql: `INSERT OR REPLACE INTO preflight_usage
+    (workspace_id,repository,pr,head,check_name,receipt_id) SELECT ?,?,?,?,value,? FROM json_each(?)`,
+    values: [context.workspaceId, job.repository, job.number, head.headSha, receipt.id, JSON.stringify(checks)] }]);
   return { status: 200, body: { covered: true, receiptId: receipt.id, githubLogin: receipt.githubLogin } as const };
 }
 

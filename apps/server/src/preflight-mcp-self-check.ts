@@ -46,7 +46,7 @@ export function preflightBroker() {
 
 export async function checkPreflightMcp(db: D1Database, policy: ReturnType<typeof preflightBroker>["policy"],
   send: (body: unknown, headers: Record<string, string>) => Promise<any>) {
-  for (const migration of ["0007_tenant_memberships", "0012_mcp_activity", "0034_mcp_oauth", "0074_preflight_receipts"]) {
+  for (const migration of ["0007_tenant_memberships", "0012_mcp_activity", "0034_mcp_oauth", "0074_preflight_receipts", "0076_preflight_drift"]) {
     const sql = await readFile(new URL(`../../../migrations/${migration}.sql`, import.meta.url), "utf8");
     await db.batch(unstable_splitSqlQuery(sql).map(statement => db.prepare(statement)));
   }
