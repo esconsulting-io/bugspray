@@ -178,6 +178,13 @@ assert.equal(blockedRender.title, "Merge risk 50/100 (high) · needs human revie
 assert.match(blockedRender.text, /\| \+70 \| `area:migration` \| migrations\/0040_merge_risk\.sql/);
 assert.match(renderMergeRiskCheck(docs, gate({ score: 0 })).text, /No risk signals/);
 assert.equal(renderMergeRiskCheck(sourceFailed, gate({ suites: { state: "failed" } })).title.endsWith("needs human review: registered suites did not pass"), true);
+assert.equal(renderMergeRiskCheck(sourceFailed, gate({ ticket: { status: "missing_key" } }), { ticketStatus: "missing_key" }).title.endsWith("needs human review: no valid planned ticket"), true);
+const notConnectedRender = renderMergeRiskCheck(sourceFailed, gate({ ticket: { status: "linear_not_connected" } }), { ticketStatus: "linear_not_connected" });
+assert.equal(notConnectedRender.title.endsWith("needs human review: Linear not connected"), true);
+assert.match(notConnectedRender.summary, /Needs human review: Linear not connected\./);
+const unavailableRender = renderMergeRiskCheck(sourceFailed, gate({ ticket: { status: "linear_unavailable" } }), { ticketStatus: "linear_unavailable" });
+assert.equal(unavailableRender.title.endsWith("needs human review: Linear unavailable"), true);
+assert.match(unavailableRender.summary, /Needs human review: Linear unavailable\./);
 
 // Render stays bounded with 500 files, and markdown-hostile paths are neutralised.
 const huge = computeMergeRisk({

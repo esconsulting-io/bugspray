@@ -51,7 +51,7 @@ export function createMergeRiskPublisher(options: {
   /** GitHub id and full name of the repository the suites check gates. */
   repositoryId: number;
   repository: string;
-  /** Throws when Linear is not connected; the ticket gate then reads `linear_unavailable`. */
+  /** Throws when Linear is not connected or unavailable; the ticket gate then reads `linear_not_connected` or `linear_unavailable`. */
   linearReader: LinearIssueReader;
   /** The merge step (merge-risk-merge.ts); without it nothing merges and no override is read. */
   autoMerge?: MergeRiskMergeActions;
