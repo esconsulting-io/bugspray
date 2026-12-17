@@ -214,7 +214,7 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
   if (url.pathname === "/repos/acme/widgets/pulls/77" && method === "GET") {
     return Response.json({
       html_url: "https://github.com/acme/widgets/pull/77",
-      head: { sha: "b".repeat(40) }
+      base: { repo: { id: 456 } }, head: { sha: "b".repeat(40), repo: { id: 789 } }
     });
   }
   if (url.pathname === "/repos/acme/widgets/pulls/79" && method === "GET") return Response.json({
@@ -494,7 +494,7 @@ try {
 
   const head = await gate("/internal/github/pull-request/head", { ...target, pullRequestNumber: 77 });
   assert.equal(head.status, 200);
-  assert.deepEqual(head.body, { headSha: "b".repeat(40), url: "https://github.com/acme/widgets/pull/77" });
+  assert.deepEqual(head.body, { baseRepositoryId: 456, headRepositoryId: 789, headSha: "b".repeat(40), url: "https://github.com/acme/widgets/pull/77" });
 
   const emptyThread = await gate("/internal/github/comments/list", { ...target, pullRequestNumber: 77 });
   assert.deepEqual(emptyThread.body.comments, []);

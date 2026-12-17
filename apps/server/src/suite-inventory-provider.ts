@@ -1,3 +1,4 @@
+import { preflightLookup } from "./preflight-lookup.js";
 import { createSuitePlanRuntime } from "./suite-plan-runtime.js";
 import type { SuitePlanCiAdapters } from "./suite-plan-bridge.js";
 import { workerRecordsPilotAdapters } from "./records-pilot-provider.js";
@@ -61,19 +62,39 @@ export async function workerRuleRepositoryAccess(env: BugsprayBindings): Promise
   return repositoryAccess(env, installationId);
 }
 
-async function repositoryAccess(env: BugsprayBindings, installationId: number): Promise<RuleRepositoryAccess | null> {
+async function repositoryAccess(env: BugsprayBindings, installationId: number, signal?: AbortSignal): Promise<RuleRepositoryAccess | null> {
   const broker = await readIntegrationBrokerConfig(env);
   if (!broker) {
     const app = githubAppConfig(env);
     return app ? directRuleRepositoryAccess(app, installationId) : null;
   }
-  const call = <T>(path: string, body: Record<string, unknown>) => brokerRequest<T>(broker, path, env.BUGSPRAY_TENANT_ID, { installationId, ...body }, { preserveSafeClientErrors: true });
+  const call = <T>(path: string, body: Record<string, unknown>) => brokerRequest<T>(broker, path, env.BUGSPRAY_TENANT_ID, { installationId, ...body }, { preserveSafeClientErrors: true, signal });
   return {
     lookupRepository: repository => call("/internal/github/repository/lookup", { repository }),
     resolveHead: (repo, branch) => call("/internal/github/repository/head", { repositoryId: repo.id, repository: repo.fullName, ...(branch ? { branch } : {}) }),
     read: (repo, commit, path) => call("/internal/github/repository/manifest", { repositoryId: repo.id, repository: repo.fullName, candidate: commit, path }),
     write: (repo, file) => call("/internal/github/repository/rules-export", { repositoryId: repo.id, repository: repo.fullName, ...file })
   };
+}
+
+export function workerPreflightLookup(env: BugsprayBindings, authorization: string, body: unknown) {
+  return preflightLookup({
+    workspaceId: env.BUGSPRAY_TENANT_ID, audience: env.BUGSPRAY_PREFLIGHT_AUDIENCE,
+    store: createD1SuiteRegistryStore(env.DB),
+    async installation(installationId, signal) {
+      const access = await repositoryAccess(env, installationId, signal);
+      if (!access) return null;
+      const broker = await readIntegrationBrokerConfig(env);
+      const app = broker ? null : githubAppConfig(env);
+      return { access, async head(repo, pullRequestNumber) {
+        if (broker) return brokerRequest<Awaited<ReturnType<typeof getGitHubPullRequestHead>>>(
+          broker, "/internal/github/pull-request/head", env.BUGSPRAY_TENANT_ID,
+          { installationId, repositoryId: repo.id, repository: repo.fullName, pullRequestNumber }, { signal });
+        if (!app) throw new Error("preflight_repository_not_installed");
+        return getGitHubPullRequestHead(app, installationId, repo, pullRequestNumber);
+      } };
+    }
+  }, authorization, body);
 }
 
 // Resolve policy afresh from the installed repository's default branch. The

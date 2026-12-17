@@ -36,7 +36,7 @@ import {
 import { createDesignRules } from "../apps/server/src/design-rules.js";
 import { createHostedUiReview } from "../apps/server/src/ui-review-hosted.js";
 import { createUiRuleTraces } from "../apps/server/src/ui-rule-traces.js";
-import { workerPreflightReceipts, workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
+import { workerPreflightLookup, workerPreflightReceipts, workerUiRuleManifestReader } from "../apps/server/src/suite-inventory-provider.js";
 import { createBugsprayMcpServer } from "../apps/server/src/mcp.js";
 import {
   authenticateMcpOAuthToken,
@@ -188,7 +188,18 @@ export default {
     }
     const pathname = new URL(request.url).pathname;
     let response: Response;
-    if (pathname === "/mcp") {
+    if (pathname === "/api/preflight/lookup" && request.method === "POST") {
+      const bytes = await readBoundedRequestBody(request, 3 * 1024 * 1024);
+      if (!bytes) return withSecurityHeaders(jsonResponse(413, { covered: false, error: "Request too large" }), tenant.id);
+      let body: unknown;
+      try {
+        body = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        return withSecurityHeaders(jsonResponse(400, { covered: false, error: "Invalid JSON" }), tenant.id);
+      }
+      const result = await workerPreflightLookup(requestBindings, request.headers.get("authorization") || "", body);
+      response = jsonResponse(result.status, result.body, { "Cache-Control": "no-store" });
+    } else if (pathname === "/mcp") {
       response = await handleMcpRequest(request, requestBindings);
     } else if (isMcpArtifactDownloadPath(pathname) ||
       (artifactDownloadTarget(pathname) && ["GET", "HEAD"].includes(request.method))) {

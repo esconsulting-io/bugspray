@@ -1,3 +1,4 @@
+import { preflightLookup } from "./preflight-lookup.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackRoutes } from "./slack-action-route.js";
@@ -1892,6 +1893,19 @@ app.use(express.json({ limit: "3mb" }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
+});
+
+app.post("/api/preflight/lookup", async (req, res) => {
+  const result = await preflightLookup({
+    workspaceId: process.env.BUGSPRAY_TENANT_ID || "local",
+    audience: process.env.BUGSPRAY_PREFLIGHT_AUDIENCE,
+    store: createSqliteSuiteRegistryStore(db),
+    installation: async id => GITHUB_CONFIG ? {
+      access: directRuleRepositoryAccess(GITHUB_CONFIG, id),
+      head: (repo, number) => getGitHubPullRequestHead(GITHUB_CONFIG, id, repo, number)
+    } : null
+  }, req.get("authorization") || "", req.body);
+  res.status(result.status).json(result.body);
 });
 
 function requireMcpOrigin(req: express.Request, res: express.Response, next: express.NextFunction) {

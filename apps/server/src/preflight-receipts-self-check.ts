@@ -1,3 +1,4 @@
+import { checkPreflightLookup } from "./preflight-lookup-self-check.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -100,7 +101,9 @@ export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: 
   if (local) {
     local.exec("CREATE TABLE settings (id INTEGER PRIMARY KEY, github_installation_id INTEGER); INSERT INTO settings VALUES (1, 123)");
     local.exec("INSERT INTO preflight_members VALUES ('acme', 'dev@example.org', 42)");
-    const hosted = workerPreflightReceipts({
+    const provider = { headId: 456, fail: false };
+    const env = {
+      BUGSPRAY_PREFLIGHT_AUDIENCE: "test-preflight",
       DB: createSqliteD1(local), BUGSPRAY_TENANT_ID: workspaceId,
       BUGSPRAY_BROKER_PUBLIC_JWK: JSON.stringify(generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "jwk" })),
       BUGSPRAY_BROKER_TOKEN: "x".repeat(40), BUGSPRAY_BROKER_PUBLIC_URL: "https://broker.example.org",
@@ -108,8 +111,12 @@ export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: 
         assert.equal(request.headers.get("X-Bugspray-Tenant"), workspaceId);
         const body = await request.json() as Record<string, unknown>;
         assert.equal(body.installationId, 123);
-        assert.equal(body.repository, repository);
+        if (body.repository !== repository) return Response.json({ error: "not installed" }, { status: 404 });
         switch (new URL(request.url).pathname) {
+          case "/internal/github/pull-request/head":
+            assert.equal(body.pullRequestNumber, 8);
+            if (provider.fail) throw new Error("Provider unavailable");
+            return Response.json({ baseRepositoryId: 456, headRepositoryId: provider.headId });
           case "/internal/github/repository/lookup": return Response.json({ id: 456, fullName: repository });
           case "/internal/github/repository/head": return Response.json({ commit: input.baseSha, branch: "main" });
           case "/internal/github/repository/manifest":
@@ -123,10 +130,12 @@ export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: 
           default: throw new Error("Unexpected broker call");
         }
       } }
-    } as unknown as BugsprayBindings);
-    const stored = await hosted.record(actor, { ...input, mergedTreeSha: "e".repeat(40) });
+    } as unknown as BugsprayBindings;
+    const hosted = workerPreflightReceipts(env);
+    const stored = await hosted.record(actor, { ...input, checks: [check, { ...check, name: "extra" }], mergedTreeSha: "e".repeat(40) });
     assert.equal(stored.githubLogin, "current-login");
     assert.deepEqual(await hosted.lookup(repository, { ...key, mergedTreeSha: stored.mergedTreeSha }), stored);
+    await checkPreflightLookup(env, stored, config, provider);
     local.exec("UPDATE settings SET github_installation_id = NULL");
     await assert.rejects(hosted.record(actor, input), /not_installed/);
     assert.equal(await hosted.lookup(repository, key), null);

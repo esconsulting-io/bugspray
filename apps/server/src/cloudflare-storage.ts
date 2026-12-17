@@ -38,6 +38,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_RELEASE_SHA?: string;
   BUGSPRAY_SUSPENDED?: string;
   BUGSPRAY_TENANT_ID: string;
+  BUGSPRAY_PREFLIGHT_AUDIENCE?: string;
   BUGSPRAY_TENANT_NAME: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;
