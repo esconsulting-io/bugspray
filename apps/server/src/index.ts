@@ -1,3 +1,4 @@
+import { registerApiMiddleware } from "./api-middleware.js";
 import { preflightLookup } from "./preflight-lookup.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { createSlackFindingActions } from "./slack-finding-actions.js";
@@ -1889,11 +1890,7 @@ slackReconciliation.unref();
 app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
 app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
 app.post(blueprintLargeBodyPaths, accessControl.requireApiAccess, blueprintCheckBodyParser);
-app.use(express.json({ limit: "3mb" }));
-app.use("/api", (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
-  next();
-});
+registerApiMiddleware(app, "3mb");
 
 app.post("/api/preflight/lookup", async (req, res) => {
   const result = await preflightLookup({

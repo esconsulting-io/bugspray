@@ -1,3 +1,4 @@
+import { PROVIDER_DEADLINE_MS, withProviderDeadline } from "./provider-deadline.js";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import { registryRepository } from "../../shared/suite-registry.js";
 import { PREFLIGHT_CONFIG_PATH, preflightConfigSchema, preflightLookupSchema, type PreflightLookupResult } from "../../shared/preflight.js";
@@ -7,9 +8,8 @@ import type { SuiteRegistryStore } from "./suite-registry-store.js";
 import type { getGitHubPullRequestHead } from "./github-app.js";
 
 const issuer = "https://token.actions.githubusercontent.com";
-const deadline = 15_000;
 const keys = createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks`), {
-  cacheMaxAge: 300_000, cooldownDuration: 30_000, timeoutDuration: deadline
+  cacheMaxAge: 300_000, cooldownDuration: 30_000, timeoutDuration: PROVIDER_DEADLINE_MS
 });
 
 type Context = {
@@ -82,15 +82,11 @@ const refused = { ...miss, status: 401 };
 
 export async function preflightLookup(context: Context, header: string, body: unknown):
   Promise<{ status: number; body: PreflightLookupResult & { error?: string } }> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([lookup(context, header, body, controller.signal), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort();
-        reject(new DOMException("Preflight timeout", "TimeoutError"));
-      }, deadline);
-    })]);
+    return await withProviderDeadline(
+      signal => lookup(context, header, body, signal),
+      () => new DOMException("Preflight timeout", "TimeoutError")
+    );
   } catch (error) {
     if (error instanceof errors.JWTInvalid || error instanceof errors.JWTClaimValidationFailed ||
         error instanceof errors.JWTExpired || error instanceof errors.JWSInvalid ||
@@ -98,7 +94,5 @@ export async function preflightLookup(context: Context, header: string, body: un
         error instanceof errors.JWKSNoMatchingKey) return refused;
     console.warn("Preflight lookup unavailable", error instanceof Error ? error.name : "Unknown error");
     return miss;
-  } finally {
-    clearTimeout(timer);
   }
 }

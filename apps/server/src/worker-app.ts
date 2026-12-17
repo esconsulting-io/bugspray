@@ -1,3 +1,4 @@
+import { registerApiMiddleware } from "./api-middleware.js";
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import {
   acquireDiscoveryContextLease,
@@ -881,11 +882,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
   app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
   app.post("/api/suite-plans", accessControl.requireApiAccess, suitePlanJsonParser);
-  app.use(express.json({ limit: "42mb" }));
-  app.use("/api", (_req, res, next) => {
-    res.setHeader("Cache-Control", "no-store");
-    next();
-  });
+  registerApiMiddleware(app, "42mb");
 
   app.get("/api/health", asyncRoute(async (_req, res) => {
     await first(env.DB, "SELECT 1 AS ok");
