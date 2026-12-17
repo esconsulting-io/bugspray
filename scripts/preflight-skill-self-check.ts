@@ -74,7 +74,7 @@ try {
   write("dirty", "untracked");
   map({}, /Uncommitted/);
 
-  for (const migration of ["0007_tenant_memberships", "0074_preflight_receipts"]) {
+  for (const migration of ["0007_tenant_memberships", "0074_preflight_receipts", "0076_preflight_drift"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
   }
   db.exec("INSERT INTO tenant_memberships VALUES ('dev@example.org','reviewer','today','today')");

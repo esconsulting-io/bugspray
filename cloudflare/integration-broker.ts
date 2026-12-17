@@ -1,3 +1,4 @@
+import { readDriftRun } from "../apps/server/src/preflight-drift-github.js";
 import { recordsBrokerOperationMs } from "../apps/server/src/records-ci-timing.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
 import { verifySlackSignature } from "../apps/server/src/slack-signature.js";
@@ -198,6 +199,10 @@ export default {
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
+        if (url.pathname === "/internal/github/preflight-drift") {
+          const installation = await tenantInstallation(env, tenant.id, body.installationId);
+          return json(await readDriftRun(githubConfig(env), installation, githubRepositoryRef(body), body.run));
+        }
         if (url.pathname === "/internal/github/repository/manifest") {
           const installationId = await tenantInstallation(env, tenant.id, body.installationId);
           const repository = githubRepositoryRef(body);

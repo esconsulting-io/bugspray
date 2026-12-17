@@ -63,7 +63,7 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
   return { receipts, skew: () => { oldBroker = true; }, f, policy, github, db, flow, event, state, checks, wakes, models, holdPlan: (passes: number) => { unplanned = passes; }, slowCurrent: (on: boolean) => { currentFails = on; }, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
 }
 
-for (const scenario of ["match", "partial", "fork", "push", "tree", "manifest", "expired", "disabled", "parent", "old broker"]) {
+for (const scenario of ["match", "partial", "fork", "push", "tree", "manifest", "expired", "disabled", "drift", "parent", "old broker"]) {
   const x = await harness();
   try {
     const { state } = x.github, { repository, workspaceId } = x.policy.scope;
@@ -83,6 +83,11 @@ for (const scenario of ["match", "partial", "fork", "push", "tree", "manifest", 
     if (scenario === "manifest") state.manifest += "changed";
     if (scenario === "expired") x.later(86400001);
     if (scenario === "disabled") state.preflight.enabled = false;
+    if (scenario === "drift") {
+      const insert = x.db.prepare(`INSERT INTO preflight_drift (workspace_id,repository,check_name,sha,pr,receipt_id,evidence)
+        VALUES (?,?,?,?,42,?,'{}')`);
+      for (const sha of ["a","b"]) insert.run(workspaceId, repository, state.preflight.eligibleChecks[0], sha.repeat(40), receipt.id);
+    }
     if (scenario === "old broker") x.skew();
     const event = await x.flow.onEvent(x.event, scenario === "push" ? "push" : "pull_request");
     if (scenario === "push" || scenario === "fork") {

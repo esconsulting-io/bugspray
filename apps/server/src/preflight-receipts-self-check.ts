@@ -11,7 +11,8 @@ import { createPreflightReceipts, type PreflightAccess } from "./preflight-recei
 import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
-export const preflightMigration = readFileSync(new URL("../../../migrations/0074_preflight_receipts.sql", import.meta.url), "utf8");
+export const preflightMigration = ["0074_preflight_receipts", "0076_preflight_drift"]
+  .map(name => readFileSync(new URL(`../../../migrations/${name}.sql`, import.meta.url), "utf8")).join("\n");
 export const membershipMigration = readFileSync(new URL("../../../migrations/0007_tenant_memberships.sql", import.meta.url), "utf8");
 
 export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: DatabaseSync) {
@@ -98,6 +99,12 @@ export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: 
   config.maxAgeHours = 25;
   assert.equal((await lookup(repository, key))?.id, third.id);
 
+  if (!local) {
+    await store.batch(["a", "b"].map(char => ({ sql: `INSERT INTO preflight_drift
+      (workspace_id,repository,check_name,sha,pr,receipt_id,evidence) VALUES (?,?,'lint',?,7,?,'{}')`,
+      values: [workspaceId, repository, char.repeat(40), third.id] })));
+    assert.equal(await lookup(repository, key, ["lint"]), null);
+  }
   if (local) {
     local.exec("CREATE TABLE settings (id INTEGER PRIMARY KEY, github_installation_id INTEGER); INSERT INTO settings VALUES (1, 123)");
     local.exec("INSERT INTO preflight_members VALUES ('acme', 'dev@example.org', 42)");
@@ -116,7 +123,7 @@ export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: 
           case "/internal/github/pull-request/head":
             assert.equal(body.pullRequestNumber, 8);
             if (provider.fail) throw new Error("Provider unavailable");
-            return Response.json({ baseRepositoryId: 456, headRepositoryId: provider.headId });
+            return Response.json({ headSha: "a".repeat(40), baseRepositoryId: 456, headRepositoryId: provider.headId });
           case "/internal/github/repository/lookup": return Response.json({ id: 456, fullName: repository });
           case "/internal/github/repository/head": return Response.json({ commit: input.baseSha, branch: "main" });
           case "/internal/github/repository/manifest":
@@ -136,6 +143,9 @@ export async function checkPreflightReceipts(store: SuiteRegistryStore, local?: 
     assert.equal(stored.githubLogin, "current-login");
     assert.deepEqual(await hosted.lookup(repository, { ...key, mergedTreeSha: stored.mergedTreeSha }), stored);
     await checkPreflightLookup(env, stored, config, provider);
+    const hits = await store.all("SELECT * FROM preflight_usage", []);
+    assert.deepEqual(hits.map(row => ({ ...row })), [{ workspace_id: workspaceId, repository, pr: 8,
+      head: input.headSha, check_name: "lint", receipt_id: stored.id }]);
     local.exec("UPDATE settings SET github_installation_id = NULL");
     await assert.rejects(hosted.record(actor, input), /not_installed/);
     assert.equal(await hosted.lookup(repository, key), null);

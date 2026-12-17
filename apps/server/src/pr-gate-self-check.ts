@@ -458,7 +458,7 @@ assert.equal(finishedRequest?.pathname, `/repos/acme/widgets/check-runs/${evalua
 assert.deepEqual(finishedRequest?.body, {
   status: "completed",
   conclusion: "success",
-  output: { title: "No regressions", summary: "No impacted route reproduced a known finding." }
+  output: { title: "No regressions", summary: "No impacted route reproduced a known finding.\n\nRepository receipt drift (merged commits): 0" }
 });
 const storedFinished = await getPrRun(bindings, evaluatedRun.id);
 assert.equal(storedFinished?.status, "completed");

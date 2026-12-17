@@ -50,6 +50,14 @@ export function createPreflightReceipts(context: {
     return { access, config };
   }
 
+  async function reusableChecks(repository: string, checks: string[]) {
+    const rows = await store.all(`SELECT check_name FROM preflight_drift
+      WHERE workspace_id=? AND repository=? AND cleared_at IS NULL
+      GROUP BY check_name HAVING COUNT(*) >= 2`, [workspace, repository]);
+    const paused = new Set(rows.map(row => row.check_name));
+    return checks.filter(name => !paused.has(name));
+  }
+
   async function recordWithChecks(actor: McpOAuthIdentity, input: unknown) {
     const submission = preflightSubmissionSchema.parse(input);
     const { repository, headRepository, pullRequestNumber, checks } = submission;
@@ -68,6 +76,7 @@ export function createPreflightReceipts(context: {
     if (writer.status === "fork") throw new Error("preflight_fork");
     if (writer.status !== "writer") throw new Error("preflight_not_writer");
 
+    const coveredChecks = await reusableChecks(repository, config.eligibleChecks);
     const recordedAt = now();
     const receipt = preflightReceiptSchema.parse({ ...submission, id: crypto.randomUUID(),
       actorId: actor.id, actorEmail: actor.email, githubUserId, githubLogin: writer.login,
@@ -89,19 +98,21 @@ export function createPreflightReceipts(context: {
       sql: "INSERT INTO preflight_coverage (receipt_id, position, content) VALUES (?, ?, ?)",
       values: [receipt.id, index, chunk]
     }))]);
-    return { receipt, coveredChecks: config.eligibleChecks };
+    return { receipt, coveredChecks };
   }
 
   async function record(actor: McpOAuthIdentity, input: unknown): Promise<PreflightReceipt> {
     return (await recordWithChecks(actor, input)).receipt;
   }
 
-  async function lookup(repositoryName: string, key: { mergedTreeSha: string; manifestDigest: string }): Promise<PreflightReceipt | null> {
+  async function lookup(repositoryName: string, key: { mergedTreeSha: string; manifestDigest: string }, checks?: string[]): Promise<PreflightReceipt | null> {
     const repository = registryScopeSchema.shape.repository.parse(repositoryName);
     const { mergedTreeSha, manifestDigest } = preflightKeySchema.parse(key);
     const access = await context.access(repository);
     const policy = preflightConfigSchema.safeParse(access?.config);
     if (!policy.success || !policy.data.enabled) return null;
+    const requested = checks ?? policy.data.eligibleChecks;
+    if ((await reusableChecks(repository, requested)).length !== requested.length) return null;
     const time = now();
     const [row] = await store.all(
       `SELECT id, metadata, coverage_chunks, recorded_at FROM preflight_receipts
@@ -155,10 +166,21 @@ export function createPreflightReceipts(context: {
     const mismatch = policyMismatch(receipt, config);
     if (mismatch) return { receipt: null, reasons: [mismatch, ...reasons] };
     if (previous) reasons.push("A newer receipt supersedes earlier runs.");
+    const coveredChecks = await reusableChecks(repository, config.eligibleChecks);
+    if (coveredChecks.length < config.eligibleChecks.length) reasons.push("Checks paused for receipt drift require normal CI.");
     const { actorEmail, actorId, ...details } = receipt;
-    return { receipt: { ...details, hasCoverage: row.coverage_chunks !== null }, coveredChecks: config.eligibleChecks, reasons };
+    return { receipt: { ...details, hasCoverage: row.coverage_chunks !== null }, coveredChecks, reasons };
   }
-  return { record, recordWithChecks, lookup, inspect };
+  // Historical evidence remains relevant after the receipt expires or policy changes.
+  async function historical(repository: string, id: string) {
+    const [row] = await store.all("SELECT metadata FROM preflight_receipts WHERE workspace_id=? AND repository=? AND id=?",
+      [workspace, repository, id]);
+    if (!row) throw new Error("Missing preflight receipt for recorded usage");
+    const receipt = preflightReceiptSchema.parse(JSON.parse(String(row.metadata)));
+    if (receipt.id !== id || receipt.repository !== repository) throw new Error("Inconsistent preflight evidence");
+    return receipt;
+  }
+  return { record, recordWithChecks, lookup, inspect, historical };
 }
 
 function policyMismatch(receipt: PreflightReceipt, policy: PreflightConfig) {
