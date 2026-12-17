@@ -1,10 +1,11 @@
 # Bugspray plugin
 
-One install for Claude Code and Codex gives your agent three UI skills and connects the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
+The Bugspray plugin for Claude Code and Codex includes four skills and connects your agent to the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
 
 - `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it.
 - `review-ui-before-push`: review a UI change against your project's design rules before pushing.
 - `create-ui-consistency` helps turn a UI issue into a shared pattern or a reliable check that catches it next time.
+- [`preflight-before-push`](skills/preflight-before-push/SKILL.md) runs local PR checks and submits the receipt through Bugspray MCP when `.bugspray/preflight.json` sets `enabled` to true. The bundled Node.js mapper supports AgentFlow v1 results and requires Git with `merge-tree --write-tree`.
 
 ## Install
 
@@ -32,7 +33,7 @@ Claude Code tracks this plugin by commit: `/plugin marketplace update bugspray` 
 
 ## Without the plugin
 
-Copy the three skill directories together into your agent's skills directory (`.agents/skills/` for Codex, `.claude/skills/` for Claude Code). `create-ui-consistency` links to the other two skills. `review-ui-before-push` links to `build-with-blueprints` and loads its probe helpers from its own directory. Recopy the directories when the skills change.
+Copy all four skill directories together into your agent's skills directory (`.agents/skills/` for Codex, `.claude/skills/` for Claude Code). `create-ui-consistency` links to the other two UI skills. `review-ui-before-push` links to `build-with-blueprints` and loads its probe helpers from its own directory. Recopy the directories when the skills change.
 
 ## Maintaining
 
