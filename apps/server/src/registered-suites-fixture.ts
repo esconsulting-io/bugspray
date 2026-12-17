@@ -85,6 +85,8 @@ export type FakeRun = { id: number; path: string; event: string; created_at: str
 /** In-memory GitHub for one repository: PRs, main, workflow dispatch and runs, artifacts and check runs. */
 export function fakeGitHub(f: Awaited<ReturnType<typeof registeredSuitesFixture>>) {
   const state = {
+    preflight: { enabled: true, manifestPath: "ci/checks.toml", command: "make preflight", eligibleChecks: [...f.policy.observationSuiteIds] },
+    manifest: "synthetic checks manifest\n", tree: "e".repeat(40), merge: "c".repeat(40), parent: f.plan.identity.candidate.baseCommit,
     main: f.runnerCommit,
     pr: { number: 42, state: "open", draft: false, base: { ref: "main", repo: { id: FIXTURE_REPOSITORY.id } }, head: { sha: f.candidate, repo: { id: FIXTURE_REPOSITORY.id } }, labels: [] as { name: string }[] },
     runs: [] as FakeRun[], dispatches: [] as Record<string, string>[], reports: new Map<number, string>(),
@@ -99,8 +101,21 @@ export function fakeGitHub(f: Awaited<ReturnType<typeof registeredSuitesFixture>
     if (url.pathname === `/app/installations/${FIXTURE_INSTALLATION}/access_tokens`) { state.tokens.push(body ?? {}); return Response.json({ token: "installation-token" }, { status: 201 }); }
     const path = url.pathname.startsWith(repo) ? url.pathname.slice(repo.length) : null;
     if (path === null) return Response.json({ message: "Not Found" }, { status: 404 });
-    if (path === "/git/ref/heads/main") return Response.json({ object: { sha: state.main } });
-    if (path === `/pulls/${state.pr.number}`) return Response.json(state.pr);
+    if (path === "") return Response.json({ id: FIXTURE_REPOSITORY.id, default_branch: "main" });
+    if (path === "/git/ref/heads/main") return Response.json({ object: { sha: state.main, type: "commit" } });
+    if (path === `/pulls/${state.pr.number}`) return Response.json({ ...state.pr, merge_commit_sha: state.merge,
+      base: { ...state.pr.base, sha: f.plan.identity.candidate.baseCommit } });
+    if (path === `/git/commits/${state.merge}`) return Response.json({ sha: state.merge, tree: { sha: state.tree },
+      parents: [{ sha: state.parent }, { sha: state.pr.head.sha }] });
+    for (const [commit, dir, name, text, digit] of [
+      [state.main, ".bugspray", "preflight.json", JSON.stringify(state.preflight), "1"],
+      [state.merge, "ci", "checks.toml", state.manifest, "2"]
+    ]) {
+      const folder = digit.repeat(40), blob = digit.repeat(39) + "f";
+      if (path === `/git/trees/${commit}`) return Response.json({ tree: [{ path: dir, type: "tree", mode: "040000", sha: folder }] });
+      if (path === `/git/trees/${folder}`) return Response.json({ tree: [{ path: name, type: "blob", mode: "100644", sha: blob, size: text.length }] });
+      if (path === `/git/blobs/${blob}`) return new Response(text);
+    }
     if (path === "/pulls") return Response.json(Number(url.searchParams.get("page")) === 1 ? [state.pr] : []);
     if (path === `/actions/workflows/${f.policy.runner.workflow.split("/").at(-1)}/dispatches` && method === "POST") {
       const inputs = (body?.inputs ?? {}) as Record<string, string>;

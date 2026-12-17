@@ -11,6 +11,7 @@ import {
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackRoutes } from "./slack-action-route.js";
 import { createSlackAgentRelay, type SlackAgentDelivery } from "./slack-agent-relay.js";
+import { confirmSuitePreflight } from "./registered-preflight.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -1094,18 +1095,21 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
 
 function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings) {
   const brokerJson = express.json({ limit: "32kb", type: "application/json" });
-  app.post("/api/integrations/broker/slack/agent", express.json({ limit: "256kb" }), asyncRoute(async (req, res) => {
+  async function signedClaims<T extends Record<string, unknown>>(result: unknown, kind: string) {
     const broker = await readIntegrationBrokerConfig(env);
     if (!broker) throw new HttpError(409, "The integration broker is not configured.");
-    const payload = await verifyBrokerResult<{ surface: "events" | "interactivity"; delivery: SlackAgentDelivery }>(broker,
-      String(req.body?.result || ""), env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack_agent");
+    return verifyBrokerResult<T>(broker, String(result || ""), env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, kind);
+  }
+  app.post("/api/integrations/broker/suite-preflight", brokerJson, asyncRoute(async (req, res) => {
+    const claims = await signedClaims(req.body?.result, "suite_preflight");
+    res.json({ confirmed: await confirmSuitePreflight(createD1SuiteRegistryStore(env.DB), claims) });
+  }));
+  app.post("/api/integrations/broker/slack/agent", express.json({ limit: "256kb" }), asyncRoute(async (req, res) => {
+    const payload = await signedClaims<{ surface: "events" | "interactivity"; delivery: SlackAgentDelivery }>(req.body?.result, "slack_agent");
     res.json(await workerSlackAgentRelay(env).accept(payload.delivery, payload.surface));
   }));
   app.post("/api/integrations/broker/slack/actions", express.json({ limit: "128kb" }), asyncRoute(async (req, res) => {
-    const broker = await readIntegrationBrokerConfig(env);
-    if (!broker) throw new HttpError(409, "The integration broker is not configured.");
-    const payload = await verifyBrokerResult<{ interaction: unknown }>(broker, String(req.body?.result || ""),
-      env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack_action");
+    const payload = await signedClaims<{ interaction: unknown }>(req.body?.result, "slack_action");
     res.json(await workerSlackFindingActions(env).accept(payload.interaction));
   }));
   app.post("/api/integrations/broker/slack/callback", brokerJson, asyncRoute(async (req, res) => {

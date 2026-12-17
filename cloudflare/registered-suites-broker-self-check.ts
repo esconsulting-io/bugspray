@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { readFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createWorkerApp } from "../apps/server/src/worker-app.js";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { exportJWK, generateKeyPair } from "jose";
 import broker, { automaticPrTenants } from "./integration-broker.js";
 import { hashToken } from "../apps/server/src/cloudflare-storage.js";
 import { createSqliteD1 } from "../apps/server/src/sqlite-d1-self-check.js";
-import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture, FIXTURE_API } from "../apps/server/src/registered-suites-fixture.js";
+import { installFakeFetch, FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture, FIXTURE_API } from "../apps/server/src/registered-suites-fixture.js";
 import { createRegisteredSuitesProvider, directRegisteredSuiteActions, registeredSuiteTarget } from "../apps/server/src/registered-suites.js";
 import { suiteCiRequestId } from "../apps/server/src/suite-ci.js";
 import { planningDigest } from "../apps/server/src/suite-planning.js";
@@ -70,7 +72,7 @@ try {
   assert.notEqual((await suite({ kind: "main" }, "esconsulting", { repositoryId: second.id, repository: second.fullName }, multi)).status, 403, "The second repository's entry admits it");
   assert.equal((await suite({ kind: "main" }, "esconsulting", { repositoryId: second.id, repository: FIXTURE_REPOSITORY.fullName }, multi)).status, 403, "An entry binds id and name together");
   github.state.calls.length = 0;
-  assert.deepEqual((await suite({ kind: "main" })).body, { object: { sha: f.runnerCommit } }, "The allow-listed ref is read");
+  assert.deepEqual((await suite({ kind: "main" })).body, { object: { sha: f.runnerCommit, type: "commit" } }, "The allow-listed ref is read");
   assert.ok((await suite({ kind: "dispatch", request: {}, approvalRunId: 1 })).status >= 400, "Pilot dispatch kinds do not exist on this route");
   assert.ok(github.state.calls.every(c => !c.includes("/dispatches")));
 
@@ -82,6 +84,53 @@ try {
   const request: SuiteCiRequest = { ...body, requestId: await suiteCiRequestId(body) };
   const policyDigest = await planningDigest(f.policy);
   const authorization = { kind: "registered-suites", policyId: f.policy.policyId, policyDigest };
+
+  const key = (await suite({ kind: "registered-preflight-key", request })).body.key as Record<string, unknown>;
+  assert.equal(key.mergedTreeSha, github.state.tree);
+  const receipt = { id: crypto.randomUUID(), recordedAt: now, githubLogin: "local-dev", githubUserId: 42,
+    mergedTreeSha: key.mergedTreeSha, manifestPath: key.manifestPath, manifestDigest: key.manifestDigest };
+  const publication = { kind: "publish-registered-preflight", request, policyDigest, receipt };
+  // Exercise the actual signed broker callback against the tenant's isolated ledger.
+  const db = new DatabaseSync(":memory:");
+  for (const file of (await readdir(path.join(root, "migrations"))).filter(n => n.endsWith(".sql")).sort())
+    db.exec(await readFile(path.join(root, "migrations", file), "utf8"));
+  const origin = "https://esconsulting.bugspray.io";
+  const app = createWorkerApp({
+    DB: createSqliteD1(db), BUGSPRAY_DATA_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    BUGSPRAY_ADMIN_PASSWORD: "local-fixture-password", QA_SUITE_TOKEN: "local-service-token-at-least-32-characters",
+    BUGSPRAY_TENANT_ID: "esconsulting", BUGSPRAY_TENANT_NAME: "Fixture", QA_SUITE_PUBLIC_URL: origin,
+    BUGSPRAY_BROKER_PUBLIC_URL: env.BUGSPRAY_BROKER_PUBLIC_URL, BUGSPRAY_BROKER_PUBLIC_JWK: env.BUGSPRAY_BROKER_PUBLIC_JWK,
+    BUGSPRAY_BROKER_TOKEN: tokens.esconsulting, INTEGRATION_BROKER: { fetch: async () => { throw new Error("Unexpected broker request"); } }
+  } as never, async () => {});
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const callback = `http://127.0.0.1:${address.port}/api/integrations/broker/suite-preflight`;
+  const restoreTenant = installFakeFetch(origin, async (url, method, body) => {
+    assert.equal(url.pathname, "/api/integrations/broker/suite-preflight");
+    return fetch(callback, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  });
+  try {
+    await suite({ kind: "suite-check", pr: 42, candidate: f.candidate, policyDigest, state: "pending", request });
+    assert.equal((await suite(publication)).body.error, "registered_preflight_unconfirmed");
+    assert.equal((await fetch(callback, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 401);
+    const scope = [f.scope.workspaceId, f.scope.repository, f.scope.productId];
+    db.prepare(`INSERT INTO suite_ci_deliveries(workspace_id,repository,product_id,request_id,plan_id,pull_request_number,attempt,
+      request_json,created_at,delivery_status,claim_token,preflight_json) VALUES (?,?,?,?,?,42,1,?,?,'satisfied_by_receipt','fixture',?)`)
+      .run(...scope, request.requestId, request.planId, JSON.stringify(request), now, JSON.stringify(receipt));
+    db.prepare(`INSERT INTO automatic_pr_work(workspace_id,repository,product_id,request_id,pull_request_number,candidate_commit,
+      policy_digest,state,created_at,updated_at) VALUES (?,?,?,?,42,?,?,'dispatching',?,?)`)
+      .run(...scope, request.requestId, f.candidate, policyDigest, now, now);
+    assert.equal((await suite({ ...publication, receipt: { ...receipt, githubLogin: "someone-else" } })).body.error, "registered_preflight_unconfirmed");
+    github.state.preflight.enabled = false;
+    assert.equal((await suite(publication)).body.error, "registered_preflight_changed");
+    github.state.preflight.enabled = true;
+    assert.deepEqual((await suite(publication)).body, { accepted: true });
+    assert.ok(github.state.checks[0].output?.summary.includes(receipt.id));
+    assert.equal(github.state.dispatches.length, 0);
+    github.state.checks.length = 0;
+  } finally { restoreTenant(); server.close(); db.close(); }
 
   // Dispatch is re-bound to GitHub's current PR head and runner ref, and happens at most once.
   github.state.pr.head.sha = "f".repeat(40);
@@ -112,6 +161,6 @@ try {
   assert.deepEqual(github.state.checks.map(c => `${c.name}:${c.status}:${c.conclusion}`), ["Bugspray / registered suites:completed:success"]);
   assert.ok((await suite({ ...check("failed"), detail: { runUrl: "https://github.com/SynclyUS/snc-spa/actions/runs/1" } })).status >= 400, "Only this repository's run links reach the public check");
   assert.deepEqual([...new Set(database.prepare("SELECT action FROM broker_audit_events WHERE tenant_id='esconsulting'").all().map(r => String(r.action)))].sort(),
-    ["DISPATCH_REGISTERED_SUITES", "PUBLISH_REGISTERED_SUITE_CHECK", "READ_REGISTERED_SUITES"]);
+    ["DISPATCH_REGISTERED_SUITES", "PUBLISH_REGISTERED_PREFLIGHT", "PUBLISH_REGISTERED_SUITE_CHECK", "READ_REGISTERED_SUITES"]);
 } finally { restore(); database.close(); }
 console.log("Registered suites broker: manifest allow-list, Syncly-only default, repository/installation binding, single re-verified dispatch and evidence-bound success passed");

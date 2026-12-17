@@ -5,7 +5,7 @@ import { createAutomaticRecordsProvider } from "../apps/server/src/automatic-pr-
 import { registryBindingSchema } from "../apps/shared/suite-registry.js";
 import { directRecordsActions, recordsActionsOperationSchema } from "../apps/server/src/records-github-actions.js";
 import { createRecordsPilotAdapters } from "../apps/server/src/records-pilot-adapter.js";
-import { brokerDispatchRegistered, brokerPublishRegistered, brokerRetireRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
+import { brokerCurrentRequest, brokerDispatchRegistered, brokerPublishRegistered, brokerRetireRegistered, directRegisteredSuiteActions, registeredSuiteOperationSchema, type RegisteredSuiteTarget } from "../apps/server/src/registered-suites.js";
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
 import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
@@ -305,11 +305,19 @@ async function registeredSuiteActions(request: Request, env: BrokerBindings, ten
   const slug = env.BUGSPRAY_GITHUB_APP_SLUG?.trim();
   let result: unknown;
   if (operation.kind === "dispatch-registered") result = await brokerDispatchRegistered(actions, target, operation, signal);
+  else if (operation.kind === "publish-registered-preflight") {
+    await brokerCurrentRequest(actions, target, operation.request, signal);
+    const confirmation = await signedTenantRequest(env, tenant, "suite-preflight", {
+      kind: "suite_preflight", requestId: operation.request.requestId, policyDigest: operation.policyDigest, receipt: operation.receipt
+    }, AbortSignal.any([signal, AbortSignal.timeout(10000)]));
+    if (!confirmation.ok || (await confirmation.json<{ confirmed?: boolean }>()).confirmed !== true) throw new Error("registered_preflight_unconfirmed");
+    result = await actions(operation, signal);
+  }
   else if (operation.kind === "suite-check") result = await brokerPublishRegistered(actions, target, operation, slug ? { login: `${slug}[bot]`, type: "Bot" } : null, signal);
   // Never through the read fall-through: a retire is honoured only once GitHub shows the work is over.
   else if (operation.kind === "retire-registered") result = await brokerRetireRegistered(actions, target, operation, signal);
   else result = await actions(operation, signal);
-  await auditBestEffort(env, tenant.id, operation.kind === "dispatch-registered" ? "DISPATCH_REGISTERED_SUITES" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK"
+  await auditBestEffort(env, tenant.id, operation.kind === "dispatch-registered" ? "DISPATCH_REGISTERED_SUITES" : operation.kind === "publish-registered-preflight" ? "PUBLISH_REGISTERED_PREFLIGHT" : operation.kind === "suite-check" ? "PUBLISH_REGISTERED_SUITE_CHECK"
     : operation.kind === "retire-registered" ? "RETIRE_REGISTERED_SUITES" : "READ_REGISTERED_SUITES", repository.fullName, 200);
   return json(result);
 }
@@ -451,20 +459,25 @@ function slackDelivery(request: Request, bytes: ArrayBuffer) {
 
 async function forwardSignedSlack(env: BrokerBindings, tenant: Record<string, unknown>,
   receiver: "actions" | "agent", claims: Record<string, unknown>) {
+  const response = await signedTenantRequest(env, tenant, `slack/${receiver}`, claims, AbortSignal.timeout(2500));
+  if (response.status >= 300 && response.status < 400) return json({ error: "Slack receiver redirects are not allowed." }, 502);
+  if (!response.headers.get("content-type")?.startsWith("application/json")) return json({ error: "Invalid Slack receiver response." }, 502);
+  return json(await response.json(), response.status);
+}
+
+async function signedTenantRequest(env: BrokerBindings, tenant: Record<string, unknown>,
+  path: "slack/actions" | "slack/agent" | "suite-preflight", claims: Record<string, unknown>, signal: AbortSignal) {
   const origin = validatedOrigin(String(tenant.public_origin));
   const { privateKey } = await brokerKeys(env);
   const result = await new SignJWT({ ...claims, tenantId: tenant.id })
     .setProtectedHeader({ alg: "ES256", typ: "JWT" }).setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
     .setAudience(origin).setJti(crypto.randomUUID()).setIssuedAt().setExpirationTime("2m").sign(privateKey);
-  const response = await fetch(`${origin}/api/integrations/broker/slack/${receiver}`, {
-    method: "POST", redirect: "manual", signal: AbortSignal.timeout(2500),
+  return fetch(`${origin}/api/integrations/broker/${path}`, {
+    method: "POST", redirect: "manual", signal,
     headers: { "Content-Type": "application/json", ...(env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET ? {
       "CF-Access-Client-Id": env.CF_ACCESS_CLIENT_ID, "CF-Access-Client-Secret": env.CF_ACCESS_CLIENT_SECRET
     } : {}) }, body: JSON.stringify({ result })
   });
-  if (response.status >= 300 && response.status < 400) return json({ error: "Slack receiver redirects are not allowed." }, 502);
-  if (!response.headers.get("content-type")?.startsWith("application/json")) return json({ error: "Invalid Slack receiver response." }, 502);
-  return json(await response.json(), response.status);
 }
 
 async function slackAuthorize(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {

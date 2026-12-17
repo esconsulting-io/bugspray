@@ -1,3 +1,5 @@
+import { registeredPreflightKey, suiteKeySchema, suitePreflightSchema, type SuitePreflight } from "./registered-preflight.js";
+import type { createPreflightReceipts } from "./preflight-receipts.js";
 import { z } from "zod";
 import { automaticPrSnapshotSchema } from "../../shared/automatic-pr.js";
 import { registeredSuiteArtifact, registeredSuiteRunTitle, registeredSuiteRunUrl, registeredSuitesPolicySchema, type RegisteredSuitesPolicy } from "../../shared/registered-suites.js";
@@ -19,6 +21,9 @@ const sha = z.string().regex(/^[a-f0-9]{40}$/);
 export function registeredSuiteOperationSchema(target: RegisteredSuiteTarget) {
   return z.discriminatedUnion("kind", [
     ...repositoryReadOperations,
+    z.strictObject({ kind: z.literal("registered-preflight-key"), request: suiteCiRequestSchema }),
+    z.strictObject({ kind: z.literal("publish-registered-preflight"), request: suiteCiRequestSchema,
+      policyDigest: z.string().regex(/^[a-f0-9]{64}$/), receipt: suitePreflightSchema }),
     z.object({ kind: z.literal("runs") }).strict(),
     z.object({ kind: z.literal("run"), runId: id }).strict(),
     z.object({ kind: z.literal("artifacts"), runId: id }).strict(),
@@ -44,9 +49,25 @@ export function directRegisteredSuiteActions(config: GitHubAppConfig, installati
   const workflow = encodeURIComponent(target.workflow.split("/").at(-1)!), runListLimit = 4 * 1024 * 1024;
   return async (raw, signal) => {
     const operation = schema.parse(raw);
-    const permissions: Record<string, "read" | "write"> = operation.kind === "compare" ? { contents: "read" } : operation.kind === "retire-registered" ? { checks: "write", actions: "write" } : suiteCheckPermissions(operation.kind);
+    const permissions: Record<string, "read" | "write"> =
+      operation.kind === "registered-preflight-key" ? { contents: "read", pull_requests: "read" } :
+      operation.kind === "publish-registered-preflight" ? { contents: "read", pull_requests: "read", checks: "write" } :
+      operation.kind === "compare" ? { contents: "read" } : operation.kind === "retire-registered" ? { checks: "write", actions: "write" } : suiteCheckPermissions(operation.kind);
     const client = await githubRepositoryClient(config, installationId, { id: target.repositoryId, fullName: target.repository }, permissions, signal);
     switch (operation.kind) {
+      case "registered-preflight-key":
+      case "publish-registered-preflight": {
+        const { request } = operation;
+        const key = await registeredPreflightKey(config, installationId, { id: target.repositoryId, fullName: target.repository }, client, request);
+        if (operation.kind === "registered-preflight-key") return { key };
+        const { receipt, policyDigest } = operation;
+        const age = Date.now() - Date.parse(receipt.recordedAt);
+        if (!key || receipt.mergedTreeSha !== key.mergedTreeSha || receipt.manifestDigest !== key.manifestDigest ||
+            receipt.manifestPath !== key.manifestPath || age < 0 || age > key.maxAgeHours * 3600000) throw new Error("registered_preflight_changed");
+        const passed = `Preflight receipt \`${receipt.id}\` by @${receipt.githubLogin} at ${receipt.recordedAt} covered ${request.selectedSuiteIds.join(", ")}.`;
+        return publishSuiteCheck(client, config.appId, suiteCheckRequest({ pr: request.pullRequestNumber,
+          candidate: request.identity.candidate.headCommit, state: "passed", policyDigest, request }), { pending: PENDING, passed, mergedTree: key.mergedTreeSha });
+      }
       case "main": return client.json(`/git/ref/heads/${branch}`);
       case "pr": return client.json(`/pulls/${operation.pr}`);
       case "open-prs": return client.json(`/pulls?state=open&per_page=25&page=${operation.page}&sort=created&direction=asc`);
@@ -177,7 +198,7 @@ function timedActions<O extends { kind: string }>(actions: (operation: O, signal
 
 // Tenant-side provider for any repository: same flow, ledger and check as the Syncly pilot, with the
 // candidate checkout as the environment and the repository's own workflow as the runner.
-export function createRegisteredSuitesProvider(options: { policy: RegisteredSuitesPolicy; actions: RegisteredSuiteActions; now?: () => number; signal?: AbortSignal; reportUrl?: (pr: number, candidate: string) => string | undefined }) {
+export function createRegisteredSuitesProvider(options: { policy: RegisteredSuitesPolicy; actions: RegisteredSuiteActions; lookup?: ReturnType<typeof createPreflightReceipts>["lookup"]; now?: () => number; signal?: AbortSignal; reportUrl?: (pr: number, candidate: string) => string | undefined }) {
   const policy = registeredSuitesPolicySchema.parse(options.policy), actions = passReads.shared(timedActions(options.actions)) as RegisteredSuiteActions, now = options.now ?? Date.now, target = registeredSuiteTarget(policy);
   const signal = () => AbortSignal.any([AbortSignal.timeout(15000), ...(options.signal ? [options.signal] : [])]);
   const operationSignal = (operation: { kind: string; state?: string }) => AbortSignal.any([AbortSignal.timeout(recordsBrokerOperationMs(operation)), ...(options.signal ? [options.signal] : [])]);
@@ -212,7 +233,7 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
     await verify(request);
     return JSON.stringify(await completedResult(actions, run, request, target, policy.resultMode, signal()));
   }
-  /** Success is only ever published from a current, trusted, fully passed result for this request. */
+  /** CI success requires a current, trusted, fully passed result for this request. */
   async function requireFullPass(request: SuiteCiRequest | undefined) {
     firstHand();
     const json = request ? await readResult(request) : null;
@@ -242,9 +263,15 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
         return { state: r.status === "completed" ? "completed" as const : "pending" as const, failed: r.status === "completed" && r.conclusion !== "success" };
       } catch { return { state: "completed" as const, failed: true }; }
     },
-    async publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail) {
+    async publish(pr: number, candidate: string, policyDigest: string, state: "pending" | "passed" | "failed", request?: SuiteCiRequest, reason?: AutomaticPrFailure, detail?: AutomaticPrCheckDetail, preflight?: SuitePreflight) {
       await current(pr, candidate);
       if (await planningDigest(policy) !== policyDigest) throw new Error("standing_policy_changed");
+      if (state === "passed" && request && preflight) {
+        await verify(request);
+        const operation = { kind: "publish-registered-preflight" as const, request, policyDigest, receipt: preflight };
+        z.strictObject({ accepted: z.literal(true) }).parse(await actions(operation, operationSignal(operation)));
+        return;
+      }
       if (state === "passed") await requireFullPass(request);
       await actions(suiteCheckRequest({ pr, candidate, policyDigest, state, request, reason, detail, reportUrl: options.reportUrl?.(pr, candidate) }), operationSignal({ kind: "suite-check", state }));
     },
@@ -256,6 +283,17 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
     },
     async attest(request: SuiteCiRequest) { await verify(request); return verifiedAttestation(request, now()); },
     transport: {
+      async preflight(request: SuiteCiRequest, callerSignal: AbortSignal) {
+        if (!options.lookup) return null;
+        const { key } = z.strictObject({ key: suiteKeySchema.nullable() }).parse(await actions({ kind: "registered-preflight-key", request }, callerSignal));
+        if (!key) return null;
+        const { mergedTreeSha, manifestDigest } = key;
+        const receipt = await options.lookup(policy.scope.repository, { mergedTreeSha, manifestDigest });
+        if (!receipt || receipt.manifestPath !== key.manifestPath ||
+            !request.selectedSuiteIds.every(id => receipt.checks.some(c => c.name === id && c.exitCode === 0))) return null;
+        const { id, recordedAt, githubUserId, githubLogin, manifestPath } = receipt;
+        return suitePreflightSchema.parse({ id, recordedAt, githubUserId, githubLogin, manifestPath, mergedTreeSha, manifestDigest });
+      },
       dispatch: async (request: SuiteCiRequest, callerSignal: AbortSignal) => { firstHand(); const value = await verify(request); callerSignal.throwIfAborted();
         await actions({ kind: "dispatch-registered", request, authorization: { kind: "registered-suites", ...value.authorization } }, AbortSignal.any([callerSignal, operationSignal({ kind: "dispatch-registered" })])); },
       readResult
@@ -268,7 +306,7 @@ export function createRegisteredSuitesProvider(options: { policy: RegisteredSuit
 // re-reads GitHub to bind the request to the current PR head and runner ref before acting.
 // A dispatch must name the runner ref's exact head (GitHub runs whatever is there); a result may come from an earlier
 // head the runner ref has moved past without touching the runner (runnerRevisionCompatible).
-async function brokerCurrentRequest(actions: RegisteredSuiteActions, target: RegisteredSuiteTarget, request: SuiteCiRequest, signal: AbortSignal, runner: "exact" | "compatible" = "exact") {
+export async function brokerCurrentRequest(actions: RegisteredSuiteActions, target: RegisteredSuiteTarget, request: SuiteCiRequest, signal: AbortSignal, runner: "exact" | "compatible" = "exact") {
   const { requestId, ...body } = suiteCiRequestSchema.parse(request);
   if (requestId !== await suiteCiRequestId(body) || request.identity.scope.repository !== target.repository.toLowerCase()) throw new Error("registered_request_binding");
   const candidate = request.identity.candidate.headCommit;
