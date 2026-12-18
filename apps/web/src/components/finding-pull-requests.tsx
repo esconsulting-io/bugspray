@@ -159,7 +159,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     <span className="text-xs text-slate-500" data-testid="linked-pr-status-freshness" title="Status updates automatically while this tab is visible.">{loading ? "Checking status…" : checkedAt ? <>Checked <time dateTime={new Date(checkedAt).toISOString()}>{new Date(checkedAt).toLocaleTimeString()}</time></> : "Status not checked"}</span>
     {statusError && <Button variant="ghost" data-testid="retry-linked-pr-status" disabled={loading || busy} onClick={() => setRefreshVersion(version => version + 1)}>Retry</Button>}
     </div>
-    {readiness && <div className="space-y-1 text-slate-600" aria-live="polite">
+    {readiness && !statusError && <div className="space-y-1 text-slate-600" aria-live="polite">
       {reviewMessage && <p>{reviewMessage}</p>}
       <p>{messages[readiness.state][1]}</p>
       {readiness.state === "behind" && !readiness.canUpdate && <p>Update this fork’s branch on GitHub.</p>}

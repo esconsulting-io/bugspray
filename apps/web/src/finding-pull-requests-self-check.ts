@@ -29,6 +29,7 @@ async function withFindingPrPage(check: (page: Page, base: string) => Promise<vo
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
+      await page.route("**/api/github-review/session", route => route.fulfill({ json: { login: "alex-github" } }));
       if (process.env.BUGSPRAY_PR_REVIEW_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
       await page.clock.install();
       await check(page, base);
@@ -266,6 +267,7 @@ test("PR status refreshes while visible, backs off on failure and rechecks close
       fail = true;
       await page.clock.fastForward(30_000);
       await expect(controls.getByRole("alert")).toContainText("GitHub is temporarily unavailable");
+      await expect(controls.getByText("Required checks and branch rules have passed.", { exact: true })).toHaveCount(0);
       await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
       await capturePrState(page, `${view.replace("/", "-")}-status-error`);
       const failed = calls;
