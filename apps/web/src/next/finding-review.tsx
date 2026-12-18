@@ -700,7 +700,10 @@ function LatestReproAlert({ detail, attempts, reproError, onDismissError }: {
   return <>{errorAlert}{status}</>;
 }
 
-function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> }) {
+export function EvidenceTab(props: Pick<FindingPanelProps,
+  "detail" | "selectedEvidenceId" | "reproError" | "onDismissReproError" | "videoRef" |
+  "controlsRequest" | "onActiveStep" | "onSelectEvidence" | "activeStep" | "onSeek"
+> & { attempts: Map<string, number> }) {
   const { detail, attempts } = props;
   const { original, runs } = evidenceSources(detail, attempts);
   const groups = original.artifacts.length ? [original, ...runs] : runs;

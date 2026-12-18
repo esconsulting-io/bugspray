@@ -1,6 +1,7 @@
 import { VideoPlayer } from "./components/video-player.js";
 import { EvidenceSourceButton } from "./components/evidence-source-button.js";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
@@ -220,6 +221,30 @@ const unselectedSource = renderToStaticMarkup(createElement(EvidenceSourceButton
 assert.match(unselectedSource, />Passed</);
 assert.match(unselectedSource, /title="Attempt 1 · Passed · Fix verification · PR #123/);
 assert.doesNotMatch(unselectedSource, />Fix verification/);
+// Vite supplies this static sprite URL in the browser; it has no bearing on evidence state.
+register('data:text/javascript,' + encodeURIComponent(`
+  export async function resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('.svg?url&no-inline')) return {
+      url: 'data:text/javascript,export default "sprite.svg";', shortCircuit: true
+    };
+    return nextResolve(specifier, context);
+  }
+`), import.meta.url);
+const { EvidenceTab } = await import("./next/finding-review.js");
+const newViewMarkup = renderToStaticMarkup(createElement(EvidenceTab, {
+  detail: { ...detail, description: "Expected behavior: Retain the filter.", reproSteps: [],
+    artifacts: [], reproRuns: [healthyRun, { ...newerRun, outcome: "reproduced" }] },
+  attempts: new Map([[healthyRun.id, 1], [newerRun.id, 2]]),
+  selectedEvidenceId: `run:${healthyRun.id}`, reproError: "", onDismissReproError: () => {},
+  videoRef: { current: null }, controlsRequest: 0, onActiveStep: () => {},
+  onSelectEvidence: () => {}, activeStep: null, onSeek: () => {}
+}));
+assert.match(newViewMarkup, />Attempt 1</);
+assert.match(newViewMarkup, />Passed</);
+assert.match(newViewMarkup, />Attempt 2</);
+assert.match(newViewMarkup, />Still failing</);
+assert.match(newViewMarkup, /bg-emerald-50/);
+assert.match(newViewMarkup, /bg-red-50/);
 const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDetails, {
   group: verificationGroups[0]!,
   now: Date.parse(newerRun.startedAt!)
