@@ -1842,7 +1842,7 @@ function FindingsSideNav({
   );
 }
 
-function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
+export function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
   if (groups.length < 2) return null;
   return (
     <div className="flex gap-2 overflow-x-auto pb-1">
@@ -1850,25 +1850,31 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
         const selected = group.id === selectedId;
         const thumbnail = primaryEvidenceArtifact(group)!;
         const label = evidenceGroupLabel(group);
+        const state = group.run ? reproState(group.run.outcome, group.run.runnerStatus) : null;
+        const verificationUrl = group.run?.verificationPullRequestUrl;
+        const resultLabel = state ? reproStateLabel(state) : label;
         return (
           <button
             key={group.id}
             type="button"
             className={cn(
-              "flex h-[72px] w-32 shrink-0 overflow-hidden rounded-md border bg-white text-left outline-none transition hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-300",
+              "flex h-24 w-32 shrink-0 flex-col overflow-hidden rounded-md border bg-white text-left outline-none transition hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-300",
               selected ? "border-slate-900 ring-1 ring-slate-900" : "border-slate-200"
             )}
             aria-pressed={selected}
-            aria-label={`Show ${label.toLowerCase()} evidence from ${formatDate(group.timestamp)}`}
+            aria-label={`Show ${label.toLowerCase()} evidence${verificationUrl ? ` · ${resultLabel}` : ""} from ${formatDate(group.timestamp)}`}
+            title={`${label} · ${resultLabel} · ${formatDate(group.timestamp)}`}
             onClick={() => onSelect(group)}
           >
-            <span className="relative h-full w-full bg-black">
+            <span className="relative min-h-0 w-full flex-1 bg-black">
               <video className="pointer-events-none h-full w-full object-cover" src={`${thumbnail.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
-              <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
-                <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />
-                <span className="w-full truncate text-xs font-medium">{label}</span>
-                <span className="w-full truncate text-xs text-white/75">{group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}{formatDate(group.timestamp)}</span>
+              <span className="absolute inset-0 flex items-center justify-center bg-black/20 text-white">
+                <Play className="h-4 w-4" aria-hidden="true" />
               </span>
+            </span>
+            <span className={cn("w-full border-t-2 px-2 py-1.5", outcomeColor(state || "cancelled"))}>
+              <span className="block truncate text-xs font-semibold">{resultLabel}</span>
+              <span className="block truncate text-xs">{verificationUrl ? `${pullRequestLabel(verificationUrl)} verification` : `${group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}${formatDate(group.timestamp)}`}</span>
             </span>
           </button>
         );
@@ -1895,9 +1901,11 @@ export function ReproHistoryTable({ runs, showFixVerifications, pullRequestStatu
 export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
   const run = group.run;
   const isFixVerification = Boolean(run?.verificationPullRequestUrl);
+  const state = run ? reproState(run.outcome, run.runnerStatus) : null;
   return (
     <dl className={cn(
-      "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
+      "grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
+      outcomeColor(state || "cancelled"),
       isFixVerification
         ? "xl:grid-cols-[1fr_1fr_1fr_1fr_2fr]"
         : "xl:grid-cols-[1fr_1fr_1fr_2fr]"
@@ -3476,7 +3484,11 @@ function OutcomeBadge({
   outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test";
   className?: string;
 }) {
-  const color = {
+  return <Badge className={cn(outcomeColor(outcome), className)}>{reproStateLabel(outcome)}</Badge>;
+}
+
+function outcomeColor(outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test") {
+  return {
     reproduced: "border-red-200 bg-red-50 text-red-800",
     not_reproduced: "border-emerald-200 bg-emerald-50 text-emerald-800",
     inconclusive: "border-amber-200 bg-amber-50 text-amber-800",
@@ -3488,7 +3500,6 @@ function OutcomeBadge({
     not_run: "border-sky-200 bg-sky-50 text-sky-800",
     no_test: "border-violet-200 bg-violet-50 text-violet-800"
   }[outcome];
-  return <Badge className={cn(color, className)}>{reproStateLabel(outcome)}</Badge>;
 }
 
 function RunningIndicator({ status, run }: { status?: ReproRunStatus; run?: ReproRun | null }) {

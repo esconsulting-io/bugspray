@@ -13,7 +13,7 @@ default branch on submission and lookup. For example, this file keeps receipts o
 {
   "enabled": false,
   "manifestPath": "ci/checks.toml",
-  "command": "make preflight --full",
+  "command": "make preflight",
   "eligibleChecks": ["lint", "test / unit"],
   "maxAgeHours": 24
 }
@@ -23,6 +23,55 @@ The command is for the developer's machine. Bugspray never executes it.
 Omitting `enabled` or the file disables receipts. The age limit defaults to 24 hours.
 Every eligible check must appear exactly once. Every submitted check must pass.
 Consumers may only reuse names allowed by the current policy.
+
+## AgentFlow staging pilot
+
+Keep production disabled. The [installed skill](../plugins/bugspray/skills/preflight-before-push/SKILL.md)
+requires an explicit user request for each push ("Use the Bugspray preflight
+pilot for this push"). Only then pass `--pilot` and the reviewed merge tree.
+The trusted main policy must also enable it. The helper owns Make. Skip
+duplicate repo instructions and never resubmit an existing file. Stop on
+failure. Leave runner, Makefile or manifest changes to hosted CI when the
+commands differ from main.
+
+Run the ordinary regression matrix with `pnpm exec tsx scripts/preflight-skill-self-check.ts`
+(also in `pnpm test`). To include the real Makefile, use a local AgentFlow
+clone containing commit `64f6ae001e744631352a1faaf0ee3a0e41019c92`, Git
+with merge-tree support, Make, Python 3, uv with Python 3.11 and Docker.
+
+```sh
+AGENTFLOW_CHECKOUT=/absolute/path/to/agentflow pnpm exec tsx scripts/preflight-skill-self-check.ts
+```
+
+The test creates a disposable clone and verifies the pinned repo skills have
+no competing preflight command. It stages a small trusted main manifest with the original
+`lock` and `migration-lock` commands and scope rules, then uses AgentFlow's actual merge,
+selection, scheduler and result publication. Both checks are eligible in the
+in-memory MCP workspace. Timings include the checkout span, check wall time,
+other runner and mapping costs, MCP submission and total through SQLite lookup.
+These measure the integration boundary. They do not estimate full-suite runtime.
+
+| Push or session | Make invocations | Outcome |
+| --- | ---: | --- |
+| Missing or disabled policy, ordinary session, already verified ordinary session | 0 each | Hosted CI |
+| Opted-in first push or SQL change | 1 each, `make preflight FULL=1` | Store and retrieve exact eligible receipt |
+| Later docs change | 1, `make preflight` | No receipt even though migration-lock passed |
+| Failed check | 1 | Stop push, no receipt |
+
+**Limits of the proof.** The member supplies the result. The v1 submission
+has no full-mode or freshness field. The helper checks fresh publication,
+full mode and Git identities before submission. Lookup keys are the merge
+tree and manifest digest, so a base commit change producing the same tree
+cannot independently invalidate an already stored receipt. Keep reuse off
+where stronger provenance is required.
+
+At the pinned revision, `changed` cannot establish either test tier. Even
+full `unit` and `integration` names differ from the workflow's `test / unit`
+and `test / integration`. Likewise `stack-suites` and `other-suites` do
+not certify individual registered suite IDs. Never rename or expand these
+rows. Keep unmatched work on hosted CI and retain post-merge CI. The staging
+test also runs AgentFlow's lookup entry point without evidence on a PR and
+on push. Both return the nonzero status that leaves CI running.
 
 ## Link a member
 
