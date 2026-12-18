@@ -491,17 +491,26 @@ export function mergeRiskBand(score: number, threshold?: number): "low" | "mediu
   return threshold === undefined || score <= threshold ? "low" : "medium";
 }
 
+function failedGateLabel(failedGate: MergeRiskGate | null, opts: { threshold?: number; ticketStatus?: string }): string {
+  if (failedGate === "threshold" && opts.threshold !== undefined) return `score above threshold ${opts.threshold}`;
+  if (failedGate === "planned_ticket") {
+    if (opts.ticketStatus === "linear_not_connected") return "Linear not connected";
+    if (opts.ticketStatus === "linear_unavailable") return "Linear unavailable";
+  }
+  return GATE_LABEL[failedGate ?? "threshold"];
+}
+
 export function renderMergeRiskCheck(
   result: MergeRiskResult,
   eligibility: MergeRiskEligibility,
-  opts: { threshold?: number; override?: boolean; maxReasons?: number } = {}
+  opts: { threshold?: number; override?: boolean; maxReasons?: number; ticketStatus?: string } = {}
 ): MergeRiskCheckOutput {
   const threshold = opts.threshold;
   // Waiting for the AI review is not a human decision: the head merges once the review completes clean.
   const verdict = eligibility.eligible
     ? `eligible for auto-merge${opts.override && threshold !== undefined && result.score > threshold ? " (human override)" : ""}`
     : eligibility.failedGate === "ai_review" ? GATE_LABEL.ai_review
-    : `needs human review: ${eligibility.failedGate === "threshold" && threshold !== undefined ? `score above threshold ${threshold}` : GATE_LABEL[eligibility.failedGate ?? "threshold"]}`;
+    : `needs human review: ${failedGateLabel(eligibility.failedGate, opts)}`;
   const title = `Merge risk ${result.score}/100 (${mergeRiskBand(result.score, threshold)}) · ${verdict}`.slice(0, CHECK_TITLE_MAX);
 
   // The AI review's adjustment (ai-review.ts aiReviewAdjustment) is the one reason applied after the formula.

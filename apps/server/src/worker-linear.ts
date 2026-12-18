@@ -20,7 +20,11 @@ export async function linearAccessToken(env: BugsprayBindings) {
   const row = await first(env.DB, "SELECT linear_oauth_tokens, linear_workspace_id FROM settings WHERE id = 1");
   const encrypted = String(row?.linear_oauth_tokens || "");
   const workspaceId = String(row?.linear_workspace_id || "");
-  if (!encrypted || !workspaceId) throw new HttpError(409, "Connect Linear before selecting a team or creating an issue.");
+  if (!encrypted || !workspaceId) {
+    throw Object.assign(new HttpError(409, "Connect Linear before selecting a team or creating an issue."), {
+      code: "linear_not_connected" as const
+    });
+  }
   const tokens = await decryptJson<LinearOAuthTokens>(env.BUGSPRAY_DATA_KEY, encrypted);
   if (!tokens.accessToken || !tokens.refreshToken || !Number.isFinite(tokens.expiresAt)) {
     throw new Error("The stored Linear OAuth token is invalid.");

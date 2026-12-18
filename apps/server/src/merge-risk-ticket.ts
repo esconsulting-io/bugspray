@@ -1,12 +1,14 @@
 import { z } from "zod";
+import { publicText } from "./suite-check-output.js";
 
 /**
  * Planned-ticket gate for merge-risk auto-merge eligibility.
  *
  * A pull request is "planned" only when its title or branch carries a Linear issue key and Linear confirms the
  * issue exists, belongs to an allowed team, predates the pull request, and is in Todo (`unstarted`) or In
- * Progress (`started`). Every failure to verify, including Linear being disconnected, rate limited, or returning
- * a malformed response, yields `linear_unavailable`, never `valid`.
+ * Progress (`started`). Every failure to verify fails closed, never `valid`: a disconnected workspace
+ * integration yields `linear_not_connected`, while rate limits, API failures, or malformed responses yield
+ * `linear_unavailable`.
  *
  * Key detection is positional on purpose so version strings, SHA fragments, and encodings do not read as keys:
  * - Title: a bracketed key anywhere (`[ES-123]`, `(ES-123)`), a leading key followed by `:` or whitespace
@@ -26,14 +28,18 @@ export type TicketKey = {
   ignoredBranchKey?: string;
 };
 
-export type PlannedTicketStatus =
-  | "valid"
-  | "missing_key"
-  | "not_found"
-  | "team_not_allowed"
-  | "created_after_pr"
-  | "inactive_state"
-  | "linear_unavailable";
+export const PLANNED_TICKET_STATUSES = [
+  "valid",
+  "missing_key",
+  "not_found",
+  "team_not_allowed",
+  "created_after_pr",
+  "inactive_state",
+  "linear_not_connected",
+  "linear_unavailable"
+] as const;
+
+export type PlannedTicketStatus = (typeof PLANNED_TICKET_STATUSES)[number];
 
 export type PlannedTicketResult = {
   status: PlannedTicketStatus;
@@ -118,9 +124,33 @@ function timestamp(value: string | Date) {
   return value instanceof Date ? value.getTime() : Date.parse(value);
 }
 
+export class LinearNotConnectedError extends Error {
+  readonly code = "linear_not_connected" as const;
+  status = 409;
+}
+
+export function isLinearNotConnectedError(error: unknown): boolean {
+  if (error instanceof LinearNotConnectedError) return true;
+  if (error instanceof Error) {
+    if ((error as { code?: unknown }).code === "linear_not_connected") return true;
+    if (/^Connect Linear before\b/i.test(error.message)) return true;
+  }
+  return false;
+}
+
+const LINEAR_SECRET_TOKENS = /\blin_(?:api|oauth)_[A-Za-z0-9._~+/=-]{6,}/gi;
+const FAILURE_CAUSE_MAX = 200;
+
+function redactLinearFailureCause(error: unknown): string {
+  const raw = error instanceof Error ? `${error.name && error.name !== "Error" ? `${error.name}: ` : ""}${error.message}` : String(error);
+  const redacted = publicText(raw).replace(LINEAR_SECRET_TOKENS, "[redacted-secret]").replace(/\s+/g, " ").trim() || "unknown_error";
+  return redacted.length > FAILURE_CAUSE_MAX ? `${redacted.slice(0, FAILURE_CAUSE_MAX - 1)}…` : redacted;
+}
+
 /**
  * Verifies that a pull request links an active, pre-existing Linear issue from an allowed team.
- * An empty `allowedTeamKeys` list allows any team. Reader failures fail closed as `linear_unavailable`.
+ * An empty `allowedTeamKeys` list allows any team. Reader failures fail closed as `linear_not_connected`
+ * (when Linear is not connected in workspace settings) or `linear_unavailable` (on transient/API errors).
  */
 export async function verifyPlannedTicket(
   pr: { title?: string | null; branch?: string | null; prCreatedAt: string | Date },
@@ -142,8 +172,14 @@ export async function verifyPlannedTicket(
   let issue: LinearPlannedIssue | null;
   try {
     issue = await reader.issueByKey(parsed.key, options.signal);
-  } catch {
-    return { status: "linear_unavailable", ...claim };
+  } catch (error) {
+    const status = isLinearNotConnectedError(error) ? "linear_not_connected" : "linear_unavailable";
+    console.warn("Merge risk Linear issue lookup failed", {
+      kind: status === "linear_not_connected" ? "merge_risk_linear_not_connected" : "merge_risk_linear_unavailable",
+      key: parsed.key,
+      cause: redactLinearFailureCause(error)
+    });
+    return { status, ...claim };
   }
   if (!issue) return { status: "not_found", ...claim };
 
@@ -181,8 +217,10 @@ export function plannedTicketMessage(result: PlannedTicketResult) {
       return `Linear issue ${key} was created after this pull request was opened${ignored}`;
     case "inactive_state":
       return `Linear issue ${key} is ${result.stateName || "not active"}; it must be Todo or In Progress${ignored}`;
+    case "linear_not_connected":
+      return `Could not verify ${key} with Linear because Linear is not connected in workspace settings; a human must review${ignored}`;
     case "linear_unavailable":
-      return `Could not verify ${key} with Linear (not connected or unavailable); a human must review${ignored}`;
+      return `Could not verify ${key} with Linear (Linear unavailable); a human must review${ignored}`;
   }
 }
 
