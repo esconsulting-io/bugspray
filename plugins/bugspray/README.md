@@ -5,7 +5,7 @@ The Bugspray plugin for Claude Code and Codex includes four skills and connects 
 - `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it.
 - `review-ui-before-push`: review a UI change against your project's design rules before pushing.
 - `create-ui-consistency` helps turn a UI issue into a shared pattern or a reliable check that catches it next time.
-- [`preflight-before-push`](skills/preflight-before-push/SKILL.md) runs local PR checks and submits the receipt through Bugspray MCP when `.bugspray/preflight.json` sets `enabled` to true. The bundled Node.js mapper supports AgentFlow v1 results and requires Git with `merge-tree --write-tree`.
+- [`preflight-before-push`](skills/preflight-before-push/SKILL.md) requires an explicit pilot request per push plus `enabled: true` in the default branch’s `.bugspray/preflight.json`. Only full runs submit receipts through Bugspray MCP. The bundled Node.js mapper supports AgentFlow v1 results and requires Git with `merge-tree --write-tree`.
 
 ## Install
 

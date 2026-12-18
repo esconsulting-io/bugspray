@@ -1,3 +1,4 @@
+import { checkAgentFlow } from "./agentflow-preflight-pilot.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,6 +28,14 @@ try {
   git("init", "-q", "-b", "main");
   for (const dir of [".bugspray", ".preflight", "ci"]) mkdirSync(join(cwd, dir));
   write(".gitignore", ".preflight/\n.bugspray/\n");
+  write("Makefile", `preflight:
+\t@echo "$(FULL)" >> .preflight/calls
+\t@test ! -f .preflight/cancel
+\t@if test -f .preflight/next; then mv .preflight/next .preflight/result.json; fi
+`);
+  write(".preflight/calls", "");
+  write(".bugspray/preflight.json", JSON.stringify(config));
+  git("add", "-f", ".bugspray/preflight.json");
   write(config.manifestPath, "version = 1");
   write("uv.lock", "lock");
   git("add", ".");
@@ -41,10 +50,37 @@ try {
   };
   const lcov = "SF:example.py\nDA:1,1\nend_of_record\n";
   write(result.coverage, lcov);
-  function map(overrides = {}, refusal?: RegExp) {
-    write(".preflight/result.json", JSON.stringify({ ...result, ...overrides }));
-    const run = spawnSync(process.execPath, [script, "--repository", repository, "--head", repository,
-      "--base", "main", "--full", "--pr", "17"], { cwd, encoding: "utf8" });
+  const policy = ".bugspray/preflight.json";
+  const calls = () => readFileSync(join(cwd, ".preflight/calls"), "utf8");
+  function invoke(flags: string[]) {
+    return spawnSync(process.execPath, [script, "--repository", repository, "--head", repository,
+      "--base", "main", "--reviewed-tree", result.merged_tree, ...flags], { cwd, encoding: "utf8" });
+  }
+  function skip(flags = ["--pilot"]) {
+    const run = invoke(flags);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, "");
+    assert.equal(calls(), "");
+  }
+  rmSync(join(cwd, policy));
+  skip();
+  for (const enabled of [false, undefined]) {
+    write(policy, JSON.stringify({ ...config, enabled }));
+    skip();
+  }
+  write(policy, JSON.stringify(config));
+  skip([]);
+  write(".preflight/result.json", JSON.stringify(result));
+  skip([]); // An ordinary session already ran verification.
+  write(policy, JSON.stringify({ ...config, command: "make other" }));
+  assert.equal(invoke(["--pilot"]).status, 1);
+  assert.equal(calls(), "");
+  write(policy, JSON.stringify(config));
+  function map(overrides = {}, refusal?: RegExp, flags = ["--pr", "17", "--full"]) {
+    write(".preflight/next", JSON.stringify({ ...result, ...overrides }));
+    const before = calls();
+    const run = invoke(["--pilot", ...flags]);
+    assert.equal(calls(), before + "1\n");
     if (refusal) {
       assert.equal(run.status, 1);
       assert.equal(run.stdout, "");
@@ -54,12 +90,23 @@ try {
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout);
   }
-  map({}, /preflight.json/);
-  for (const enabled of [false, undefined]) {
-    write(".bugspray/preflight.json", JSON.stringify({ ...config, enabled }));
-    map({}, /disabled/);
-  }
-  write(".bugspray/preflight.json", JSON.stringify(config));
+  const stale = invoke(["--pilot"]);
+  assert.equal(stale.status, 1);
+  assert.match(stale.stderr, /Missing fresh result/);
+  assert.equal(stale.stdout, "");
+  assert.equal(map({}, undefined, []).pullRequestNumber, undefined);
+  write(".preflight/next", JSON.stringify({ ...result, full: false }));
+  const scoped = invoke(["--pilot", "--pr", "17"]);
+  assert.equal(scoped.status, 0, scoped.stderr);
+  assert.equal(scoped.stdout, "");
+  assert.equal(calls(), "1\n1\n\n");
+  write(".preflight/cancel", "");
+  map({}, /Command failed/);
+  rmSync(join(cwd, ".preflight/cancel"));
+  map({ base_commit: "0".repeat(40) }, /Base changed/);
+  map({ manifest_sha256: hash("old") }, /Manifest digest/);
+  map({ passed: false }, /did not pass/);
+  map({ checks: [check, { ...check, name: "changed" }] }, /Changed tests/);
   map({ full: false }, /Full preflight/);
   map({ merged_tree: "0".repeat(40) }, /Merged tree/);
   map({ uv_lock_sha256: hash("old") }, /Lockfile digest/);
@@ -72,7 +119,17 @@ try {
   assert.equal(map({ coverage: null }).lcov, undefined);
   const input = map();
   write("dirty", "untracked");
-  map({}, /Uncommitted/);
+  assert.match(invoke(["--pilot"]).stderr, /Uncommitted/);
+
+  rmSync(join(cwd, "dirty"));
+  const before = calls();
+  write("Makefile", "preflight:\n\t@echo untrusted >> .preflight/calls\n");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qam", "Change runner");
+  const branch = spawnSync(process.execPath, [script, "--pilot", "--repository", repository, "--head", repository,
+    "--base", "main", "--reviewed-tree", git("rev-parse", "HEAD^{tree}")], { cwd, encoding: "utf8" });
+  assert.equal(branch.status, 1);
+  assert.match(branch.stderr, /commands differ/);
+  assert.equal(calls(), before);
 
   for (const migration of ["0007_tenant_memberships", "0074_preflight_receipts", "0076_preflight_drift"]) {
     db.exec(readFileSync("migrations/" + migration + ".sql", "utf8"));
@@ -83,7 +140,7 @@ try {
     store: createSqliteSuiteRegistryStore(db), workspaceId: "test",
     access: async repo => repo === repository ? { config, async writer(id, pr) {
       assert.equal(id, 42);
-      assert.equal(pr, 17);
+      assert.ok(pr === 17 || pr === undefined);
       return { status: "writer", login: "dev" };
     } } : null
   });
@@ -91,16 +148,48 @@ try {
   const [local, remote] = InMemoryTransport.createLinkedPair();
   await server.connect(remote);
   await client.connect(local);
+  const key = { mergedTreeSha: result.merged_tree, manifestDigest: result.manifest_sha256 };
+  config.eligibleChecks = ["unit", "integration"];
+  for (const names of [["changed"], ["unit"], ["integration"], ["stack-suites", "other-suites"]]) {
+    const checks = names.map(name => ({ ...input.checks[0], name }));
+    const refused = await client.callTool({ name: "submit_preflight_receipt", arguments: { ...input, checks } });
+    assert.ok(refused.isError);
+    assert.equal(await receipts.lookup(repository, key), null);
+  }
+  config.eligibleChecks = ["lock"];
   const saved = await client.callTool({ name: "submit_preflight_receipt", arguments: input });
   assert.ok(!saved.isError, JSON.stringify(saved.content));
   assert.deepEqual(saved.structuredContent?.coveredChecks, ["lock"]);
-  const receipt = await receipts.lookup(repository, { mergedTreeSha: result.merged_tree, manifestDigest: result.manifest_sha256 });
+  const receipt = await receipts.lookup(repository, key);
   assert.ok(receipt);
+  for (const key of [
+    { mergedTreeSha: "0".repeat(40), manifestDigest: result.manifest_sha256 },
+    { mergedTreeSha: result.merged_tree, manifestDigest: hash("new manifest") }
+  ]) assert.equal(await receipts.lookup(repository, key), null);
+  for (const name of ["test / unit", "test / integration", "stack-example"]) {
+    config.eligibleChecks = [name];
+    assert.equal(await receipts.lookup(repository, key), null);
+  }
+  config.eligibleChecks = ["lock"];
   assert.equal(receipt.id, saved.structuredContent?.id);
   assert.deepEqual(receipt.checks, [{ name: "lock", commandDigest: hash(check.command), exitCode: 0, durationMs: 1234, logDigest: check.log_sha256 }]);
   assert.deepEqual(receipt.toolVersions, { python: "3.11", uv: "uv 1" });
   assert.deepEqual(receipt.serviceVersions, { redis: "7" });
   assert.equal(receipt.lcov, lcov);
+  if (process.env.AGENTFLOW_CHECKOUT) {
+    config.eligibleChecks = ["lock", "migration-lock"];
+    await checkAgentFlow(process.env.AGENTFLOW_CHECKOUT, script, repository, async args => {
+      const key = { mergedTreeSha: String(args.mergedTreeSha), manifestDigest: String(args.manifestDigest) };
+      assert.equal(await receipts.lookup(repository, key), null);
+      const start = performance.now();
+      const saved = await client.callTool({ name: "submit_preflight_receipt", arguments: args });
+      const duration = performance.now() - start;
+      assert.ok(!saved.isError, JSON.stringify(saved.content));
+      assert.deepEqual(saved.structuredContent?.coveredChecks, config.eligibleChecks);
+      assert.equal((await receipts.lookup(repository, key))?.id, saved.structuredContent?.id);
+      return duration;
+    });
+  }
   console.log("Preflight skill mapping and MCP receipt round trip passed");
 } finally {
   await client.close();
