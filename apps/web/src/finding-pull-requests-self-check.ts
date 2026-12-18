@@ -47,18 +47,13 @@ async function withFindingPrPage(check: (page: Page, base: string) => Promise<vo
 
 test("finding PR controls confirm, cancel, retain refusals and isolate late responses on navigation", { timeout: 120_000 }, async () => {
   await withFindingPrPage(async (page, base) => {
-    let calls = 0, refuse = false, delayed = true, updateCalls = 0;
+    let calls = 0, refuse = false, delayed = true;
     let readiness = { ...ready };
     let release: (() => void) | undefined;
     let started: (() => void) | undefined;
     const pending = new Promise<void>(resolve => { started = resolve; });
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
     await page.route("**/pull-request-readiness", route => route.fulfill({ json: { ...readiness, pullRequestState: ["draft", "closed", "merged"].includes(readiness.state) ? readiness.state : "open" } }));
-    await page.route("**/update-pull-request", async route => {
-      updateCalls++;
-      assert.equal(route.request().postDataJSON().expectedHeadSha, readiness.headSha);
-      await route.fulfill({ status: 202, json: { status: "updating" } });
-    });
     await page.route("**/merge-pull-request", async route => {
       calls++;
       assert.equal(route.request().postDataJSON().expectedHeadSha, sha);
@@ -123,15 +118,10 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       }
       readiness = { ...readiness, state: "behind", reviewDecision: "REVIEW_REQUIRED", canUpdate: true };
       await page.goto(`${base}/${view}/1`);
-      await page.getByTestId("update-linked-pr").click();
-      await expect(page.getByRole("dialog")).toContainText("Link and verify the new commit");
-      await page.getByRole("button", { name: "Cancel", exact: true }).click();
-      await page.getByTestId("update-linked-pr").click();
-      await page.getByTestId("confirm-update-linked-pr").click();
-      await expect(page.getByTestId("linked-pr-controls")).toContainText("GitHub accepted the branch update");
-      await expect(page.getByTestId("update-linked-pr")).toBeDisabled();
+      await expect(page.getByTestId("update-linked-pr")).toHaveCount(0);
+      await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
       readiness = { ...readiness, state: "ready", reviewDecision: null, canUpdate: false, linkedHeadMatches: false, headSha: "b".repeat(40) };
-      await page.clock.fastForward(5000);
+      await page.clock.fastForward(30_000);
       await expect(page.getByTestId("linked-pr-controls")).toContainText("Verification required");
       await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
       readiness = { ...readiness, linkedHeadMatches: true, canMerge: true, headSha: sha };
@@ -227,7 +217,6 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
     await expect(page.getByRole("dialog")).toContainText("portal PR 2");
     await expect(page.getByRole("radio",{name:/^Approve/})).toBeEnabled();
     await page.getByRole("button",{name:"Cancel",exact:true}).click();
-    assert.equal(updateCalls, 2);
   });
 });
 

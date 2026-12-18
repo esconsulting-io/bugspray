@@ -27,8 +27,6 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const [statusError, setStatusError] = useState("");
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [reviewOpen, setReviewOpen] = useState(false);
-  const [action, setAction] = useState<"merge" | "update">("merge");
-  const [updateRequested, setUpdateRequested] = useState("");
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -62,7 +60,6 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
         failures = 0;
         terminal = result.state === "merged" || result.state === "closed";
         setReadiness(result); setCheckedAt(Date.now()); setStatusError("");
-        setUpdateRequested(previous => previous === result.headSha ? previous : "");
       } catch (err) {
         if (request.signal.aborted || interacting.current || pending.current) return;
         failures++;
@@ -100,18 +97,17 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
 
   function closeConfirmation() { interacting.current = false; setConfirming(false); }
 
-  async function perform(operation: "merge" | "update") {
+  async function performMerge() {
     if (pending.current || statusError || !readiness) return;
     pending.current = true;
     setBusy(true);
     setError("");
     try {
-      await api(`/api/repro-runs/${encodeURIComponent(run.id)}/${operation}-pull-request`, {
-        method: "POST", body: JSON.stringify({ expectedHeadSha: operation === "merge" ? sha : readiness!.headSha })
+      await api(`/api/repro-runs/${encodeURIComponent(run.id)}/merge-pull-request`, {
+        method: "POST", body: JSON.stringify({ expectedHeadSha: sha })
       });
       if (mounted.current) {
-        if (operation === "merge") { setReadiness({ ...readiness!, state: "merged", pullRequestState: "merged", canMerge: false, canUpdate: false }); onMerged?.(); }
-        else setUpdateRequested(readiness!.headSha);
+        setReadiness({ ...readiness!, state: "merged", pullRequestState: "merged", canMerge: false, canUpdate: false }); onMerged?.();
         closeConfirmation(); refreshAfterAction();
       }
     } catch (err) {
@@ -138,11 +134,10 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   };
   const reviewRequired = readiness?.reviewDecision === "REVIEW_REQUIRED";
   const changesRequested = readiness?.reviewDecision === "CHANGES_REQUESTED";
-  const updating = Boolean(updateRequested && readiness?.headSha === updateRequested);
   const stateLabel = readiness ? messages[readiness.state][0] : error ? "Status unavailable" : "Checking PR status…";
   const reviewMessage = reviewRequired ? "Required approval is missing. Approve with an eligible GitHub account."
     : changesRequested ? "A reviewer requested changes. Address the review on GitHub before merging." : "";
-  const openConfirmation = (value: "merge" | "update") => { interacting.current = true; setAction(value); setError(""); setConfirming(true); };
+  const openConfirmation = () => { interacting.current = true; setError(""); setConfirming(true); };
 
   const current = statusError ? null : readiness;
   const mergeTone: PrStatusTone = !current || ["draft", "closed", "checking"].includes(current.state) ? "gray" : current.state === "merged" ? "purple" : current.state === "conflicts" ? "red" : current.canMerge ? "green" : "amber";
@@ -157,7 +152,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     <PrDiff diff={current?.diff ?? null} url={identity?.url ?? url} />
     <PrChecks checks={current?.checks ?? null} url={identity?.url ?? url} />
     <PrStatusHint content={mergeDetail}>
-      {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)}`} data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || updating || busy} onClick={() => openConfirmation("merge")}>
+      {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)}`} data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || busy} onClick={openConfirmation}>
         <PrMergeIcon tone={mergeTone} />Merge
       </Button> : <span tabIndex={0} className={prStatusClass(mergeTone)}><PrMergeIcon tone={mergeTone} />Merge</span>}
     </PrStatusHint>
@@ -169,24 +164,22 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     </div>
     {readiness && !statusError && <div className="space-y-1 text-xs text-slate-500" aria-live="polite">
       <p className="sr-only">{reviewMessage} {messages[readiness.state].join(". ")}</p>
-      {readiness.state === "behind" && <div className="flex flex-wrap items-center gap-2"><span>Branch is behind <code>{readiness.baseBranch}</code>.</span>{canMerge && readiness.canUpdate ? <Button variant="secondary" className="!h-6 !px-2 !py-0 !text-xs" data-testid="update-linked-pr" disabled={updating || busy} onClick={() => openConfirmation("update")}><RefreshCw className="h-3 w-3" aria-hidden="true" />{updating ? "Update requested" : "Update branch"}</Button> : <span>Update this branch on GitHub.</span>}</div>}
-      {updating && <p>GitHub accepted the branch update. Checking for the new commit automatically. If it stays out of date, inspect the update on GitHub.</p>}
       {!readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) && <p className="text-amber-800">Verification required: the PR has a new commit. Link and verify the current commit before merging.</p>}
     </div>}
     {!confirming && error && <span role="alert" className="text-red-700">{error}</span>}
     {statusError && <span role="alert" className="text-red-700">Could not refresh PR status: {statusError}</span>}
-    <AFModal open={confirming} onClose={() => { if (!pending.current) closeConfirmation(); }} title={`${action === "merge" ? "Merge" : "Update branch for"} ${label}?`}
-      description={action === "merge" ? "Squash and merge this fix into its target branch. GitHub’s required checks and branch rules must pass." : `Merge the latest ${readiness?.baseBranch} into this PR branch on GitHub.`}
+    <AFModal open={confirming} onClose={() => { if (!pending.current) closeConfirmation(); }} title={`Merge ${label}?`}
+      description="Squash and merge this fix into its target branch. GitHub’s required checks and branch rules must pass."
       initialFocusRef={cancelRef} closeOnEscape={!busy} closeOnOverlayClick={!busy} hideCloseButton={busy}>
       <div className="space-y-3 p-5 text-sm text-slate-900">
-        <p>{action === "merge" ? "Linked commit" : "Current PR commit"}</p>
-        <code className="block break-all">{action === "merge" ? sha : readiness?.headSha}</code>
-        <p>{action === "merge" ? "The finding’s status stays unchanged. Repository workflows may run after merging." : "This creates a new commit and may rerun checks or dismiss approvals. Link and verify the new commit before merging. The finding’s status stays unchanged."}</p>
+        <p>Linked commit</p>
+        <code className="block break-all">{sha}</code>
+        <p>The finding’s status stays unchanged. Repository workflows may run after merging.</p>
         {error && <p role="alert" className="text-red-700">{error}</p>}
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
         <Button ref={cancelRef} variant="secondary" disabled={busy} onClick={closeConfirmation}>Cancel</Button>
-        <Button data-testid={action === "merge" ? "confirm-merge-linked-pr" : "confirm-update-linked-pr"} disabled={busy} onClick={() => void perform(action)}>{busy ? (action === "merge" ? "Merging…" : "Requesting update…") : (action === "merge" ? "Squash and merge" : "Update branch")}</Button>
+        <Button data-testid="confirm-merge-linked-pr" disabled={busy} onClick={() => void performMerge()}>{busy ? "Merging…" : "Squash and merge"}</Button>
       </div>
     </AFModal>
   </div>;
