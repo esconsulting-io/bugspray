@@ -28,7 +28,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
     try { return await decryptJson(options.key, decodeURIComponent(raw)); } catch { return null; }
   }
   async function credential(req: express.Request, res: express.Response) {
-    const id = actor(res), result = credentialSchema.safeParse(await read(req, "bugspray_github_reviewer"));
+    const id = actor(res), result = credentialSchema.extend({ origin: z.literal(options.origin) }).safeParse(await read(req, "bugspray_github_reviewer"));
     if (!result.success || result.data.actor !== id || result.data.expires <= Date.now()) throw new HttpError(401, "Connect your GitHub account before approving.");
     return result.data;
   }
@@ -47,7 +47,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
       const { returnTo } = parseReviewInput(z.object({ returnTo: z.string().max(200).regex(/^\/(?:next\/)?findings\/[A-Za-z0-9_-]+$/) }).strict(), req.body);
       const { clientId } = await options.perform({ kind: "config" });
       const state = random(), verifier = random();
-      const encrypted = await encryptJson(options.key, { actor: id, state, verifier, returnTo, expires: Date.now() + 600_000 });
+      const encrypted = await encryptJson(options.key, { origin: options.origin, actor: id, state, verifier, returnTo, expires: Date.now() + 600_000 });
       res.cookie("bugspray_github_review_flow", encrypted, { ...cookieOptions, maxAge: 600_000 });
       const url = new URL("https://github.com/login/oauth/authorize");
       for (const [key, value] of Object.entries({ client_id: clientId!, redirect_uri: options.origin + callback, state, code_challenge: await hashToken(verifier), code_challenge_method: "S256", prompt: "select_account" })) url.searchParams.set(key, value);
@@ -57,7 +57,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   app.get(callback, async (req, res, next) => {
     res.clearCookie("bugspray_github_review_flow", cookieOptions);
     try {
-      const id = actor(res), flow = flowSchema.safeParse(await read(req, "bugspray_github_review_flow"));
+      const id = actor(res), flow = flowSchema.extend({ origin: z.literal(options.origin) }).safeParse(await read(req, "bugspray_github_review_flow"));
       if (!flow.success || flow.data.actor !== id || flow.data.expires <= Date.now() || flow.data.state !== req.query.state) throw new HttpError(401, "GitHub authorization expired or does not belong to this session.");
       const code = parseReviewInput(z.string().min(1).max(1024), req.query.code);
       const result = await options.perform({ kind: "exchange", code, verifier: flow.data.verifier, redirectUri: options.origin + callback });
@@ -65,7 +65,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
       const user = await options.perform({ kind: "user", token: result.token });
       if (!user.login) throw new HttpError(401, "GitHub did not identify the reviewer.");
       const expiresIn = Math.min(result.expiresIn ?? 3600, 3600);
-      res.cookie("bugspray_github_reviewer", await encryptJson(options.key, { actor: id, token: result.token, login: user.login, expires: Date.now() + expiresIn * 1000 }), { ...cookieOptions, maxAge: expiresIn * 1000 });
+      res.cookie("bugspray_github_reviewer", await encryptJson(options.key, { origin: options.origin, actor: id, token: result.token, login: user.login, expires: Date.now() + expiresIn * 1000 }), { ...cookieOptions, maxAge: expiresIn * 1000 });
       res.redirect(303, flow.data.returnTo);
     } catch (error) { next(error); }
   });
@@ -76,7 +76,8 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
     let status = 500, target = req.path, reviewer = "";
     try {
       const session = await credential(req, res); reviewer = session.login;
-      const { expectedHeadSha, expectedPullRequestUrl } = parseReviewInput(z.object({ expectedPullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), reviewer: z.literal(session.login) }).strict(), req.body);
+      const { expectedHeadSha, expectedPullRequestUrl, reviewer: confirmedReviewer } = parseReviewInput(z.object({ expectedPullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), reviewer: z.string().min(1).max(100) }).strict(), req.body);
+      if (confirmedReviewer !== session.login) throw new HttpError(409, "The connected GitHub reviewer changed. Reload before approving.");
       const [run] = await options.store.all(`SELECT r.verification_pull_request_url FROM repro_runs r JOIN findings f ON f.id=r.finding_id WHERE r.id=? AND f.archived_at IS NULL`, [String(req.params.id)]);
       if (!run?.verification_pull_request_url) throw new HttpError(404, "Linked pull request not found.");
       if (githubPullRequestIdentity(String(run.verification_pull_request_url))?.url !== expectedPullRequestUrl) throw new HttpError(409, "The linked PR changed. Reload before approving.");

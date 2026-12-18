@@ -5,6 +5,7 @@ import express from "express";
 import { DatabaseSync } from "node:sqlite";
 import { registerFindingPrReviewRoutes } from "./finding-pr-review.js";
 import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
+import { encryptJson } from "./cloudflare-storage.js";
 import { githubUserReview } from "./github-user-review.js";
 import { mergeRiskAppConfig } from "./merge-risk-fixture.js";
 
@@ -33,9 +34,12 @@ test("personal OAuth binds encrypted cookies, CSRF state and reviewer to the Bug
     const connected=await fetch(callback,{headers:{Cookie:flow},redirect:"manual"});assert.equal(connected.status,303);const session=cookie(connected);assert.ok(!session.includes("private-review-token"));assert.match(connected.headers.get("set-cookie")!,/HttpOnly/);
     async function approve(reviewer="alex-github") {return fetch(base+"/api/repro-runs/r/approve-pull-request",{method:"POST",headers:{Cookie:session,"Content-Type":"application/json"},body:JSON.stringify({expectedHeadSha:sha,reviewer,expectedPullRequestUrl:"https://github.com/northstar/portal/pull/1"})});}
     service=true;assert.equal((await approve()).status,403);service=false;
+    const foreign = await encryptJson(Buffer.alloc(32,1).toString("base64url"), { origin:"https://other.example", actor:"alex", token:"private-review-token", login:"alex-github", expires:Date.now()+60000 });
+    const foreignResponse = await fetch(base+"/api/repro-runs/r/approve-pull-request",{method:"POST",headers:{Cookie:`bugspray_github_reviewer=${foreign}`,"Content-Type":"application/json"},body:JSON.stringify({expectedHeadSha:sha,reviewer:"alex-github",expectedPullRequestUrl:"https://github.com/northstar/portal/pull/1"})});
+    assert.equal(foreignResponse.status,401);
     role="reviewer";assert.equal((await approve()).status,403);role="admin";
     actor="other";assert.equal((await approve()).status,401);actor="alex";
-    assert.equal((await approve("wrong-user")).status,400);assert.equal(approvals,0);
+    assert.equal((await approve("wrong-user")).status,409);assert.equal(approvals,0);
     db.exec("UPDATE repro_runs SET verification_pull_request_url='https://github.com/northstar/portal/pull/2'");
     assert.equal((await approve()).status,409);assert.equal(approvals,0);
     db.exec("UPDATE repro_runs SET verification_pull_request_url='https://github.com/northstar/portal/pull/1'");
