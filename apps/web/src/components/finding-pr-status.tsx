@@ -1,7 +1,8 @@
-import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestDiff } from "@shared/types";
+import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestCheckDetails, PullRequestDiff } from "@shared/types";
 import { AFTooltip } from "@useagentflow/ui/react/primitives";
 import { Check, Circle, Clock3, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare, X } from "lucide-react";
 import { useRef, type ReactNode } from "react";
+import { HoverCard } from "./hover-card";
 import { cn } from "./ui";
 
 export type PrStatusTone = "green" | "red" | "amber" | "purple" | "gray";
@@ -58,15 +59,28 @@ export function PrDiff({ diff, url }: { diff: PullRequestDiff | null; url: strin
 const checkLabels: Record<keyof PullRequestChecks, string> = { passed: "passed", failed: "failed", pending: "pending", skipped: "skipped or neutral", cancelled: "cancelled", unknown: "unknown or stale" };
 const checkColors: Record<keyof PullRequestChecks, string> = { passed: "bg-emerald-500", failed: "bg-red-500", pending: "bg-amber-400", skipped: "bg-slate-300", cancelled: "bg-slate-400", unknown: "bg-slate-500" };
 
-export function PrChecks({ checks, url }: { checks: PullRequestChecks | null; url: string }) {
+export function PrChecks({ checks, details, url }: { checks: PullRequestChecks | null; details: PullRequestCheckDetails | null; url: string }) {
   const total = checks ? Object.values(checks).reduce((sum, value) => sum + value, 0) : 0;
   const tone = checks?.failed ? "red" : checks?.pending ? "amber" : checks?.unknown || checks?.cancelled || !total ? "gray" : checks?.passed ? "green" : "gray";
   const summary = checks ? total ? Object.entries(checks).filter(([, value]) => value > 0).map(([key, value]) => `${value} ${checkLabels[key as keyof PullRequestChecks]}`).join(" · ") : "No checks reported for this commit." : "Check status unavailable.";
-  return <PrStatusHint content={<div className="space-y-1"><p className="font-semibold">Checks</p><p>{summary}</p><p className="text-xs opacity-70">GitHub enforces required checks before merging.</p></div>}>
-    <a href={`${url}/checks`} target="_blank" rel="noopener noreferrer" data-testid="linked-pr-checks" aria-label={`Checks: ${summary}`} className={cn(prStatusClass(tone), "outline-none focus-visible:ring-2 focus-visible:ring-slate-400")}>
-      Checks <span className="ml-0.5 flex h-1.5 w-12 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">{checks && total > 0 && Object.entries(checks).map(([key, value]) => value > 0 && <span key={key} className={checkColors[key as keyof PullRequestChecks]} style={{ width: `${value / total * 100}%` }} />)}</span>
-    </a>
-  </PrStatusHint>;
+  const labels: Record<string, string> = { SUCCESS: "Passed", FAILURE: "Failed", ERROR: "Error", IN_PROGRESS: "In progress", PENDING: "Pending", EXPECTED: "Expected", QUEUED: "Queued", WAITING: "Waiting", REQUESTED: "Requested", SKIPPED: "Skipped", NEUTRAL: "Neutral", CANCELLED: "Cancelled", TIMED_OUT: "Timed out", ACTION_REQUIRED: "Action required", STARTUP_FAILURE: "Startup failure", STALE: "Stale", COMPLETED: "Completed" };
+  const rank = { failed: 0, pending: 1, unknown: 2, cancelled: 3, passed: 4, skipped: 5 };
+  const items = [...(details?.items ?? [])].sort((a, b) => rank[a.category] - rank[b.category]);
+  return <HoverCard label={`Checks: ${summary}`} testId="linked-pr-checks" className={cn(prStatusClass(tone), "!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs")}
+    trigger={<>Checks <span className="ml-0.5 flex h-1.5 w-12 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">{checks && total > 0 && Object.entries(checks).map(([key, value]) => value > 0 && <span key={key} className={checkColors[key as keyof PullRequestChecks]} style={{ width: `${value / total * 100}%` }} />)}</span></>}>
+    <div className="shrink-0 border-b border-slate-100 px-4 py-3"><p className="font-semibold text-slate-900">Checks</p><p className="mt-1 text-xs text-slate-500">{summary}</p></div>
+    <div className="min-h-0 overflow-y-auto overscroll-contain p-2">
+      {!details && <p className="p-2 text-xs text-slate-500">Check details unavailable.</p>}
+      {details && !items.length && <p className="p-2 text-xs text-slate-500">No checks reported for this commit.</p>}
+      {items.map(item => {
+        const Icon = item.category === "passed" ? Check : item.category === "failed" ? X : item.category === "pending" ? Clock3 : Circle;
+        const content = <><Icon className={cn("mt-0.5 h-3.5 w-3.5 shrink-0", item.category === "passed" ? "text-emerald-600" : item.category === "failed" ? "text-red-600" : item.category === "pending" ? "text-amber-600" : "text-slate-400")} aria-hidden="true" /><span className="min-w-0 flex-1"><span className="block break-words font-medium text-slate-800">{item.name}</span><span className="mt-0.5 block text-xs text-slate-500">{labels[item.status] ?? item.status.replaceAll("_", " ").toLowerCase()}{item.app ? ` · ${item.app}` : ""}{item.required ? " · Required" : ""}</span>{item.description && <span className="mt-1 block break-words text-xs text-slate-500">{item.description}</span>}</span></>;
+        const row = "flex items-start gap-2 rounded-md p-2 text-left text-xs";
+        return item.url ? <a key={item.id} href={item.url} target="_blank" rel="noopener noreferrer" className={cn(row, "hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-400")}>{content}</a> : <div key={item.id} className={row}>{content}</div>;
+      })}
+    </div>
+    <div className="shrink-0 border-t border-slate-100 px-4 py-2 text-xs">{details?.truncated && <p className="mb-2 text-slate-500">Showing {items.length} of {details.total} checks.</p>}<a href={`${url}/checks`} target="_blank" rel="noopener noreferrer" className="font-medium text-slate-800 underline underline-offset-2">View all checks on GitHub</a></div>
+  </HoverCard>;
 }
 
 export function reviewStatus(decision: LinkedPullRequestReadiness["reviewDecision"] | undefined) {

@@ -82,7 +82,7 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     next();
   });
   registerFindingPrMergeRoute(app, { store,
-    readiness: async () => ({ state: "ready", pullRequestState: "open", diff: null, checks: null, reviewDecision: null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false }),
+    readiness: async () => ({ state: "ready", pullRequestState: "open", diff: null, checks: null, checkDetails: null, reviewDecision: null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false }),
     update: async (id, link, commit) => { calls++; assert.deepEqual([id, link, commit], [installation, url, sha]); return { status: "updating" }; },
     merge: async (id, link, commit) => {
     calls++;
@@ -258,5 +258,29 @@ test("readiness counts all check conclusions and legacy statuses without greenwa
     assert.deepEqual((await linkedPullRequestReadiness(config, installation, url, sha)).checks, { passed: 0, failed: 0, pending: 0, skipped: 0, cancelled: 0, unknown: 0 });
     github.state.readinessContexts = { totalCount: 0, checkRunCountsByState: [{ state: "SUCCESS", count: 1 }], statusContextCountsByState: [] };
     assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).checks, null);
+  } finally { restore(); }
+});
+
+test("readiness exposes named checks and legacy statuses with required flags and safe detail links", async () => {
+  const github = fakeMergeGitHub(), restore = github.install();
+  try {
+    github.state.readinessCheckNodes[1].status = "REQUESTED";
+    github.state.readinessCheckNodes[1].conclusion = null;
+    github.state.readinessCheckNodes[0].conclusion = "TIMED_OUT";
+    github.state.readinessCheckNodes[0].detailsUrl = "javascript:alert(1)";
+    const result = await linkedPullRequestReadiness(config, installation, url, sha);
+    assert.deepEqual(result.checkDetails?.items.map(item => [item.name, item.status, item.category, item.required, item.url]), [
+      ["Build and test", "TIMED_OUT", "failed", true, null], ["Lint", "REQUESTED", "pending", false, null],
+      ["Preview", "SUCCESS", "passed", false, "https://preview.example.test/"]
+    ]);
+    assert.equal(result.checkDetails?.items[0].app, "GitHub Actions");
+    assert.equal(result.checkDetails?.items[2].description, "Preview is ready");
+    assert.equal(result.checkDetails?.truncated, false);
+    github.state.readinessContexts!.totalCount = 140;
+    github.state.readinessMoreChecks = true;
+    const limited = (await linkedPullRequestReadiness(config, installation, url, sha)).checkDetails!;
+    assert.equal(limited.total, 140); assert.equal(limited.truncated, true); assert.equal(limited.items.length, 3);
+    github.state.readinessContexts = null;
+    assert.deepEqual((await linkedPullRequestReadiness(config, installation, url, sha)).checkDetails, { items: [], total: 0, truncated: false });
   } finally { restore(); }
 });

@@ -57,6 +57,12 @@ export function fakeMergeGitHub() {
     readinessBase: "c".repeat(40),
     readinessFiles: [{ path: "src/export.ts", additions: 4, deletions: 1 }],
     readinessTotalFiles: null as number | null,
+    readinessCheckNodes: [
+      { __typename: "CheckRun", id: "check-build", name: "Build and test", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/acme/portal/actions/runs/10", isRequired: true, checkSuite: { app: { name: "GitHub Actions" } } },
+      { __typename: "CheckRun", id: "check-lint", name: "Lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: null, isRequired: false, checkSuite: { app: null } },
+      { __typename: "StatusContext", id: "status-preview", context: "Preview", state: "SUCCESS", description: "Preview is ready", targetUrl: "https://preview.example.test", isRequired: false }
+    ] as Record<string, unknown>[],
+    readinessMoreChecks: false,
     readinessContexts: { totalCount: 3, checkRunCountsByState: [{ state: "SUCCESS", count: 2 }, { state: "NEUTRAL", count: 1 }], statusContextCountsByState: [] as { state: string; count: number }[] } as null | { totalCount: number; checkRunCountsByState: { state: string; count: number }[] | null; statusContextCountsByState: { state: string; count: number }[] | null },
     updateStatus: 202, updates: [] as Record<string, unknown>[],
     mergeStatus: 200,
@@ -73,7 +79,7 @@ export function fakeMergeGitHub() {
         baseRefOid: state.readinessBase,
         additions: state.readinessFiles.reduce((sum, file) => sum + file.additions, 0), deletions: state.readinessFiles.reduce((sum, file) => sum + file.deletions, 0), changedFiles: state.readinessTotalFiles ?? state.readinessFiles.length,
         files: { nodes: state.readinessFiles.slice(Number(variables.after ?? 0), Number(variables.after ?? 0) + 100), pageInfo: { hasNextPage: Number(variables.after ?? 0) + 100 < state.readinessFiles.length, endCursor: String(Number(variables.after ?? 0) + 100) } },
-        commits: { nodes: [{ commit: { oid: state.readinessHead ?? state.pr.head.sha, statusCheckRollup: state.readinessContexts ? { contexts: state.readinessContexts } : null } }] },
+        commits: { nodes: [{ commit: { oid: state.readinessHead ?? state.pr.head.sha, statusCheckRollup: state.readinessContexts ? { contexts: { ...state.readinessContexts, nodes: state.readinessCheckNodes, pageInfo: { hasNextPage: state.readinessMoreChecks } } } : null } }] },
         headRefOid: state.readinessHead ?? state.pr.head.sha, reviewDecision: state.reviewDecision,
         mergeStateStatus: ({ clean: "CLEAN", dirty: "DIRTY", behind: "BEHIND", blocked: "BLOCKED", unknown: "UNKNOWN" } as Record<string, string>)[state.pr.mergeable_state ?? "unknown"] ?? "UNSTABLE"
       } } });

@@ -7,8 +7,13 @@ import { withCatalogServer } from "../../server/src/catalog-api-self-check.js";
 
 const sha = "7b9a4c2e6d1f8a3b5c0d9e2f4a6b8c1d3e5f7a9b";
 const metadata = {
+  checkDetails: { total: 10, truncated: true, items: [
+    { id: "build", name: "Build and test", status: "SUCCESS", category: "passed", app: "GitHub Actions", required: true, description: null, url: "https://github.com/northstar-labs/portal/actions/runs/10" },
+    { id: "browser", name: "Browser tests", status: "IN_PROGRESS", category: "pending", app: "GitHub Actions", required: false, description: null, url: "https://github.com/northstar-labs/portal/actions/runs/11" },
+    { id: "preview", name: "Preview deployment", status: "NEUTRAL", category: "skipped", app: null, required: false, description: "Preview is not needed", url: null }
+  ] },
   pullRequestState: "open", diff: { implementation: { files: 23, additions: 452, deletions: 274 }, tests: { files: 17, additions: 630, deletions: 88 }, documentation: { files: 1, additions: 27, deletions: 0 } },
-  checks: { passed: 8, failed: 0, pending: 0, skipped: 1, cancelled: 0, unknown: 0 }
+  checks: { passed: 8, failed: 0, pending: 1, skipped: 1, cancelled: 0, unknown: 0 }
 };
 const ready = { ...metadata, state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
 const browserCoverage: unknown[] = [];
@@ -390,9 +395,20 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
       for (const text of ["Implementation 23", "Tests 17", "Documentation 1", "+630", "−88"]) await expect(diff).toContainText(text);
       await capturePrState(page, `${view.replaceAll("/", "-")}-diff-breakdown`);
       await page.getByTestId("linked-pr-checks").hover();
-      const checks = page.getByRole("tooltip").filter({ hasText: "8 passed" });
-      await expect(checks).toHaveCSS("opacity", "1");
+      const checks = page.getByRole("dialog", { name: /^Checks:/ });
+      await expect(checks).toBeVisible();
       await expect(checks).toContainText("1 skipped or neutral");
+      await expect(checks.getByRole("link", { name: /Build and test/ })).toHaveAttribute("href", "https://github.com/northstar-labs/portal/actions/runs/10");
+      await expect(checks).toContainText("In progress · GitHub Actions");
+      await expect(checks).toContainText("Preview is not needed");
+      await expect(checks).toContainText("Showing 3 of 10 checks.");
+      await checks.getByRole("link", { name: /Build and test/ }).hover();
+      await expect(checks).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(checks).toBeHidden();
+      await page.getByTestId("linked-pr-checks").focus();
+      await page.getByTestId("linked-pr-checks").click();
+      await expect(checks).toBeVisible();
       await capturePrState(page, `${view.replaceAll("/", "-")}-checks-breakdown`);
       for (const [state, pullRequestState] of [["draft", "draft"], ["closed", "closed"], ["merged", "merged"]] as const) {
         status = { ...ready, state, pullRequestState, canMerge: false };
@@ -405,12 +421,18 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
       await page.reload();
       await expect(page.getByTestId("linked-pr-checks")).toHaveAccessibleName(/2 cancelled · 1 unknown or stale/);
       await expect(page.getByTestId("linked-pr-checks")).toHaveClass(/text-slate-500/);
+      status = { ...ready };
+      await page.reload();
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByTestId("linked-pr-diff").focus();
       await expect(diff).toHaveCSS("opacity", "1");
       const bounds = await diff.boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 390, "the complete hover breakdown fits the phone viewport");
       await capturePrState(page, `${view.replaceAll("/", "-")}-phone-diff`);
+      await page.getByTestId("linked-pr-checks").click();
+      await expect(checks).toBeVisible();
+      const checkBounds = await checks.boundingBox();
+      assert.ok(checkBounds && checkBounds.x >= 0 && checkBounds.x + checkBounds.width <= 390 && checkBounds.y >= 0 && checkBounds.y + checkBounds.height <= 844, "the checks card fits the phone viewport");
       await page.setViewportSize({ width: 1440, height: 900 });
     }
   });

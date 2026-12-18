@@ -1,5 +1,5 @@
 import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
-import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestDiff } from "../../shared/types.js";
+import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestCheckDetails, PullRequestDiff } from "../../shared/types.js";
 import { z } from "zod";
 import { DEFAULT_CHANGED_FILE_RULES } from "./changed-file-taxonomy.js";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
@@ -310,6 +310,12 @@ async function linkedPullRequestClient(config: GitHubAppConfig, installationId: 
 
 const count = z.number().int().nonnegative();
 const stateCounts = z.array(z.object({ state: z.string(), count })).nullable();
+const checkContextSchema = z.discriminatedUnion("__typename", [
+  z.object({ __typename: z.literal("CheckRun"), id: z.string(), name: z.string(), status: z.string(), conclusion: z.string().nullable(),
+    detailsUrl: z.string().nullable(), isRequired: z.boolean(), checkSuite: z.object({ app: z.object({ name: z.string() }).nullable() }) }),
+  z.object({ __typename: z.literal("StatusContext"), id: z.string(), context: z.string(), state: z.string(),
+    description: z.string().nullable(), targetUrl: z.string().nullable(), isRequired: z.boolean() })
+]);
 const readinessNodeSchema = z.object({ node: z.object({
   headRefOid: sha, baseRefOid: sha,
   reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(), mergeStateStatus: z.string(),
@@ -317,36 +323,65 @@ const readinessNodeSchema = z.object({ node: z.object({
   files: z.object({ nodes: z.array(z.object({ path: z.string(), additions: count, deletions: count })),
     pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }) }).nullable(),
   commits: z.object({ nodes: z.array(z.object({ commit: z.object({ oid: sha, statusCheckRollup: z.object({ contexts: z.object({
-    totalCount: count, checkRunCountsByState: stateCounts, statusContextCountsByState: stateCounts
+    totalCount: count, checkRunCountsByState: stateCounts, statusContextCountsByState: stateCounts,
+    nodes: z.array(checkContextSchema), pageInfo: z.object({ hasNextPage: z.boolean() })
   }) }).nullable() }) })) })
 }) });
 const readinessQuery = `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest {
   headRefOid baseRefOid reviewDecision mergeStateStatus additions deletions changedFiles
   files(first: 100, after: $after) { nodes { path additions deletions } pageInfo { hasNextPage endCursor } }
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 1) {
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
     totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+    pageInfo { hasNextPage }
+    nodes { __typename
+      ... on CheckRun { id name status conclusion detailsUrl isRequired(pullRequestId: $id) checkSuite { app { name } } }
+      ... on StatusContext { id context state description targetUrl isRequired(pullRequestId: $id) }
+    }
   } } } } }
 } } }`;
 type ReadinessNode = z.infer<typeof readinessNodeSchema>["node"];
+type CheckContexts = NonNullable<ReadinessNode["commits"]["nodes"][number]["commit"]["statusCheckRollup"]>["contexts"];
 
 /** Aggregate all contexts, including legacy statuses, without truncating the check bar at 100 checks. */
-function pullRequestChecks(node: ReadinessNode): PullRequestChecks | null {
-  const commit = node.commits.nodes[0]?.commit;
-  if (!commit || commit.oid !== node.headRefOid) return null;
-  const contexts = commit.statusCheckRollup?.contexts;
+function pullRequestChecks(contexts: CheckContexts | null): PullRequestChecks | null {
   const result: PullRequestChecks = { passed: 0, failed: 0, pending: 0, skipped: 0, cancelled: 0, unknown: 0 };
   if (!contexts) return result;
   for (const entry of [...(contexts.checkRunCountsByState ?? []), ...(contexts.statusContextCountsByState ?? [])]) {
-    const key = entry.state === "SUCCESS" ? "passed"
-      : ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(entry.state) ? "failed"
-      : ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING"].includes(entry.state) ? "pending"
-      : ["NEUTRAL", "SKIPPED"].includes(entry.state) ? "skipped" : entry.state === "CANCELLED" ? "cancelled" : "unknown";
+    const key = checkCategory(entry.state);
     result[key] += entry.count;
   }
   const counted = Object.values(result).reduce((sum, value) => sum + value, 0);
   if (counted > contexts.totalCount) return null;
   result.unknown += contexts.totalCount - counted;
   return result;
+}
+
+/** Both the complete bar and individual rows interpret GitHub states identically. */
+function checkCategory(state: string): keyof PullRequestChecks {
+  return state === "SUCCESS" ? "passed"
+    : ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(state) ? "failed"
+    : ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(state) ? "pending"
+    : ["NEUTRAL", "SKIPPED"].includes(state) ? "skipped" : state === "CANCELLED" ? "cancelled" : "unknown";
+}
+
+/** Provider URLs may point to an external CI service, but never executable or non-web schemes. */
+function checkDetailsUrl(value: string | null): string | null {
+  if (!value) return null;
+  try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : null; } catch { return null; }
+}
+
+/** Preserve individual statuses, including legacy commit statuses, while disclosing the bounded list. */
+function pullRequestCheckDetails(contexts: CheckContexts | null): PullRequestCheckDetails | null {
+  if (!contexts) return { items: [], total: 0, truncated: false };
+  if (contexts.nodes.length > contexts.totalCount) return null;
+  return { total: contexts.totalCount, truncated: contexts.pageInfo.hasNextPage || contexts.totalCount > contexts.nodes.length,
+    items: contexts.nodes.map(context => {
+      const run = context.__typename === "CheckRun";
+      const status = run ? context.conclusion ?? context.status : context.state;
+      return { id: context.id, name: run ? context.name : context.context, status, category: checkCategory(status),
+        url: checkDetailsUrl(run ? context.detailsUrl : context.targetUrl), required: context.isRequired,
+        app: run ? context.checkSuite.app?.name ?? null : null, description: run ? null : context.description?.slice(0, 500) ?? null };
+    }) };
 }
 
 /** Path classification is owned here, never inferred by the UI. Non-test/docs files count as implementation. */
@@ -387,10 +422,13 @@ export async function linkedPullRequestReadiness(config: GitHubAppConfig, instal
   }
   const totals = Object.values(diff).reduce((sum, stat) => ({ files: sum.files + stat.files, additions: sum.additions + stat.additions, deletions: sum.deletions + stat.deletions }), { files: 0, additions: 0, deletions: 0 });
   const pullRequestState = details.merged ? "merged" : details.state === "closed" ? "closed" : details.draft ? "draft" : "open";
+  const checkCommit = node.commits.nodes[0]?.commit;
+  const checksMatchHead = checkCommit?.oid === node.headRefOid;
+  const contexts = checkCommit?.statusCheckRollup?.contexts ?? null;
   const result: LinkedPullRequestReadiness = {
     pullRequestState,
     diff: complete && totals.files === node.changedFiles && totals.additions === node.additions && totals.deletions === node.deletions ? diff : null,
-    checks: pullRequestChecks(node),
+    checks: checksMatchHead ? pullRequestChecks(contexts) : null, checkDetails: checksMatchHead ? pullRequestCheckDetails(contexts) : null,
     state: pullRequestState === "open" ? "checking" : pullRequestState,
     reviewDecision: node.reviewDecision, headSha: details.head.sha, baseBranch: details.base.ref,
     linkedHeadMatches: details.head.sha === linkedSha, canMerge: false, canUpdate: false

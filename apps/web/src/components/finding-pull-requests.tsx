@@ -150,7 +150,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     </a>
     <PrState state={current?.pullRequestState ?? null} loading={!readiness && loading} />
     <PrDiff diff={current?.diff ?? null} url={identity?.url ?? url} />
-    <PrChecks checks={current?.checks ?? null} url={identity?.url ?? url} />
+    <PrChecks checks={current?.checks ?? null} details={current?.checkDetails ?? null} url={identity?.url ?? url} />
     <PrStatusHint content={mergeDetail}>
       {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)}`} data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || busy} onClick={openConfirmation}>
         <PrMergeIcon tone={mergeTone} />Merge
