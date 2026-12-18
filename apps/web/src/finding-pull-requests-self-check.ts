@@ -18,11 +18,18 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
-      let calls = 0, refuse = false, delayed = true;
+      let calls = 0, refuse = false, delayed = true, updateCalls = 0;
+      let readiness = { state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
       let release: (() => void) | undefined;
       let started: (() => void) | undefined;
       const pending = new Promise<void>(resolve => { started = resolve; });
       await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
+      await page.route("**/pull-request-readiness", route => route.fulfill({ json: readiness }));
+      await page.route("**/update-pull-request", async route => {
+        updateCalls++;
+        assert.equal(route.request().postDataJSON().expectedHeadSha, readiness.headSha);
+        await route.fulfill({ status: 202, json: { status: "updating" } });
+      });
       await page.route("**/merge-pull-request", async route => {
         calls++;
         assert.equal(route.request().postDataJSON().expectedHeadSha, sha);
@@ -70,6 +77,34 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       await page.goto(`${base}/findings/2`);
       await expect(page.getByRole("link", { name: "northstar-labs/portal PR 2", exact: true })).toBeVisible();
       await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
+      await page.unroute("**/api/session");
+      for (const view of ["findings", "next/findings"]) {
+        for (const [state, review, text] of [
+          ["blocked", "REVIEW_REQUIRED", "Approval required"], ["blocked", "CHANGES_REQUESTED", "Changes requested"],
+          ["conflicts", null, "Merge conflicts"], ["checks_not_passing", null, "Checks not passing"], ["checking", null, "Checking mergeability"]
+        ] as const) {
+          readiness = { ...readiness, state, reviewDecision: review, canMerge: false };
+          await page.goto(`${base}/${view}/1`);
+          await expect(page.getByTestId("linked-pr-controls")).toContainText(text);
+          await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
+          await expect(page.getByTestId("update-linked-pr")).toHaveCount(0);
+        }
+        readiness = { ...readiness, state: "behind", reviewDecision: "REVIEW_REQUIRED", canUpdate: true };
+        await page.goto(`${base}/${view}/1`);
+        await page.getByTestId("update-linked-pr").click();
+        await expect(page.getByRole("dialog")).toContainText("Link and verify the new commit");
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await page.getByTestId("update-linked-pr").click();
+        await page.getByTestId("confirm-update-linked-pr").click();
+        await expect(page.getByTestId("linked-pr-controls")).toContainText("GitHub accepted the branch update");
+        await expect(page.getByTestId("update-linked-pr")).toBeDisabled();
+        readiness = { ...readiness, state: "ready", reviewDecision: null, canUpdate: false, linkedHeadMatches: false, headSha: "b".repeat(40) };
+        await page.getByTestId("refresh-linked-pr").click();
+        await expect(page.getByTestId("linked-pr-controls")).toContainText("Verification required");
+        await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
+        readiness = { ...readiness, linkedHeadMatches: true, canMerge: true, headSha: sha };
+      }
+      assert.equal(updateCalls, 2);
     } finally { await browser.close(); }
   }, false, true);
 });

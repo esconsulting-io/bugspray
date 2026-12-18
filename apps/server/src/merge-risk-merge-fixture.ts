@@ -52,6 +52,9 @@ export function fakeMergeGitHub() {
     tokenStatus: 201,
     /** GraphQL errors to answer the next enable mutation with, and the HTTP status. */
     enableErrors: [] as { type?: string; message: string }[], graphqlStatus: 200,
+    reviewDecision: null as "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null,
+    readinessHead: null as string | null,
+    updateStatus: 202, updates: [] as Record<string, unknown>[],
     mergeStatus: 200,
     calls: [] as string[], tokens: [] as Record<string, unknown>[], graphql: [] as { query: string; variables: Record<string, unknown> }[], merges: [] as Record<string, unknown>[]
   };
@@ -62,6 +65,10 @@ export function fakeMergeGitHub() {
       const query = String(body?.query), variables = (body?.variables ?? {}) as Record<string, unknown>;
       state.graphql.push({ query, variables });
       if (state.graphqlStatus !== 200) return Response.json({ message: "Resource not accessible by integration" }, { status: state.graphqlStatus });
+      if (query.includes("reviewDecision")) return Response.json({ data: { node: {
+        headRefOid: state.readinessHead ?? state.pr.head.sha, reviewDecision: state.reviewDecision,
+        mergeStateStatus: ({ clean: "CLEAN", dirty: "DIRTY", behind: "BEHIND", blocked: "BLOCKED", unknown: "UNKNOWN" } as Record<string, string>)[state.pr.mergeable_state ?? "unknown"] ?? "UNSTABLE"
+      } } });
       if (query.includes("enablePullRequestAutoMerge")) {
         if (state.enableErrors.length) return Response.json({ data: { enablePullRequestAutoMerge: null }, errors: state.enableErrors });
         if (variables.id !== state.pr.node_id || variables.head !== state.pr.head.sha) return Response.json({ data: null, errors: [{ message: "Head sha didn't match expected head sha" }] });
@@ -85,6 +92,14 @@ export function fakeMergeGitHub() {
     }
     const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(path);
     if (collaborator) return Response.json({ permission: state.permissions[decodeURIComponent(collaborator[1])] ?? "none" });
+    if (path === "/pulls/42/update-branch" && method === "PUT") {
+      state.updates.push(body ?? {});
+      if (state.updateStatus !== 202) return Response.json({ message: "refused" }, { status: state.updateStatus });
+      if (body?.expected_head_sha !== state.pr.head.sha) return Response.json({ message: "Head changed" }, { status: 422 });
+      state.pr.head.sha = "f".repeat(40);
+      state.pr.mergeable_state = "blocked";
+      return Response.json({ message: "Updating pull request branch." }, { status: 202 });
+    }
     if (path === "/pulls/42/merge" && method === "PUT") {
       state.merges.push(body ?? {});
       if (state.mergeStatus !== 200) return Response.json({ message: "refused" }, { status: state.mergeStatus });

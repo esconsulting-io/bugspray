@@ -10,7 +10,7 @@ import { brokerCurrentRequest, brokerDispatchRegistered, brokerPublishRegistered
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
 import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
-import { directMergeRiskMergeActions, mergeLinkedPullRequest, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
+import { directMergeRiskMergeActions, mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
 import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
 import { designRuleManifestSchema } from "../apps/shared/design-rules.js";
@@ -198,7 +198,9 @@ export default {
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
-        if (url.pathname === "/internal/github/pull-request/merge") return await githubManualMerge(env, tenant, body);
+        if (url.pathname === "/internal/github/pull-request/merge") return await githubManualMerge(env, tenant, body, "merge");
+        if (url.pathname === "/internal/github/pull-request/update") return await githubManualMerge(env, tenant, body, "update");
+        if (url.pathname === "/internal/github/pull-request/readiness") return await githubManualMerge(env, tenant, body, "readiness");
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
         if (url.pathname === "/internal/github/preflight-drift") {
           const installation = await tenantInstallation(env, tenant.id, body.installationId);
@@ -643,7 +645,7 @@ async function githubIssueUpdate(env: BrokerBindings, tenant: BrokerTenant, body
 }
 
 /** Explicit administrator merges use only an installation owned by the authenticated tenant. */
-async function githubManualMerge(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+async function githubManualMerge(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>, operation: "merge" | "update" | "readiness") {
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
   const parsed = z.object({
     pullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/)
@@ -652,11 +654,13 @@ async function githubManualMerge(env: BrokerBindings, tenant: BrokerTenant, body
   const { pullRequestUrl, expectedHeadSha } = parsed.data;
   const target = `${pullRequestUrl}@${expectedHeadSha}`;
   try {
-    const result = await mergeLinkedPullRequest(githubConfig(env), installationId, pullRequestUrl, expectedHeadSha);
-    await auditBestEffort(env, tenant.id, "MERGE_LINKED_PULL_REQUEST", target, 200);
-    return json(result);
+    const action = operation === "merge" ? mergeLinkedPullRequest : operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
+    const result = await action(githubConfig(env), installationId, pullRequestUrl, expectedHeadSha);
+    const status = operation === "update" ? 202 : 200;
+    if (operation !== "readiness") await auditBestEffort(env, tenant.id, operation === "merge" ? "MERGE_LINKED_PULL_REQUEST" : "UPDATE_LINKED_PULL_REQUEST", target, status);
+    return json(result, status);
   } catch (error) {
-    await auditBestEffort(env, tenant.id, "MERGE_LINKED_PULL_REQUEST", target, 409);
+    if (operation !== "readiness") await auditBestEffort(env, tenant.id, operation === "merge" ? "MERGE_LINKED_PULL_REQUEST" : "UPDATE_LINKED_PULL_REQUEST", target, 409);
     throw error;
   }
 }

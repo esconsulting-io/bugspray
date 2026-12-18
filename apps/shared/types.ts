@@ -122,6 +122,17 @@ export type GitHubIssueLink = {
 
 export type GitHubPullRequestStatus = "draft" | "open" | "closed" | "merged";
 
+/** GitHub owns eligibility; linked verification remains bound to its original commit after branch updates. */
+export interface LinkedPullRequestReadiness {
+  state: "ready" | "behind" | "conflicts" | "blocked" | "checks_not_passing" | "checking" | "draft" | "closed" | "merged" | "unprotected";
+  reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  headSha: string;
+  baseBranch: string;
+  linkedHeadMatches: boolean;
+  canMerge: boolean;
+  canUpdate: boolean;
+}
+
 export type GitHubRepository = {
   id: number;
   fullName: string;

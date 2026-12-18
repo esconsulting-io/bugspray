@@ -9,7 +9,7 @@ test("manual merge broker enforces tenant installation ownership and audits succ
   const github = fakeMergeGitHub(), restore = github.install();
   const target = { pullRequestUrl: `https://github.com/${repository.fullName}/pull/42`, expectedHeadSha: sha };
   try {
-    assert.equal((await call("pull-request/merge", null, "other", target)).status, 403);
+    for (const operation of ["merge", "update", "readiness"]) assert.equal((await call(`pull-request/${operation}`, null, "other", target)).status, 403);
     assert.equal(github.state.calls.length, 0);
     assert.equal((await call("pull-request/merge", null, "esconsulting", { ...target, expectedHeadSha: "invalid" })).status, 400);
     assert.equal(github.state.calls.length, 0);
@@ -18,6 +18,12 @@ test("manual merge broker enforces tenant installation ownership and audits succ
     assert.equal(github.state.merges.length, 0);
     github.state.pr.head.sha = sha;
     assert.deepEqual(await call("pull-request/merge", null, "esconsulting", target), { status: 200, body: { status: "merged" } });
-    assert.deepEqual(database.prepare("SELECT status FROM broker_audit_events WHERE action='MERGE_LINKED_PULL_REQUEST' ORDER BY rowid").all().map(row => row.status), [409, 200]);
+    github.state.pr.merged = false; github.state.pr.state = "open"; github.state.pr.mergeable_state = "behind";
+    const readiness = await call("pull-request/readiness", null, "esconsulting", target);
+    assert.equal(readiness.body.canUpdate, true);
+    assert.deepEqual(await call("pull-request/update", null, "esconsulting", target), { status: 202, body: { status: "updating" } });
+    assert.equal((await call("pull-request/merge", null, "esconsulting", target)).body.error, "auto_merge_head_moved");
+    assert.equal(database.prepare("SELECT status FROM broker_audit_events WHERE action='UPDATE_LINKED_PULL_REQUEST'").get()?.status, 202);
+    assert.deepEqual(database.prepare("SELECT status FROM broker_audit_events WHERE action='MERGE_LINKED_PULL_REQUEST' ORDER BY rowid").all().map(row => row.status), [409, 200, 409]);
   } finally { restore(); database.close(); }
 });

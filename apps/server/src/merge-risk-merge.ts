@@ -1,4 +1,5 @@
 import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
+import type { LinkedPullRequestReadiness } from "../../shared/types.js";
 import { z } from "zod";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
 import { createInstallationToken, lookupGitHubRepository, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
@@ -284,17 +285,63 @@ export function directMergeRiskMergeActions(config: GitHubAppConfig, installatio
  * use the risk threshold. It shares the protected-branch, clean-state and atomic SHA checks.
  */
 export async function mergeLinkedPullRequest(config: GitHubAppConfig, installationId: number, pullRequestUrl: string, candidate: string) {
-  const identity = githubPullRequestIdentity(pullRequestUrl);
-  if (!identity || !sha.safeParse(candidate).success) fail("manual_merge_invalid_link");
-  const repository = await lookupGitHubRepository(config, installationId, identity!.repository);
-  const pr = identity!.number;
-  const client = await mergeClient(config, installationId, repository, { contents: "write", pull_requests: "read" }, AbortSignal.timeout(30_000));
-  const details = prSchema.parse(await client.json(`/pulls/${pr}`));
-  if (details.number !== pr || details.base.repo.id !== repository.id) fail("manual_merge_pr_mismatch");
+  if (!sha.safeParse(candidate).success) fail("manual_merge_invalid_link");
+  const { client, details } = await linkedPullRequestClient(config, installationId, pullRequestUrl, { contents: "write", pull_requests: "read" });
+  const pr = details.number;
   if (details.head.sha !== candidate) fail("auto_merge_head_moved");
   if (details.merged) return { status: "merged" as const };
   if (details.state !== "open") fail("auto_merge_pr_not_open");
   if (details.draft) fail("auto_merge_pr_draft");
   await mergeNow(client, pr, candidate, details.base.ref);
   return { status: "merged" as const };
+}
+
+/** Resolve only a persisted GitHub link in the tenant's installation, using a repository-scoped token. */
+async function linkedPullRequestClient(config: GitHubAppConfig, installationId: number, url: string, permissions: Record<string, "read" | "write">) {
+  const identity = githubPullRequestIdentity(url);
+  if (!identity) fail("manual_merge_invalid_link");
+  const repository = await lookupGitHubRepository(config, installationId, identity!.repository);
+  const client = await mergeClient(config, installationId, repository, permissions, AbortSignal.timeout(30_000));
+  const details = prSchema.parse(await client.json(`/pulls/${identity!.number}`));
+  if (details.number !== identity!.number || details.base.repo.id !== repository.id) fail("manual_merge_pr_mismatch");
+  return { client, details, repository };
+}
+
+/** Read GitHub's aggregate review decision instead of inferring approval requirements from individual reviews. */
+export async function linkedPullRequestReadiness(config: GitHubAppConfig, installationId: number, url: string, linkedSha: string): Promise<LinkedPullRequestReadiness> {
+  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "read", pull_requests: "read" });
+  const result: LinkedPullRequestReadiness = {
+    state: details.merged ? "merged" : details.state === "closed" ? "closed" : details.draft ? "draft" : "checking",
+    reviewDecision: null, headSha: details.head.sha, baseBranch: details.base.ref,
+    linkedHeadMatches: details.head.sha === linkedSha, canMerge: false, canUpdate: false
+  };
+  if (["merged", "closed", "draft"].includes(result.state)) return result;
+  const response = await client.graphql("query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid reviewDecision mergeStateStatus } } }", { id: details.node_id });
+  if (response.status !== 200 || response.errors.length) fail(response.status === 403 ? AUTO_MERGE_PERMISSION_MISSING : "manual_pr_readiness_unavailable");
+  const node = z.object({ node: z.object({ headRefOid: sha, reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(), mergeStateStatus: z.string() }) }).parse(response.data).node;
+  // REST and GraphQL must describe the same commit. Never combine eligibility from different heads.
+  if (node.headRefOid !== details.head.sha) fail("auto_merge_head_moved");
+  result.reviewDecision = node.reviewDecision;
+  result.state = node.mergeStateStatus === "CLEAN" ? "ready" : node.mergeStateStatus === "BEHIND" ? "behind"
+    : node.mergeStateStatus === "DIRTY" ? "conflicts" : node.mergeStateStatus === "UNSTABLE" ? "checks_not_passing" : node.mergeStateStatus === "UNKNOWN" ? "checking" : "blocked";
+  result.canUpdate = result.state === "behind" && details.head.repo?.id === details.base.repo.id;
+  if (result.state === "ready" && !await requiresStatusChecks(client, details.base.ref)) result.state = "unprotected";
+  result.canMerge = result.state === "ready" && result.linkedHeadMatches && !["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(node.reviewDecision ?? "");
+  return result;
+}
+
+/** Queue GitHub's merge of the base into the PR branch. Acceptance is asynchronous, never a completed update. */
+export async function updateLinkedPullRequestBranch(config: GitHubAppConfig, installationId: number, url: string, expectedHeadSha: string) {
+  if (!sha.safeParse(expectedHeadSha).success) fail("manual_merge_invalid_link");
+  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "write", pull_requests: "write" });
+  if (details.head.sha !== expectedHeadSha) fail("auto_merge_head_moved");
+  if (details.state !== "open" || details.merged) fail("auto_merge_pr_not_open");
+  // The scoped token cannot write a fork's contents. Do not broaden the installation token to do so.
+  if (details.head.repo?.id !== details.base.repo.id) fail("manual_update_fork");
+  if (await mergeableState(client, details.number, expectedHeadSha) !== "behind") fail("manual_update_not_behind");
+  const { status } = await client.rest(`/pulls/${details.number}/update-branch`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_head_sha: expectedHeadSha })
+  });
+  if (status === 202) return { status: "updating" as const };
+  return fail(status === 401 || status === 403 ? AUTO_MERGE_PERMISSION_MISSING : status === 422 ? "manual_update_rejected" : `manual_update_http_${status}`);
 }

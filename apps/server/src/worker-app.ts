@@ -1,5 +1,5 @@
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
-import { mergeLinkedPullRequest } from "./merge-risk-merge.js";
+import { mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
 import { registerApiMiddleware } from "./api-middleware.js";
 import { resumeSchema, resumeStatement } from "./preflight-drift.js";
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
@@ -4885,16 +4885,20 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     res.json(reproRun);
   }));
 
+  const linkedPrOperation = async (operation: "merge" | "update" | "readiness", installationId: number, pullRequestUrl: string, expectedHeadSha: string) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (broker) return brokerRequest(broker, `/internal/github/pull-request/${operation}`, env.BUGSPRAY_TENANT_ID,
+      { installationId, pullRequestUrl, expectedHeadSha });
+    const config = githubAppConfig(env);
+    if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
+    const action = operation === "merge" ? mergeLinkedPullRequest : operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
+    return action(config, installationId, pullRequestUrl, expectedHeadSha);
+  };
   registerFindingPrMergeRoute(app, {
     store: createD1SuiteRegistryStore(env.DB),
-    merge: async (installationId, pullRequestUrl, expectedHeadSha) => {
-      const broker = await readIntegrationBrokerConfig(env);
-      if (broker) return brokerRequest<{ status: "merged" }>(broker, "/internal/github/pull-request/merge", env.BUGSPRAY_TENANT_ID,
-        { installationId, pullRequestUrl, expectedHeadSha });
-      const config = githubAppConfig(env);
-      if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
-      return mergeLinkedPullRequest(config, installationId, pullRequestUrl, expectedHeadSha);
-    }
+    merge: async (...args) => await linkedPrOperation("merge", ...args) as { status: "merged" },
+    update: async (...args) => await linkedPrOperation("update", ...args) as { status: "updating" },
+    readiness: async (...args) => await linkedPrOperation("readiness", ...args) as import("../../shared/types.js").LinkedPullRequestReadiness
   });
 
   app.get("/api/repro-runs/:id/pull-request-status", asyncRoute(async (req, res) => {
