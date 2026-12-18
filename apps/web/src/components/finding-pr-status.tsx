@@ -48,7 +48,7 @@ export function PrDiff({ diff, url }: { diff: PullRequestDiff | null; url: strin
     <table className="w-full text-left tabular-nums"><tbody>{Object.entries(labels).map(([key, label]) => {
       const stat = diff[key as keyof PullRequestDiff];
       return <tr key={key}><th className="py-1 pr-4 font-normal">{label} <span className="text-slate-400">{stat.files}</span></th><td className="pr-2 text-right text-emerald-600">+{stat.additions.toLocaleString()}</td><td className="text-right text-red-600">−{stat.deletions.toLocaleString()}</td></tr>;
-    })}</tbody></table><p className="border-t border-slate-200 pt-2 text-slate-500">Inline count excludes tests and docs. Classified by file path.</p>
+    })}</tbody></table>
   </div> : "Diff unavailable. Open GitHub to inspect the changes.";
   return <PrStatusHint content={content}><a data-testid="linked-pr-diff" href={`${url}/files`} target="_blank" rel="noopener noreferrer" aria-label="View diff and file breakdown" className="inline-flex items-center gap-1 rounded px-0.5 text-[11px] font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
     {diff ? <><span className="text-emerald-600">+{diff.implementation.additions.toLocaleString()}</span><span className="text-red-600">−{diff.implementation.deletions.toLocaleString()}</span></> : <span className="text-slate-400">Diff unavailable</span>}
