@@ -471,6 +471,10 @@ pre {
 }
 
 /* Rich PR metadata shares the standard tooltip behavior with a readable light surface. */
+.linked-pr-tooltip:not(:hover):not(:has(:focus-visible)) > .afui-design-tooltip__content {
+  opacity: 0;
+}
+
 .linked-pr-tooltip[data-placement="bottom"] > .afui-design-tooltip__content {
   position: fixed;
   right: auto;
