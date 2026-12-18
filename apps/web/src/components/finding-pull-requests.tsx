@@ -1,3 +1,4 @@
+import { githubPullRequestIdentity } from "@shared/github-pull-request";
 import { AFModal } from "@useagentflow/ui/react/primitives";
 import type { GitHubPullRequestStatus, ReproRun } from "@shared/types";
 import { ExternalLink, GitMerge } from "lucide-react";
@@ -9,7 +10,7 @@ import { Badge, Button } from "./ui";
 export function FindingPullRequests({ runs, canMerge, onMerged }: { runs: ReproRun[]; canMerge: boolean; onMerged?: () => void }) {
   const latest = new Map<string, ReproRun>();
   for (const run of [...runs].sort((a, b) => Date.parse(a.queuedAt) - Date.parse(b.queuedAt))) {
-    if (run.verificationPullRequestUrl) latest.set(run.verificationPullRequestUrl, run);
+    if (run.verificationPullRequestUrl) latest.set(githubPullRequestIdentity(run.verificationPullRequestUrl)?.url ?? run.verificationPullRequestUrl, run);
   }
   return <div className="flex flex-wrap items-center gap-3">
     {[...latest.values()].map(run => <LinkedPullRequest key={`${run.id}:${run.verificationPullRequestUrl}:${run.verificationCommitSha}`} run={run} canMerge={canMerge} onMerged={onMerged} />)}
@@ -26,8 +27,8 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const pending = useRef(false);
   const mounted = useRef(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)\/?$/.exec(url);
-  const label = match ? `${match[1]} PR ${match[2]}` : url;
+  const identity = githubPullRequestIdentity(url);
+  const label = identity ? `${identity.repository} PR ${identity.number}` : url;
 
   useEffect(() => {
     mounted.current = true;
@@ -61,7 +62,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
       {label}<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
     </a>
     {status && <Badge>{status[0]!.toUpperCase()}{status.slice(1)}</Badge>}
-    {canMerge && match && sha && status === "open" && <Button variant="secondary" data-testid="merge-linked-pr" onClick={() => { setError(""); setConfirming(true); }}>
+    {canMerge && identity && sha && status === "open" && <Button variant="secondary" data-testid="merge-linked-pr" onClick={() => { setError(""); setConfirming(true); }}>
       <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />Merge PR
     </Button>}
     {!confirming && error && <span role="alert" className="text-red-700">{error}</span>}

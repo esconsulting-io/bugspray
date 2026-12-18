@@ -1,0 +1,12 @@
+/** Resolve a GitHub PR, including links to its files or discussion, without trusting the URL as an API endpoint. */
+export function githubPullRequestIdentity(value: string) {
+  if (!URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.host !== "github.com" || url.username || url.password) return null;
+  const match = /^\/([A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)(?:\/|$)/.exec(url.pathname);
+  if (!match) return null;
+  const number = Number(match[2]);
+  if (!Number.isSafeInteger(number)) return null;
+  const repository = match[1]!;
+  return { repository, number, url: `https://github.com/${repository}/pull/${number}` };
+}

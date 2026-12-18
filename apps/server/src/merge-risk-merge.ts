@@ -1,3 +1,4 @@
+import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
 import { z } from "zod";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
 import { createInstallationToken, lookupGitHubRepository, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
@@ -283,14 +284,10 @@ export function directMergeRiskMergeActions(config: GitHubAppConfig, installatio
  * use the risk threshold. It shares the protected-branch, clean-state and atomic SHA checks.
  */
 export async function mergeLinkedPullRequest(config: GitHubAppConfig, installationId: number, pullRequestUrl: string, candidate: string) {
-  if (!URL.canParse(pullRequestUrl)) fail("manual_merge_invalid_link");
-  const url = new URL(pullRequestUrl);
-  const match = url.protocol === "https:" && url.host === "github.com" && !url.username && !url.password
-    ? /^\/([A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url.pathname) : null;
-  if (!match || url.search || url.hash || !sha.safeParse(candidate).success) fail("manual_merge_invalid_link");
-  const repository = await lookupGitHubRepository(config, installationId, match![1]!);
-  const pr = Number(match![2]);
-  if (!Number.isSafeInteger(pr)) fail("manual_merge_invalid_link");
+  const identity = githubPullRequestIdentity(pullRequestUrl);
+  if (!identity || !sha.safeParse(candidate).success) fail("manual_merge_invalid_link");
+  const repository = await lookupGitHubRepository(config, installationId, identity!.repository);
+  const pr = identity!.number;
   const client = await mergeClient(config, installationId, repository, { contents: "write", pull_requests: "read" }, AbortSignal.timeout(30_000));
   const details = prSchema.parse(await client.json(`/pulls/${pr}`));
   if (details.number !== pr || details.base.repo.id !== repository.id) fail("manual_merge_pr_mismatch");

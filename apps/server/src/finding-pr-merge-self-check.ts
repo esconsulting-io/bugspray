@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
 import express from "express";
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
 import { mergeLinkedPullRequest } from "./merge-risk-merge.js";
@@ -55,7 +56,7 @@ for (const [label, change, error] of refusals) test(`manual merge refuses ${labe
 test("manual merge refuses non-GitHub URLs and repositories outside the installation", async () => {
   const github = fakeMergeGitHub(), restore = github.install();
   try {
-    for (const link of [url.replace("https:", "http:"), url.replace("github.com", "github.com.evil.test"), `${url}?next=evil`, `${url}#fragment`]) {
+    for (const link of [url.replace("https:", "http:"), url.replace("github.com", "github.com.evil.test"), "not a URL", url.replace("/42", "/9007199254740992")]) {
       await assert.rejects(mergeLinkedPullRequest(config, installation, link, sha), { message: "manual_merge_invalid_link" });
     }
     assert.equal(github.state.calls.length, 0);
@@ -122,4 +123,13 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
       assert.equal(tenantRoleAllowsRequest(userRole, "POST", "/api/repro-runs/run/merge-pull-request"), ["admin", "owner"].includes(userRole));
     }
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); }
+});
+
+test("PR identity preserves supported file and discussion links", async () => {
+  for (const suffix of ["", "/", "/files", "#discussion_r123", "?diff=split#issuecomment-123"]) {
+    assert.deepEqual(githubPullRequestIdentity(url + suffix), { repository: repository.fullName, number: 42, url });
+  }
+  const github = fakeMergeGitHub(), restore = github.install();
+  try { assert.deepEqual(await mergeLinkedPullRequest(config, installation, url + "/files#diff-123", sha), { status: "merged" }); }
+  finally { restore(); }
 });
