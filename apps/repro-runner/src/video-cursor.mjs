@@ -404,13 +404,18 @@ const installVideoCursor = (config) => {
       ripple.classList.add("active");
       return new Promise((resolve) => setTimeout(resolve, config.ripple.durationMs));
     };
+    /** Preserve font variants even when Chromium cannot serialize the computed font shorthand. */
+    const copyTextStyle = (source, target) => {
+      for (const property of source) {
+        if (property.startsWith("font-")) target.style.setProperty(property, source.getPropertyValue(property));
+      }
+      for (const property of ["color", "letter-spacing", "line-height", "text-align", "text-indent", "text-transform", "direction"]) {
+        target.style.setProperty(property, source.getPropertyValue(property));
+      }
+    };
     const prepareTyping = (target, text, previousText) => {
       const style = getComputedStyle(target);
       const rect = target.getBoundingClientRect();
-      const borderLeft = parseFloat(style.borderLeftWidth) || 0;
-      const borderTop = parseFloat(style.borderTopWidth) || 0;
-      const borderRight = parseFloat(style.borderRightWidth) || 0;
-      const borderBottom = parseFloat(style.borderBottomWidth) || 0;
       let background = style.backgroundColor;
       for (let element = target; (background === "transparent" || background === "rgba(0, 0, 0, 0)") && element; element = element.parentElement) {
         background = getComputedStyle(element).backgroundColor;
@@ -420,23 +425,34 @@ const installVideoCursor = (config) => {
       overlay.className = "typing-overlay";
       overlay.dataset.bugsprayVideoTyping = "";
       Object.assign(overlay.style, {
-        left: rect.left + borderLeft + "px",
-        top: rect.top + borderTop + "px",
-        width: rect.width - borderLeft - borderRight + "px",
-        height: rect.height - borderTop - borderBottom + "px",
+        left: rect.left + "px",
+        top: rect.top + "px",
+        width: rect.width + "px",
+        height: rect.height + "px",
+        borderStyle: "solid",
+        borderWidth: style.borderWidth,
+        borderColor: "transparent",
+        borderRadius: style.borderRadius,
+        backgroundClip: "padding-box",
         padding: style.padding,
         backgroundColor: background || "white",
-        color: style.color,
-        font: style.font,
-        letterSpacing: style.letterSpacing,
-        lineHeight: style.lineHeight,
-        textAlign: style.textAlign,
-        textIndent: style.textIndent,
-        textTransform: style.textTransform,
-        direction: style.direction,
         whiteSpace: target instanceof HTMLTextAreaElement || target.isContentEditable ? "pre-wrap" : "pre"
       });
+      copyTextStyle(style, overlay);
+      if (target instanceof HTMLInputElement) {
+        overlay.style.display = "grid";
+        overlay.style.alignItems = "center";
+        overlay.style.gridTemplateColumns = "minmax(0, 1fr)";
+      }
       overlay.textContent = previousText;
+      if (!previousText && target.placeholder) {
+        const placeholder = document.createElement("span");
+        const placeholderStyle = getComputedStyle(target, "::placeholder");
+        copyTextStyle(placeholderStyle, placeholder);
+        placeholder.style.opacity = placeholderStyle.opacity;
+        placeholder.textContent = target.placeholder;
+        overlay.appendChild(placeholder);
+      }
       shadow.appendChild(overlay);
 
       const characters = Array.from(text);
