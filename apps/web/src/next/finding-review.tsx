@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { VideoPlayer } from "../components/video-player";
+import { EvidenceSourceButton } from "../components/evidence-source-button";
 import { findingActivityDescription, formatActivityTime } from "../components/finding-collaboration-card";
 import {
   addFindingComment,
@@ -738,27 +739,20 @@ function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> 
             <p className="flex h-[250px] items-center justify-center bg-white text-sm text-[#6b6b6b]">No video was recorded for this finding.</p>
           )}
         </div>
-        <acorn-button-group treatment="connected" size="sm" aria-label="Evidence source">
+        <acorn-button-group treatment="spaced" size="sm" aria-label="Evidence source">
           {[original, ...runs].map((group) => {
             const isSelected = group.id === selected?.id;
             const available = group.artifacts.length > 0;
             return (
-              <acorn-button
+              <EvidenceSourceButton
                 key={group.id}
-                variant="secondary"
-                size="sm"
-                class={isSelected ? "bugspray-review-pressed" : undefined}
-              >
-                <button
-                  type="button"
-                  aria-pressed={isSelected}
-                  disabled={!available}
-                  title={available ? `${group.label} · ${formatDateTime(group.timestamp)}` : "No video was uploaded with the original report"}
-                  onClick={() => props.onSelectEvidence(group.id)}
-                >
-                  {group.label}
-                </button>
-              </acorn-button>
+                label={group.label}
+                run={group.run}
+                timestamp={group.timestamp}
+                selected={isSelected}
+                available={available}
+                onSelect={() => props.onSelectEvidence(group.id)}
+              />
             );
           })}
         </acorn-button-group>

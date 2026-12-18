@@ -1,4 +1,5 @@
 import { VideoPlayer } from "./components/video-player.js";
+import { EvidenceSourceButton } from "./components/evidence-source-button.js";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -181,6 +182,15 @@ for (const [outcome, label, color] of [
   const details = renderToStaticMarkup(createElement(EvidenceDetails, { group, now: Date.parse(newerRun.startedAt!) }));
   assert.match(details, new RegExp(`border-${color}-200 bg-${color}-50`));
   assert.match(details, new RegExp(`>${label}<`));
+  const sourceButton = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+    label: "Attempt 1", run: group.run, timestamp: group.timestamp,
+    available: true, selected: true, onSelect: () => {}
+  }));
+  assert.match(sourceButton, new RegExp(`>${label}</`));
+  assert.match(sourceButton, new RegExp(`border-${color}-200 bg-${color}-50`));
+  assert.match(sourceButton, /Attempt 1/);
+  assert.match(sourceButton, /Fix verification · PR #123/);
+  assert.match(sourceButton, /aria-pressed="true"/);
 }
 const originalGroup = { id: "original", artifacts: [healthyRun.artifacts![0]!], run: null, timestamp: healthyRun.startedAt! };
 const originalStrip = renderToStaticMarkup(createElement(EvidenceStrip, {
@@ -190,6 +200,26 @@ const originalButton = originalStrip.match(/<button[^>]*>[\s\S]*?<\/button>/)![0
 assert.match(originalButton, />Original</);
 assert.match(originalButton, /border-slate-200 bg-slate-50/);
 assert.doesNotMatch(originalButton, /Passed|Fix verification/);
+const originalSource = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+  label: "Original report", run: null, timestamp: originalGroup.timestamp,
+  available: false, selected: false, onSelect: () => {}
+}));
+assert.match(originalSource, /disabled=""/);
+assert.match(originalSource, /Original report/);
+assert.doesNotMatch(originalSource, /Passed|Fix verification|bg-emerald/);
+const ordinarySource = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+  label: "Attempt 2", run: { ...newerRun, outcome: "reproduced", verificationPullRequestUrl: null },
+  timestamp: originalGroup.timestamp, available: true, selected: true, onSelect: () => {}
+}));
+assert.match(ordinarySource, />Still failing</);
+assert.doesNotMatch(ordinarySource, /Fix verification|PR #/);
+const unselectedSource = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+  label: "Attempt 1", run: { ...newerRun, outcome: "not_reproduced" },
+  timestamp: originalGroup.timestamp, available: true, selected: false, onSelect: () => {}
+}));
+assert.match(unselectedSource, />Passed</);
+assert.match(unselectedSource, /title="Attempt 1 · Passed · Fix verification · PR #123/);
+assert.doesNotMatch(unselectedSource, />Fix verification/);
 const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDetails, {
   group: verificationGroups[0]!,
   now: Date.parse(newerRun.startedAt!)
