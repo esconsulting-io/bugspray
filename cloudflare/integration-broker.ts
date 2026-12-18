@@ -1,4 +1,4 @@
-import { githubUserReview, parseReviewInput, type GitHubReviewOperation } from "../apps/server/src/github-user-review.js";
+import { githubUserReview, githubReviewTargetSchema, parseReviewInput, reviewSubmissionSchema, type GitHubReviewOperation } from "../apps/server/src/github-user-review.js";
 import { readDriftRun } from "../apps/server/src/preflight-drift-github.js";
 import { recordsBrokerOperationMs } from "../apps/server/src/records-ci-timing.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
@@ -202,11 +202,12 @@ export default {
             z.object({ kind: z.literal("config") }),
             z.object({ kind: z.literal("exchange"), code: z.string().min(1).max(1024), verifier: z.string().min(43).max(128), redirectUri: z.literal(tenant.public_origin + "/api/github-review/callback") }),
             z.object({ kind: z.literal("user"), token: z.string().min(1).max(2000) }),
-            z.object({ kind: z.literal("approve"), installationId: z.number().int().positive(), token: z.string().min(1).max(2000), url: z.string().url().max(2048), sha: z.string().regex(/^[a-f0-9]{40}$/), login: z.string().min(1).max(100) })
+            githubReviewTargetSchema.extend({ kind: z.literal("context") }).strict(),
+            githubReviewTargetSchema.extend({ kind: z.literal("submit"), sha: z.string().regex(/^[a-f0-9]{40}$/), review: reviewSubmissionSchema }).strict()
           ]), body.operation) as GitHubReviewOperation;
           let reviewStatus = 500;
           try {
-            if (value.kind === "approve") await tenantInstallation(env, tenant.id, value.installationId);
+            if (value.kind === "submit" || value.kind === "context") await tenantInstallation(env, tenant.id, value.installationId);
             const reviewResult = await githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: env.GITHUB_API_URL || "https://api.github.com", app: githubConfig(env) }, value);
             reviewStatus = 200;
             return json(reviewResult);
@@ -214,7 +215,7 @@ export default {
             reviewStatus = Number((error as { status?: number }).status) || 500;
             throw error;
           } finally {
-            if (value.kind === "approve") await auditBestEffort(env, tenant.id, "APPROVE_LINKED_PULL_REQUEST", `${value.url}@${value.sha} by ${value.login}`, reviewStatus);
+            if (value.kind === "submit") await auditBestEffort(env, tenant.id, "SUBMIT_LINKED_PULL_REQUEST_REVIEW", `${value.url}@${value.sha} ${value.review.event} by ${value.login}`, reviewStatus);
           }
         }
         if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);

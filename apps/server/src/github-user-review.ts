@@ -1,12 +1,18 @@
 import { z } from "zod";
-import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
+import { githubPullRequestIdentity, GITHUB_REVIEW_BODY_MAX_LENGTH, type GitHubReviewSubmission } from "../../shared/github-pull-request.js";
 import { boundedBytes } from "./github-actions-artifact.js";
 import { lookupGitHubRepository, type GitHubAppConfig } from "./github-app.js";
 import { HttpError } from "./validation.js";
 
+/** GitHub requires text for comments and change requests; approval text is optional. */
+export const reviewSubmissionSchema = z.object({ event: z.enum(["COMMENT", "APPROVE", "REQUEST_CHANGES"]), body: z.string().trim().max(GITHUB_REVIEW_BODY_MAX_LENGTH) }).strict()
+  .refine(review => review.event === "APPROVE" || review.body.length > 0, "A comment is required for Comment or Request changes.");
+export const githubReviewTargetSchema = z.object({ installationId: z.number().int().positive(), token: z.string().min(1).max(2000), url: z.string().url().max(2048), login: z.string().min(1).max(100) });
+type GitHubReviewTarget = z.infer<typeof githubReviewTargetSchema>;
 export type GitHubReviewOperation = { kind: "config" } | { kind: "exchange"; code: string; verifier: string; redirectUri: string }
-  | { kind: "user"; token: string } | { kind: "approve"; installationId: number; token: string; url: string; sha: string; login: string };
-export type GitHubReviewResult = { clientId?: string; token?: string; expiresIn?: number; login?: string; reviewUrl?: string };
+  | { kind: "user"; token: string } | ({ kind: "context" } & GitHubReviewTarget)
+  | ({ kind: "submit"; sha: string; review: GitHubReviewSubmission } & GitHubReviewTarget);
+export type GitHubReviewResult = { clientId?: string; token?: string; expiresIn?: number; login?: string; reviewUrl?: string; headSha?: string; isAuthor?: boolean };
 
 /** Reject malformed caller input without logging OAuth codes or personal tokens in validation details. */
 export function parseReviewInput<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -23,7 +29,8 @@ export async function githubUserReview(config: { clientId: string; clientSecret:
     const response = await fetch(url, { method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
       headers: { Accept: "application/json", "User-Agent": "Bugspray", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) });
-    if (!response.ok) throw new HttpError(response.status === 401 ? 401 : response.status === 403 ? 403 : 409,
+    // A revoked GitHub token does not mean the user's Bugspray session is invalid.
+    if (!response.ok) throw new HttpError(response.status === 403 ? 403 : 409,
       response.status === 401 ? "Reconnect your GitHub account." : "GitHub refused this review. Check your repository permissions and review requirements.");
     return JSON.parse(new TextDecoder().decode(await boundedBytes(response, 128 * 1024))) as unknown;
   }
@@ -38,14 +45,18 @@ export async function githubUserReview(config: { clientId: string; clientSecret:
   if (user.login !== operation.login) throw new HttpError(409, "The GitHub reviewer changed. Reconnect your account.");
   const identity = githubPullRequestIdentity(operation.url);
   if (!identity) throw new HttpError(400, "Invalid linked GitHub pull request.");
-  if (!config.app) throw new HttpError(409, "Connect the GitHub installation before approving.");
+  if (!config.app) throw new HttpError(409, "Connect the GitHub installation before reviewing.");
   await lookupGitHubRepository(config.app, operation.installationId, identity.repository);
   const base = `${config.apiUrl}/repos/${identity.repository}/pulls/${identity.number}`;
   const pr = z.object({ state: z.string(), draft: z.boolean(), head: z.object({ sha: z.string() }), user: z.object({ login: z.string() }) }).parse(await request(base, operation.token));
-  if (pr.state !== "open" || pr.draft) throw new HttpError(409, "Only open pull requests ready for review can be approved.");
-  if (pr.user.login.toLowerCase() === user.login.toLowerCase()) throw new HttpError(409, "You cannot approve your own pull request.");
-  if (pr.head.sha !== operation.sha) throw new HttpError(409, "The PR commit changed. Refresh before approving.");
-  const review = z.object({ state: z.literal("APPROVED"), commit_id: z.literal(operation.sha), user: z.object({ login: z.literal(user.login) }), html_url: z.string().url() })
-    .parse(await request(`${base}/reviews`, operation.token, { event: "APPROVE", commit_id: operation.sha }));
+  if (pr.state !== "open" || pr.draft) throw new HttpError(409, "Reviews require an open PR that is ready for review.");
+  const isAuthor = pr.user.login.toLowerCase() === user.login.toLowerCase();
+  if (operation.kind === "context") return { login: user.login, headSha: pr.head.sha, isAuthor };
+  const submission = parseReviewInput(reviewSubmissionSchema, operation.review);
+  if (isAuthor && submission.event !== "COMMENT") throw new HttpError(409, "Pull request authors can only leave a comment on their own PR.");
+  if (pr.head.sha !== operation.sha) throw new HttpError(409, "The PR commit changed. Refresh before reviewing.");
+  const states = { COMMENT: "COMMENTED", APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED" } as const;
+  const review = z.object({ state: z.literal(states[submission.event]), commit_id: z.literal(operation.sha), user: z.object({ login: z.literal(user.login) }), html_url: z.string().url() })
+    .parse(await request(`${base}/reviews`, operation.token, { ...submission, commit_id: operation.sha }));
   return { login: user.login, reviewUrl: review.html_url };
 }

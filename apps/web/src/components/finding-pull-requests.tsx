@@ -1,10 +1,10 @@
-import { githubPullRequestIdentity } from "@shared/github-pull-request";
-import { AFModal } from "@useagentflow/ui/react/primitives";
+import { githubPullRequestIdentity, GITHUB_REVIEW_BODY_MAX_LENGTH, type GitHubReviewEvent, type LinkedPullRequestReviewContext } from "@shared/github-pull-request";
+import { AFModal, AFRadio } from "@useagentflow/ui/react/primitives";
 import type { LinkedPullRequestReadiness, ReproRun } from "@shared/types";
 import { ExternalLink, GitMerge, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
-import { Badge, Button } from "./ui";
+import { Badge, Button, TextArea } from "./ui";
 
 /** Each PR uses its newest linked verification; keyed controls discard state when the target changes. */
 export function FindingPullRequests({ runs, canMerge, onMerged }: { runs: ReproRun[]; canMerge: boolean; onMerged?: () => void }) {
@@ -110,7 +110,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <Button variant="secondary" data-testid="merge-linked-pr" disabled={!readiness.canMerge || loading || updating || busy} onClick={() => openConfirmation("merge")}>
       <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />Merge PR
     </Button>}
-    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <FindingPrApproval label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} onApproved={() => void perform("refresh")} />}
+    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} onReviewed={() => void perform("refresh")} />}
     {canMerge && readiness?.canUpdate && <Button variant="secondary" data-testid="update-linked-pr" disabled={loading || updating || busy} onClick={() => openConfirmation("update")}>
       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />{updating ? "Update requested" : "Update branch"}
     </Button>}
@@ -142,11 +142,21 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
 }
 
 
-function FindingPrApproval({ run, headSha, onApproved, label }: { run: ReproRun; headSha: string; onApproved: () => void; label: string }) {
+const reviewChoices: { event: GitHubReviewEvent; label: string; description: string }[] = [
+  { event: "COMMENT", label: "Comment", description: "Submit feedback without approving." },
+  { event: "APPROVE", label: "Approve", description: "Approve the changes in this commit." },
+  { event: "REQUEST_CHANGES", label: "Request changes", description: "Ask for changes before merging." }
+];
+
+function FindingPrReview({ run, headSha, onReviewed, label }: { run: ReproRun; headSha: string; onReviewed: () => void; label: string }) {
+  const id = useId();
   const [login, setLogin] = useState<string | null>(null);
   const [reviewerKnown, setReviewerKnown] = useState(false);
-  const [approved, setApproved] = useState(false);
+  const [submitted, setSubmitted] = useState<GitHubReviewEvent | null>(null);
   const [dialog, setDialog] = useState(false);
+  const [context, setContext] = useState<LinkedPullRequestReviewContext | null>(null);
+  const [event, setEvent] = useState<GitHubReviewEvent>("COMMENT");
+  const [body, setBody] = useState("");
   const [working, setWorking] = useState(false);
   const [problem, setProblem] = useState("");
   const active = useRef(false);
@@ -161,8 +171,26 @@ function FindingPrApproval({ run, headSha, onApproved, label }: { run: ReproRun;
     );
     return () => { active.current = false; controller.abort(); };
   }, []);
-  async function submit(operation: "connect" | "approve" | "disconnect") {
-    if (submitting.current) return;
+  useEffect(() => {
+    if (!dialog) return;
+    const controller = new AbortController();
+    setContext(null);
+    void (async () => {
+      try {
+        const result = await api<LinkedPullRequestReviewContext>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-review-context`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        if (result.login !== login) throw new Error("The connected GitHub reviewer changed. Reconnect before reviewing.");
+        if (result.headSha !== headSha) throw new Error("The PR commit changed. Close this dialog and refresh its status before reviewing.");
+        setContext(result);
+      } catch (failure) {
+        if (!controller.signal.aborted) setProblem(errorMessage(failure));
+      }
+    })();
+    return () => controller.abort();
+  }, [dialog, run.id, headSha, login]);
+  const canSubmit = Boolean(context && !working && (event === "APPROVE" || body.trim()) && (!context.isAuthor || event === "COMMENT"));
+  async function submit(operation: "connect" | "review" | "disconnect") {
+    if (submitting.current || (operation === "review" && !canSubmit)) return;
     submitting.current = true; setWorking(true); setProblem("");
     try {
       if (operation === "connect") {
@@ -170,10 +198,10 @@ function FindingPrApproval({ run, headSha, onApproved, label }: { run: ReproRun;
         if (active.current) window.location.assign(result.url);
       } else if (operation === "disconnect") {
         await api("/api/github-review/session", { method: "DELETE" });
-        if (active.current) { setLogin(null); setApproved(false); }
+        if (active.current) { setLogin(null); setSubmitted(null); }
       } else {
-        await api(`/api/repro-runs/${encodeURIComponent(run.id)}/approve-pull-request`, { method: "POST", body: JSON.stringify({ expectedHeadSha: headSha, reviewer: login, expectedPullRequestUrl: githubPullRequestIdentity(run.verificationPullRequestUrl!)!.url }) });
-        if (active.current) { setDialog(false); setApproved(true); onApproved(); }
+        await api(`/api/repro-runs/${encodeURIComponent(run.id)}/review-pull-request`, { method: "POST", body: JSON.stringify({ expectedHeadSha: headSha, reviewer: login, expectedPullRequestUrl: githubPullRequestIdentity(run.verificationPullRequestUrl!)!.url, review: { event, body } }) });
+        if (active.current) { setDialog(false); setSubmitted(event); onReviewed(); }
       }
     } catch (failure) {
       if (active.current) setProblem(errorMessage(failure));
@@ -182,21 +210,33 @@ function FindingPrApproval({ run, headSha, onApproved, label }: { run: ReproRun;
       if (active.current) setWorking(false);
     }
   }
+  const receipt = submitted === "APPROVE" ? "Approved" : submitted === "REQUEST_CHANGES" ? "Changes requested" : "Comment submitted";
   return <>
-    <Button variant="secondary" data-testid="approve-linked-pr" disabled={working || !reviewerKnown} onClick={() => login ? setDialog(true) : void submit("connect")}>{!reviewerKnown ? "Checking reviewer…" : login ? "Approve PR" : "Connect GitHub to approve"}</Button>
+    <Button variant="secondary" data-testid="review-linked-pr" disabled={working || !reviewerKnown} onClick={() => {
+      if (!login) { void submit("connect"); return; }
+      setEvent("COMMENT"); setBody(""); setContext(null); setProblem(""); setDialog(true);
+    }}>{!reviewerKnown ? "Checking reviewer…" : login ? "Review PR" : "Connect GitHub to review"}</Button>
     {login && <Button variant="ghost" disabled={working} onClick={() => void submit("disconnect")}>Disconnect @{login}</Button>}
-    {approved && <span role="status">Approved as @{login} for commit {headSha.slice(0, 7)}. GitHub may require additional reviews.</span>}
+    {submitted && <span role="status">{receipt} as @{login} for commit {headSha.slice(0, 7)}. GitHub decides whether review requirements are satisfied.</span>}
     {!dialog && problem && <span role="alert" className="text-red-700">{problem}</span>}
-    <AFModal open={dialog} onClose={() => { if (!submitting.current) setDialog(false); }} title={`Approve ${label}?`} description={`Submit a GitHub review as @${login}.`} initialFocusRef={cancel} closeOnEscape={!working} closeOnOverlayClick={!working} hideCloseButton={working}>
-      <div className="space-y-3 p-5 text-sm">
-        <a href={(githubPullRequestIdentity(run.verificationPullRequestUrl!)?.url ?? run.verificationPullRequestUrl!) + "/files"} target="_blank" rel="noopener noreferrer" className="underline">Review the diff on GitHub</a>
-        <p>Approve commit <code className="break-all">{headSha}</code></p>
-        <p>GitHub decides whether your approval satisfies the required reviews. New commits may dismiss it.</p>
-        {problem && <p role="alert" className="text-red-700">{problem}</p>}
-      </div>
-      <div className="flex justify-end gap-2 border-t px-5 py-4">
+    <AFModal size="lg" open={dialog} onClose={() => { if (!submitting.current) setDialog(false); }} title={`Review ${label}`} description={<><span>Submit a GitHub review as @{login}.</span><span className="mt-1 block">Commit <code className="break-all">{headSha}</code></span></>} initialFocusRef={cancel} closeOnEscape={!working} closeOnOverlayClick={!working} hideCloseButton={working}
+      footer={<div className="flex justify-end gap-2">
         <Button ref={cancel} variant="secondary" disabled={working} onClick={() => setDialog(false)}>Cancel</Button>
-        <Button data-testid="confirm-approve-linked-pr" disabled={working} onClick={() => void submit("approve")}>{working ? "Approving…" : `Approve as @${login}`}</Button>
+        <Button data-testid="confirm-review-linked-pr" disabled={!canSubmit} onClick={() => void submit("review")}>{working ? "Submitting…" : "Submit review"}</Button>
+      </div>}>
+      <div className="space-y-4 p-5 text-sm">
+        <a href={(githubPullRequestIdentity(run.verificationPullRequestUrl!)?.url ?? run.verificationPullRequestUrl!) + "/files"} target="_blank" rel="noopener noreferrer" className="underline">Review the diff on GitHub</a>
+        <div className="space-y-2">
+          <label htmlFor={`${id}-comment`} className="block font-medium">Review comment</label>
+          <TextArea id={`${id}-comment`} rows={4} value={body} maxLength={GITHUB_REVIEW_BODY_MAX_LENGTH} disabled={working} onChange={e => setBody(e.target.value)} placeholder="Leave a review comment" aria-describedby={`${id}-comment-help`} />
+          <p id={`${id}-comment-help`} className="text-slate-600">Required for Comment and Request changes. Up to {GITHUB_REVIEW_BODY_MAX_LENGTH.toLocaleString()} characters.</p>
+        </div>
+        {!context && !problem && <p role="status">Checking review permissions…</p>}
+        <AFRadio label="Review outcome" name={`${id}-event`} value={event} onValueChange={value => setEvent(value as GitHubReviewEvent)} disabled={working || !context}
+          description={context?.isAuthor ? "Pull request authors can only leave a comment on their own PR." : undefined}
+          options={reviewChoices.map(choice => ({ value: choice.event, label: choice.label, description: choice.description, disabled: context?.isAuthor && choice.event !== "COMMENT" }))} />
+        <p>GitHub enforces review permissions and branch rules. New commits may dismiss approvals.</p>
+        {problem && <p role="alert" className="text-red-700">{problem}</p>}
       </div>
     </AFModal>
   </>;

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
 import { encryptJson, decryptJson, hashToken } from "./cloudflare-storage.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
-import { parseReviewInput, type GitHubReviewOperation, type GitHubReviewResult } from "./github-user-review.js";
+import { parseReviewInput, reviewSubmissionSchema, type GitHubReviewOperation, type GitHubReviewResult } from "./github-user-review.js";
 import { canManageSuiteDiscovery } from "./suite-discovery-routes.js";
 import { auditCommand } from "./audit-events.js";
 import { HttpError } from "./validation.js";
@@ -19,7 +19,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   const secure = options.origin.startsWith("https:");
   const cookieOptions = { httpOnly: true, secure, sameSite: "lax" as const, path: "/api" };
   function actor(res: express.Response) {
-    if (res.locals.bugsprayServiceToken || res.locals.bugsprayActor === "bootstrap-service-token" || !canManageSuiteDiscovery(res.locals)) throw new HttpError(403, "Only workspace administrators can connect a reviewer or approve a PR.");
+    if (res.locals.bugsprayServiceToken || res.locals.bugsprayActor === "bootstrap-service-token" || !canManageSuiteDiscovery(res.locals)) throw new HttpError(403, "Only workspace administrators can connect a reviewer or submit a PR review.");
     return String((res.locals.bugsprayIdentity as { id?: string } | undefined)?.id || "local");
   }
   async function read(req: express.Request, name: string): Promise<unknown> {
@@ -29,15 +29,24 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   }
   async function credential(req: express.Request, res: express.Response) {
     const id = actor(res), result = credentialSchema.extend({ origin: z.literal(options.origin) }).safeParse(await read(req, "bugspray_github_reviewer"));
-    if (!result.success || result.data.actor !== id || result.data.expires <= Date.now()) throw new HttpError(401, "Connect your GitHub account before approving.");
+    // Missing personal authorization must not invalidate the separate Bugspray login.
+    if (!result.success || result.data.actor !== id || result.data.expires <= Date.now()) throw new HttpError(409, "Connect your GitHub account before reviewing.");
     return result.data;
+  }
+  async function linkedTarget(req: express.Request) {
+    const [run] = await options.store.all(`SELECT r.verification_pull_request_url FROM repro_runs r JOIN findings f ON f.id=r.finding_id WHERE r.id=? AND f.archived_at IS NULL`, [String(req.params.id)]);
+    if (!run?.verification_pull_request_url) throw new HttpError(404, "Linked pull request not found.");
+    const [settings] = await options.store.all("SELECT github_installation_id FROM settings WHERE id=1", []);
+    const installationId = Number(settings?.github_installation_id);
+    if (!Number.isSafeInteger(installationId) || installationId < 1) throw new HttpError(409, "Connect GitHub in Settings before reviewing.");
+    return { url: String(run.verification_pull_request_url), installationId };
   }
   app.use("/api/github-review", (_req, res, next) => { res.setHeader("Cache-Control", "no-store"); res.setHeader("Referrer-Policy", "no-referrer"); next(); });
   app.get("/api/github-review/session", async (req, res, next) => {
     try {
       actor(res);
       let login: string | null = null;
-      try { login = (await credential(req, res)).login; } catch (error) { if (!(error instanceof HttpError) || error.status !== 401) throw error; }
+      try { login = (await credential(req, res)).login; } catch (error) { if (!(error instanceof HttpError) || error.status !== 409) throw error; }
       res.json({ login });
     } catch (error) { next(error); }
   });
@@ -72,25 +81,29 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   app.delete("/api/github-review/session", (_req, res, next) => {
     try { actor(res); res.clearCookie("bugspray_github_reviewer", cookieOptions); res.clearCookie("bugspray_github_review_flow", cookieOptions); res.json({ disconnected: true }); } catch (error) { next(error); }
   });
-  app.post("/api/repro-runs/:id/approve-pull-request", async (req, res, next) => {
+  app.get("/api/repro-runs/:id/pull-request-review-context", async (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      const session = await credential(req, res);
+      res.json(await options.perform({ kind: "context", ...await linkedTarget(req), token: session.token, login: session.login }));
+    } catch (error) { next(error); }
+  });
+  app.post("/api/repro-runs/:id/review-pull-request", async (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
     let status = 500, target = req.path, reviewer = "";
     try {
       const session = await credential(req, res); reviewer = session.login;
-      const { expectedHeadSha, expectedPullRequestUrl, reviewer: confirmedReviewer } = parseReviewInput(z.object({ expectedPullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), reviewer: z.string().min(1).max(100) }).strict(), req.body);
-      if (confirmedReviewer !== session.login) throw new HttpError(409, "The connected GitHub reviewer changed. Reload before approving.");
-      const [run] = await options.store.all(`SELECT r.verification_pull_request_url FROM repro_runs r JOIN findings f ON f.id=r.finding_id WHERE r.id=? AND f.archived_at IS NULL`, [String(req.params.id)]);
-      if (!run?.verification_pull_request_url) throw new HttpError(404, "Linked pull request not found.");
-      if (githubPullRequestIdentity(String(run.verification_pull_request_url))?.url !== expectedPullRequestUrl) throw new HttpError(409, "The linked PR changed. Reload before approving.");
-      const [settings] = await options.store.all("SELECT github_installation_id FROM settings WHERE id=1", []);
-      const installationId = Number(settings?.github_installation_id);
-      if (!Number.isSafeInteger(installationId) || installationId < 1) throw new HttpError(409, "Connect GitHub in Settings before approving.");
-      target = `${run.verification_pull_request_url}@${expectedHeadSha}`;
-      const result = await options.perform({ kind: "approve", installationId, token: session.token, login: session.login, url: String(run.verification_pull_request_url), sha: expectedHeadSha });
+      const { expectedHeadSha, expectedPullRequestUrl, reviewer: confirmedReviewer, review } = parseReviewInput(z.object({ expectedPullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), reviewer: z.string().min(1).max(100), review: reviewSubmissionSchema }).strict(), req.body);
+      if (confirmedReviewer !== session.login) throw new HttpError(409, "The connected GitHub reviewer changed. Reload before reviewing.");
+      const linked = await linkedTarget(req);
+      if (githubPullRequestIdentity(linked.url)?.url !== expectedPullRequestUrl) throw new HttpError(409, "The linked PR changed. Reload before reviewing.");
+      target = `${linked.url}@${expectedHeadSha} ${review.event}`;
+      const result = await options.perform({ kind: "submit", ...linked, token: session.token, login: session.login, sha: expectedHeadSha, review });
       status = 200; res.json(result);
     } catch (error) { status = Number((error as { status?: number }).status) || 500; next(error); }
     finally {
-      try { await options.store.batch([auditCommand(reviewer || "unauthorized", "APPROVE_LINKED_PULL_REQUEST", target, status)]); }
-      catch (error) { console.warn("Could not audit pull request approval", error); }
+      try { await options.store.batch([auditCommand(reviewer || "unauthorized", "SUBMIT_LINKED_PULL_REQUEST_REVIEW", target, status)]); }
+      catch (error) { console.warn("Could not audit pull request review", error); }
     }
   });
 }

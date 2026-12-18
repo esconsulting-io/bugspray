@@ -32,8 +32,12 @@ test("manual merge broker enforces tenant installation ownership and audits succ
 test("personal review broker refuses another tenant's installation and foreign OAuth callbacks", async () => {
   const { database, call } = await mergeRiskBroker([]);
   try {
-    const operation = { kind: "approve", installationId: 77, token: "human-token", login: "alex", url: "https://github.com/northstar/portal/pull/1", sha };
+    const operation = { kind: "submit", review: { event: "APPROVE", body: "" }, installationId: 77, token: "human-token", login: "alex", url: "https://github.com/northstar/portal/pull/1", sha };
     assert.equal((await call("user-review", operation, "other")).status, 403);
+    const {sha: _sha, review: _review, ...target}=operation;
+    assert.equal((await call("user-review", {...target,kind:"context"}, "other")).status,403);
+    assert.equal((await call("user-review", {...operation,review:{event:"COMMENT",body:"  "}})).status,400);
+    assert.equal((await call("user-review", {...operation,review:{event:"REQUEST_CHANGES",body:""}})).status,400);
     assert.equal((await call("user-review", { kind: "exchange", code: "code", verifier: "a".repeat(64), redirectUri: "https://evil.test/api/github-review/callback" })).status, 400);
   } finally { database.close(); }
 });

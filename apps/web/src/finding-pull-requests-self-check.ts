@@ -107,29 +107,99 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
         readiness = { ...readiness, linkedHeadMatches: true, canMerge: true, headSha: sha };
       }
       await page.route("**/api/github-review/session", route => route.fulfill({ json: { login: "alex-github" } }));
-      let approvals = 0;
-      await page.route("**/approve-pull-request", route => {
-        assert.deepEqual(route.request().postDataJSON(), { expectedHeadSha: sha, reviewer: "alex-github", expectedPullRequestUrl: "https://github.com/northstar-labs/portal/pull/1" });
-        approvals++;
-        return route.fulfill({ json: { login: "alex-github", reviewUrl: "https://github.com/northstar-labs/portal/pull/1#pullrequestreview-1" } });
+      let reviews = 0, author = false, refuseReview = false, contextFailure = false;
+      let releaseContext: (() => void) | undefined, contextStarted: (() => void) | undefined;
+      let delayedContext = false;
+      await page.route("**/pull-request-review-context", async route => {
+        if(contextFailure)return route.fulfill({status:409,json:{error:"Reconnect your GitHub account."}});
+        const context = {login:"alex-github",headSha:sha,isAuthor:author};
+        if(delayedContext && route.request().url().includes("run_1/")) {
+          contextStarted?.();
+          await new Promise<void>(resolve => {releaseContext=resolve;});
+        }
+        await route.fulfill({json:context});
+      });
+      await page.route("**/review-pull-request", route => {
+        const payload = route.request().postDataJSON();
+        assert.equal(payload.expectedHeadSha,sha);assert.equal(payload.reviewer,"alex-github");
+        assert.equal(payload.expectedPullRequestUrl,"https://github.com/northstar-labs/portal/pull/1");
+        assert.ok(["COMMENT","APPROVE","REQUEST_CHANGES"].includes(payload.review.event));
+        if(payload.review.event!=="APPROVE")assert.ok(payload.review.body.trim());
+        reviews++;
+        return route.fulfill(refuseReview?{status:409,json:{error:"The PR commit changed. Refresh before reviewing."}}:{json:{login:"alex-github",reviewUrl:"https://github.com/northstar-labs/portal/pull/1#pullrequestreview-1"}});
       });
       readiness = { ...readiness, headSha: sha, linkedHeadMatches: true, canMerge: false, state: "blocked", reviewDecision: "REVIEW_REQUIRED" };
       for (const view of ["findings", "next/findings"]) {
         await page.goto(`${base}/${view}/1`);
-        await page.getByTestId("approve-linked-pr").click();
-        await expect(page.getByRole("dialog")).toContainText("alex-github");
-        await expect(page.getByRole("dialog")).toContainText(sha);
-        if (process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS) {
-          await fs.mkdir(process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS, { recursive: true });
-          await page.screenshot({ path: `${process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS}/${view.replace("/", "-")}-approve.png`, fullPage: true, animations: "disabled" });
-        }
+        const beforeCancel=reviews;
+        await page.getByTestId("review-linked-pr").click();
+        await expect(page.getByRole("radio",{name:/^Comment/})).toBeChecked();
+        await expect(page.getByRole("radio",{name:/^Approve/})).toBeEnabled();
+        await expect(page.getByTestId("confirm-review-linked-pr")).toBeDisabled();
         await page.getByRole("button", { name: "Cancel", exact: true }).click();
-        await page.getByTestId("approve-linked-pr").click();
-        await page.getByTestId("confirm-approve-linked-pr").click();
+        assert.equal(reviews,beforeCancel);
+        for(const [event,label,body,receipt] of [
+          ["COMMENT","Comment","The filter behavior is clear.","Comment submitted"],
+          ["APPROVE","Approve","","Approved"],
+          ["REQUEST_CHANGES","Request changes","Please retain the filter after returning to the account list.","Changes requested"]] as const) {
+          await page.getByTestId("review-linked-pr").click();
+          await page.getByRole("radio",{name:new RegExp(`^${label}`)}).check();
+          if(event!=="APPROVE") {
+            await page.getByRole("textbox",{name:"Review comment",exact:true}).fill("   ");
+            await expect(page.getByTestId("confirm-review-linked-pr")).toBeDisabled();
+            await page.getByRole("textbox",{name:"Review comment",exact:true}).fill(body);
+          }
+          await expect(page.getByRole("dialog")).toContainText("alex-github");
+          await expect(page.getByRole("dialog").getByText(sha,{exact:true})).toBeInViewport({ratio:1});
+          await expect(page.getByTestId("confirm-review-linked-pr")).toBeInViewport({ratio:1});
+          await expect(page.getByTestId("confirm-review-linked-pr")).toBeEnabled();
+          if(process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS) {
+            await fs.mkdir(process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS,{recursive:true});
+            await page.screenshot({path:`${process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS}/${view.replace("/","-")}-${event.toLowerCase()}.png`,fullPage:false,animations:"disabled"});
+          }
+          await page.getByTestId("confirm-review-linked-pr").click();
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          await expect(page.getByTestId("linked-pr-controls").getByRole("status")).toContainText(`${receipt} as @alex-github`);
+        }
+        author=true;
+        await page.goto(`${base}/${view}/1`);
+        await page.getByTestId("review-linked-pr").click();
+        await expect(page.getByRole("radio",{name:/^Comment/})).toBeEnabled();
+        await expect(page.getByRole("radio",{name:/^Approve/})).toBeDisabled();
+        await expect(page.getByRole("radio",{name:/^Request changes/})).toBeDisabled();
+        await expect(page.getByRole("dialog")).toContainText("authors can only leave a comment");
+        if(process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS) await page.screenshot({path:`${process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS}/${view.replace("/","-")}-author.png`,fullPage:false,animations:"disabled"});
+        await page.getByRole("textbox",{name:"Review comment",exact:true}).fill("Author implementation notes.");
+        await page.getByTestId("confirm-review-linked-pr").click();
         await expect(page.getByRole("dialog")).toHaveCount(0);
-        await expect(page.getByTestId("linked-pr-controls").getByRole("status")).toContainText("Approved as @alex-github");
+        author=false;refuseReview=true;
+        await page.getByTestId("review-linked-pr").click();
+        await page.getByRole("textbox",{name:"Review comment",exact:true}).fill("The filter behavior is clear.");
+        await page.getByTestId("confirm-review-linked-pr").click();
+        await expect(page.getByRole("dialog").getByRole("alert")).toContainText("commit changed");
+        await expect(page.getByRole("textbox",{name:"Review comment",exact:true})).toHaveValue("The filter behavior is clear.");
+        await page.getByRole("button",{name:"Cancel",exact:true}).click();refuseReview=false;
+        contextFailure=true;
+        await page.getByTestId("review-linked-pr").click();
+        await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Reconnect your GitHub account");
+        await expect(page.getByTestId("confirm-review-linked-pr")).toBeDisabled();
+        await page.getByRole("button",{name:"Cancel",exact:true}).click();
+        await expect(page.getByRole("heading",{name:"Saved account filters reset after opening an account",exact:true})).toBeVisible();
+        contextFailure=false;
       }
-      assert.equal(approvals, 2);
+      assert.equal(reviews,10);
+      // A slower permission response for the previous PR cannot change this PR's review choices.
+      author=true;delayedContext=true;
+      const contextPending=new Promise<void>(resolve=>{contextStarted=resolve;});
+      await page.getByTestId("review-linked-pr").click();await contextPending;
+      author=false;
+      await page.goto(`${base}/next/findings/2`);
+      await page.getByTestId("review-linked-pr").click();
+      await expect(page.getByRole("radio",{name:/^Approve/})).toBeEnabled();
+      releaseContext?.();
+      await expect(page.getByRole("dialog")).toContainText("portal PR 2");
+      await expect(page.getByRole("radio",{name:/^Approve/})).toBeEnabled();
+      await page.getByRole("button",{name:"Cancel",exact:true}).click();
       if (process.env.BUGSPRAY_PR_REVIEW_COVERAGE) await fs.writeFile(process.env.BUGSPRAY_PR_REVIEW_COVERAGE, JSON.stringify(await page.coverage.stopJSCoverage()));
       assert.equal(updateCalls, 2);
     } finally { await browser.close(); }

@@ -1,3 +1,8 @@
+export const GITHUB_REVIEW_BODY_MAX_LENGTH = 8000;
+export type GitHubReviewEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
+export type GitHubReviewSubmission = { event: GitHubReviewEvent; body: string };
+export type LinkedPullRequestReviewContext = { login: string; headSha: string; isAuthor: boolean };
+
 /** Resolve a GitHub PR, including links to its files or discussion, without trusting the URL as an API endpoint. */
 export function githubPullRequestIdentity(value: string) {
   if (!URL.canParse(value)) return null;
