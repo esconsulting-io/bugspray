@@ -34,6 +34,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       });
       await page.goto(`${base}/next/findings/2`);
       await page.locator('a[href="/next/findings/1"]').click();
+      await expect(page.getByRole("heading", { name: "Saved account filter 1", exact: true })).toBeVisible();
       await page.getByTestId("merge-linked-pr").click();
       await expect(page.getByRole("dialog")).toContainText("northstar-labs/portal PR 1");
       await expect(page.getByRole("dialog")).toContainText(sha);
@@ -53,6 +54,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       await expect(page.getByTestId("confirm-merge-linked-pr")).toBeDisabled();
       // Leave while the old merge is in flight; its result must never mark the new PR merged.
       await page.goBack();
+      await expect(page.getByRole("heading", { name: "Saved account filter 2", exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "northstar-labs/portal PR 2" })).toBeVisible();
       release!();
       await expect(page.getByTestId("merge-linked-pr")).toBeVisible();
