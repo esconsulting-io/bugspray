@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { test } from "node:test";
+import { chromium, expect } from "@playwright/test";
+import { withCatalogServer } from "../../server/src/catalog-api-self-check.js";
+
+test("finding PR controls confirm, cancel, retain refusals and isolate late responses on navigation", async () => {
+  await withCatalogServer(async (base, directory) => {
+    const db = new DatabaseSync(`${directory}/qa.sqlite`);
+    const now = new Date().toISOString(), sha = "a".repeat(40);
+    for (const number of [1, 2]) {
+      db.prepare(`INSERT INTO findings(id, public_number, title, description, severity, status, repro_steps, created_at, updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(`finding_${number}`, number, `Saved account filter ${number}`, "Account filters reset after opening an account.", 5, "in_progress", '["Open Accounts."]', now, now);
+      db.prepare(`INSERT INTO repro_runs(id, finding_id, queued_at, started_at, finished_at, runner_status, verification_pull_request_url, verification_commit_sha)
+        VALUES(?,?,?,?,?,?,?,?)`).run(`run_${number}`, `finding_${number}`, now, now, now, "finished", `https://github.com/northstar-labs/portal/pull/${number}`, sha);
+    }
+    db.close();
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      let calls = 0, refuse = false, delayed = true;
+      let release: (() => void) | undefined;
+      let started: (() => void) | undefined;
+      const pending = new Promise<void>(resolve => { started = resolve; });
+      await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
+      await page.route("**/merge-pull-request", async route => {
+        calls++;
+        assert.equal(route.request().postDataJSON().expectedHeadSha, sha);
+        if (refuse) return route.fulfill({ status: 409, json: { error: "The PR commit changed. Link the current commit before merging." } });
+        if (!delayed) return route.fulfill({ json: { status: "merged" } });
+        started?.();
+        await new Promise<void>(resolve => { release = resolve; });
+        await route.fulfill({ json: { status: "merged" } });
+      });
+      await page.goto(`${base}/next/findings/2`);
+      await page.locator('a[href="/next/findings/1"]').click();
+      await page.getByTestId("merge-linked-pr").click();
+      await expect(page.getByRole("dialog")).toContainText("northstar-labs/portal PR 1");
+      await expect(page.getByRole("dialog")).toContainText(sha);
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      assert.equal(calls, 0);
+      await expect(page.getByTestId("merge-linked-pr")).toBeFocused();
+      refuse = true;
+      await page.getByTestId("merge-linked-pr").click();
+      await page.getByTestId("confirm-merge-linked-pr").click();
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText("PR commit changed");
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      refuse = false;
+      await page.getByTestId("merge-linked-pr").click();
+      await page.getByTestId("confirm-merge-linked-pr").click();
+      await pending;
+      await expect(page.getByTestId("confirm-merge-linked-pr")).toBeDisabled();
+      // Leave while the old merge is in flight; its result must never mark the new PR merged.
+      await page.goBack();
+      await expect(page.getByRole("link", { name: "northstar-labs/portal PR 2" })).toBeVisible();
+      release!();
+      await expect(page.getByTestId("merge-linked-pr")).toBeVisible();
+      await expect(page.getByText("Merged", { exact: true })).toHaveCount(0);
+      assert.equal(calls, 2);
+      delayed = false;
+      await page.getByTestId("merge-linked-pr").click();
+      await page.getByTestId("confirm-merge-linked-pr").click();
+      await expect(page.getByText("Merged", { exact: true })).toBeVisible();
+      await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
+      // The classic surface reuses the same controls and hides merging for non-admin sessions.
+      await page.route("**/api/session", route => route.fulfill({ json: { authenticated: true, accessControl: true, authMode: "cloudflare-access", user: { email: "sam@example.invalid", role: "reviewer" } } }));
+      await page.goto(`${base}/findings/2`);
+      await expect(page.getByRole("link", { name: "northstar-labs/portal PR 2", exact: true })).toBeVisible();
+      await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
+    } finally { await browser.close(); }
+  }, false, true);
+});

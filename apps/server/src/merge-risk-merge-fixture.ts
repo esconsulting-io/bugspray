@@ -71,6 +71,7 @@ export function fakeMergeGitHub() {
       if (query.includes("disablePullRequestAutoMerge")) { state.pr.auto_merge = null; return Response.json({ data: { disablePullRequestAutoMerge: { clientMutationId: null } } }); }
       return Response.json({ errors: [{ message: "unknown query" }] });
     }
+    if (url.pathname === "/installation/repositories") return Response.json({ repositories: [state.repository] });
     const prefix = `/repos/${MERGE_RISK_REPOSITORY.fullName}`;
     if (!url.pathname.startsWith(prefix)) return Response.json({ message: "Not Found" }, { status: 404 });
     const path = url.pathname.slice(prefix.length);

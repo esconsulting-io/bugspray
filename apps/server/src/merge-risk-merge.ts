@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
-import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
+import { createInstallationToken, lookupGitHubRepository, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes } from "./github-actions-artifact.js";
 import { RECORDS_CI_LEAF_MS } from "./records-ci-timing.js";
 import { MERGE_RISK_CHECK } from "./merge-risk-github.js";
@@ -276,4 +276,28 @@ export function directMergeRiskMergeActions(config: GitHubAppConfig, installatio
       case "auto-merge-disable": return disableAutoMerge(client, config, operation.pr);
     }
   };
+}
+
+/**
+ * An explicit administrator merge. Unlike the automatic policy, this does not enable auto-merge or
+ * use the risk threshold. It shares the protected-branch, clean-state and atomic SHA checks.
+ */
+export async function mergeLinkedPullRequest(config: GitHubAppConfig, installationId: number, pullRequestUrl: string, candidate: string) {
+  if (!URL.canParse(pullRequestUrl)) fail("manual_merge_invalid_link");
+  const url = new URL(pullRequestUrl);
+  const match = url.protocol === "https:" && url.host === "github.com" && !url.username && !url.password
+    ? /^\/([A-Za-z0-9.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9]\d*)\/?$/.exec(url.pathname) : null;
+  if (!match || url.search || url.hash || !sha.safeParse(candidate).success) fail("manual_merge_invalid_link");
+  const repository = await lookupGitHubRepository(config, installationId, match![1]!);
+  const pr = Number(match![2]);
+  if (!Number.isSafeInteger(pr)) fail("manual_merge_invalid_link");
+  const client = await mergeClient(config, installationId, repository, { contents: "write", pull_requests: "read" }, AbortSignal.timeout(30_000));
+  const details = prSchema.parse(await client.json(`/pulls/${pr}`));
+  if (details.number !== pr || details.base.repo.id !== repository.id) fail("manual_merge_pr_mismatch");
+  if (details.head.sha !== candidate) fail("auto_merge_head_moved");
+  if (details.merged) return { status: "merged" as const };
+  if (details.state !== "open") fail("auto_merge_pr_not_open");
+  if (details.draft) fail("auto_merge_pr_draft");
+  await mergeNow(client, pr, candidate, details.base.ref);
+  return { status: "merged" as const };
 }

@@ -1,3 +1,5 @@
+import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
+import { mergeLinkedPullRequest } from "./merge-risk-merge.js";
 import { registerApiMiddleware } from "./api-middleware.js";
 import { preflightLookup } from "./preflight-lookup.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
@@ -3516,6 +3518,14 @@ app.get("/api/repro-runs/:id", (req, res) => {
     run.reproStepTimings = parseReproStepTimingArtifact(readJsonArtifact<unknown>(timingArtifact)[0]);
   }
   res.json(run);
+});
+
+registerFindingPrMergeRoute(app, {
+  store: createSqliteSuiteRegistryStore(db),
+  merge: async (installationId, url, sha) => {
+    if (!GITHUB_CONFIG) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
+    return mergeLinkedPullRequest(GITHUB_CONFIG, installationId, url, sha);
+  }
 });
 
 app.get("/api/repro-runs/:id/pull-request-status", async (req, res) => {

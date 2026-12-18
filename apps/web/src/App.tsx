@@ -1,3 +1,4 @@
+import { FindingPullRequests } from "./components/finding-pull-requests";
 import { PrSuiteValidation } from "./pr-suite-report";
 import { AutomaticCheckPage } from "./automatic-check-page";
 import { SuiteInventoryPage } from "./suite-inventory";
@@ -267,7 +268,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
+          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} canMerge={sessionCanViewAdmin(session)} />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/automatic-checks/:pr/:candidate" element={<AutomaticCheckPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
@@ -935,7 +936,7 @@ function Dashboard() {
   );
 }
 
-function FindingPage({ canContribute }: { canContribute: boolean }) {
+function FindingPage({ canContribute, canMerge }: { canContribute: boolean; canMerge: boolean }) {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -968,6 +969,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const [reproStarting, setReproStarting] = useState(false);
   const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
+  const [prStatusRevision, setPrStatusRevision] = useState(0);
   const [pullRequestStatuses, setPullRequestStatuses] = useState<Record<string, GitHubPullRequestStatus | null>>({});
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [activeReproStep, setActiveReproStep] = useState<number | null>(null);
@@ -1113,7 +1115,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
       if (active) setPullRequestStatuses(Object.fromEntries(statuses));
     });
     return () => { active = false; };
-  }, [id, pullRequestRunKey]);
+  }, [id, pullRequestRunKey, prStatusRevision]);
 
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
   if (!detail) {
@@ -1142,7 +1144,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     : null;
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
-  const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
   const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
@@ -1351,7 +1352,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 )}
-                {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} status={pullRequestStatuses[linkedPullRequestRun.id] ?? null} header />}
+                <FindingPullRequests runs={detail.reproRuns} canMerge={canMerge} onMerged={() => setPrStatusRevision(value => value + 1)} />
               </div>
             </div>
           </div>

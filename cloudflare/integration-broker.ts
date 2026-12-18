@@ -10,7 +10,7 @@ import { brokerCurrentRequest, brokerDispatchRegistered, brokerPublishRegistered
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
 import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
-import { directMergeRiskMergeActions, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
+import { directMergeRiskMergeActions, mergeLinkedPullRequest, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
 import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
 import { designRuleManifestSchema } from "../apps/shared/design-rules.js";
@@ -198,6 +198,7 @@ export default {
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
+        if (url.pathname === "/internal/github/pull-request/merge") return await githubManualMerge(env, tenant, body);
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
         if (url.pathname === "/internal/github/preflight-drift") {
           const installation = await tenantInstallation(env, tenant.id, body.installationId);
@@ -639,6 +640,25 @@ async function githubIssueUpdate(env: BrokerBindings, tenant: BrokerTenant, body
   await updateGitHubFindingIssue(githubConfig(env), installationId, repository, { issueNumber, severity, status });
   await auditBestEffort(env, tenant.id, "UPDATE_GITHUB_ISSUE", `${repository.fullName}#${issueNumber}`, 200);
   return json({ updated: true });
+}
+
+/** Explicit administrator merges use only an installation owned by the authenticated tenant. */
+async function githubManualMerge(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+  const parsed = z.object({
+    pullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/)
+  }).safeParse(body);
+  if (!parsed.success) throw badRequest("manual_merge_invalid_link");
+  const { pullRequestUrl, expectedHeadSha } = parsed.data;
+  const target = `${pullRequestUrl}@${expectedHeadSha}`;
+  try {
+    const result = await mergeLinkedPullRequest(githubConfig(env), installationId, pullRequestUrl, expectedHeadSha);
+    await auditBestEffort(env, tenant.id, "MERGE_LINKED_PULL_REQUEST", target, 200);
+    return json(result);
+  } catch (error) {
+    await auditBestEffort(env, tenant.id, "MERGE_LINKED_PULL_REQUEST", target, 409);
+    throw error;
+  }
 }
 
 async function githubPullRequest(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
