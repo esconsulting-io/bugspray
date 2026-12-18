@@ -1,10 +1,11 @@
 import { githubPullRequestIdentity, GITHUB_REVIEW_BODY_MAX_LENGTH, type GitHubReviewEvent, type LinkedPullRequestReviewContext } from "@shared/github-pull-request";
 import { AFModal, AFRadio } from "@useagentflow/ui/react/primitives";
 import type { LinkedPullRequestReadiness, ReproRun } from "@shared/types";
-import { ExternalLink, GitMerge, RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { api, errorMessage } from "../api";
-import { Badge, Button, TextArea } from "./ui";
+import { Button, TextArea } from "./ui";
+import { PrChecks, PrDiff, PrMergeIcon, PrState, PrStatusHint, prStatusClass, reviewStatus, type PrStatusTone } from "./finding-pr-status";
 
 /** Each PR uses its newest linked verification; keyed controls discard state when the target changes. */
 export function FindingPullRequests({ runs, canMerge, onMerged }: { runs: ReproRun[]; canMerge: boolean; onMerged?: () => void }) {
@@ -109,7 +110,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
         method: "POST", body: JSON.stringify({ expectedHeadSha: operation === "merge" ? sha : readiness!.headSha })
       });
       if (mounted.current) {
-        if (operation === "merge") { setReadiness({ ...readiness!, state: "merged", canMerge: false, canUpdate: false }); onMerged?.(); }
+        if (operation === "merge") { setReadiness({ ...readiness!, state: "merged", pullRequestState: "merged", canMerge: false, canUpdate: false }); onMerged?.(); }
         else setUpdateRequested(readiness!.headSha);
         closeConfirmation(); refreshAfterAction();
       }
@@ -143,28 +144,34 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     : changesRequested ? "A reviewer requested changes. Address the review on GitHub before merging." : "";
   const openConfirmation = (value: "merge" | "update") => { interacting.current = true; setAction(value); setError(""); setConfirming(true); };
 
-  return <div className="min-w-0 space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-sm" data-testid="linked-pr-controls">
-    <div className="flex flex-wrap items-center gap-2">
-    <a className="inline-flex items-center gap-1 text-slate-900 underline underline-offset-2" href={url} target="_blank" rel="noopener noreferrer">
-      {label}<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+  const current = statusError ? null : readiness;
+  const mergeTone: PrStatusTone = !current || ["draft", "closed", "checking"].includes(current.state) ? "gray" : current.state === "merged" ? "purple" : current.state === "conflicts" ? "red" : current.canMerge ? "green" : "amber";
+  const mergeDetail = statusError ? "Status unavailable. Retrying automatically." : `${stateLabel}. ${reviewMessage} ${readiness ? messages[readiness.state][1] : ""}${readiness && !readiness.linkedHeadMatches ? " Verification required: link and verify the current commit before merging." : ""}`;
+  const review = reviewStatus(current?.reviewDecision);
+  return <div className="min-w-0 space-y-2 text-sm" data-testid="linked-pr-controls">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+    <a className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-950" href={url} target="_blank" rel="noopener noreferrer">
+      {label}<ExternalLink className="h-3 w-3" aria-hidden="true" />
     </a>
-    <Badge>{statusError ? "Status unavailable" : reviewRequired ? "Approval required" : changesRequested ? "Changes requested" : readiness && !readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) ? "Verification required" : stateLabel}</Badge>
-    {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <Button variant="secondary" data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || updating || busy} onClick={() => openConfirmation("merge")}>
-      <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />Merge PR
-    </Button>}
-    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} onReviewed={refreshAfterAction} onDialogChange={open => { interacting.current = open; setReviewOpen(open); }} />}
-    {canMerge && readiness?.canUpdate && <Button variant="secondary" data-testid="update-linked-pr" disabled={!!statusError || updating || busy} onClick={() => openConfirmation("update")}>
-      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />{updating ? "Update requested" : "Update branch"}
-    </Button>}
-    <span className="text-xs text-slate-500" data-testid="linked-pr-status-freshness" title="Status updates automatically while this tab is visible.">{loading ? "Checking status…" : checkedAt ? <>Checked <time dateTime={new Date(checkedAt).toISOString()}>{new Date(checkedAt).toLocaleTimeString()}</time></> : "Status not checked"}</span>
+    <PrState state={current?.pullRequestState ?? null} loading={!readiness && loading} />
+    <PrDiff diff={current?.diff ?? null} url={identity?.url ?? url} />
+    <PrChecks checks={current?.checks ?? null} url={identity?.url ?? url} />
+    <PrStatusHint content={mergeDetail}>
+      {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)}`} data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || updating || busy} onClick={() => openConfirmation("merge")}>
+        <PrMergeIcon tone={mergeTone} />Merge
+      </Button> : <span tabIndex={0} className={prStatusClass(mergeTone)}><PrMergeIcon tone={mergeTone} />Merge</span>}
+    </PrStatusHint>
+    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} decision={current?.reviewDecision} statusUnavailable={!!statusError} onReviewed={refreshAfterAction} onDialogChange={open => { interacting.current = open; setReviewOpen(open); }} /> : <PrStatusHint content={review.detail}><span tabIndex={0} className={prStatusClass(review.tone)}><review.Icon className="h-3 w-3" aria-hidden="true" />Review</span></PrStatusHint>}
+    <PrStatusHint content={loading ? "Checking status…" : checkedAt ? `Checked ${new Date(checkedAt).toLocaleTimeString("en-US", { timeZone: "America/New_York", timeZoneName: "short" })}. Status updates automatically.` : "Status not checked"}>
+      <span tabIndex={0} className="inline-flex text-slate-400" data-testid="linked-pr-status-freshness"><RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} aria-hidden="true" /><span className="sr-only">{loading ? "Checking status…" : checkedAt ? "Checked" : "Status not checked"}</span></span>
+    </PrStatusHint>
     {statusError && <Button variant="ghost" data-testid="retry-linked-pr-status" disabled={loading || busy} onClick={() => setRefreshVersion(version => version + 1)}>Retry</Button>}
     </div>
-    {readiness && !statusError && <div className="space-y-1 text-slate-600" aria-live="polite">
-      {reviewMessage && <p>{reviewMessage}</p>}
-      <p>{messages[readiness.state][1]}</p>
-      {readiness.state === "behind" && !readiness.canUpdate && <p>Update this fork’s branch on GitHub.</p>}
+    {readiness && !statusError && <div className="space-y-1 text-xs text-slate-500" aria-live="polite">
+      <p className="sr-only">{reviewMessage} {messages[readiness.state].join(". ")}</p>
+      {readiness.state === "behind" && <div className="flex flex-wrap items-center gap-2"><span>Branch is behind <code>{readiness.baseBranch}</code>.</span>{canMerge && readiness.canUpdate ? <Button variant="secondary" className="!h-6 !px-2 !py-0 !text-xs" data-testid="update-linked-pr" disabled={updating || busy} onClick={() => openConfirmation("update")}><RefreshCw className="h-3 w-3" aria-hidden="true" />{updating ? "Update requested" : "Update branch"}</Button> : <span>Update this branch on GitHub.</span>}</div>}
       {updating && <p>GitHub accepted the branch update. Checking for the new commit automatically. If it stays out of date, inspect the update on GitHub.</p>}
-      {!readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) && <p className="font-medium text-amber-800">The PR has a new commit. Link and verify the current commit before merging.</p>}
+      {!readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) && <p className="text-amber-800">Verification required: the PR has a new commit. Link and verify the current commit before merging.</p>}
     </div>}
     {!confirming && error && <span role="alert" className="text-red-700">{error}</span>}
     {statusError && <span role="alert" className="text-red-700">Could not refresh PR status: {statusError}</span>}
@@ -192,7 +199,7 @@ const reviewChoices: { event: GitHubReviewEvent; label: string; description: str
   { event: "REQUEST_CHANGES", label: "Request changes", description: "Ask for changes before merging." }
 ];
 
-function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label }: { run: ReproRun; headSha: string; onReviewed: () => void; onDialogChange: (open: boolean) => void; label: string }) {
+function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label, decision, statusUnavailable }: { decision: LinkedPullRequestReadiness["reviewDecision"] | undefined; statusUnavailable: boolean; run: ReproRun; headSha: string; onReviewed: () => void; onDialogChange: (open: boolean) => void; label: string }) {
   const id = useId();
   const [login, setLogin] = useState<string | null>(null);
   const [reviewerKnown, setReviewerKnown] = useState(false);
@@ -256,12 +263,12 @@ function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label }: { 
     }
   }
   const receipt = submitted === "APPROVE" ? "Approved" : submitted === "REQUEST_CHANGES" ? "Changes requested" : "Comment submitted";
+  const status = reviewStatus(decision);
   return <>
-    <Button variant="secondary" data-testid="review-linked-pr" disabled={working || !reviewerKnown} onClick={() => {
+    <PrStatusHint content={statusUnavailable ? "Status unavailable. Retry before reviewing." : status.detail}><Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(status.tone)}`} data-testid="review-linked-pr" disabled={working || !reviewerKnown || statusUnavailable} onClick={() => {
       if (!login) { void submit("connect"); return; }
       setEvent("COMMENT"); setBody(""); setContext(null); setProblem(""); setDialog(true); onDialogChange(true);
-    }}>{!reviewerKnown ? "Checking reviewer…" : login ? "Review PR" : "Connect GitHub to review"}</Button>
-    {login && <Button variant="ghost" disabled={working} onClick={() => void submit("disconnect")}>Disconnect @{login}</Button>}
+    }}><status.Icon className="h-3 w-3" aria-hidden="true" />Review</Button></PrStatusHint>
     {submitted && <span role="status">{receipt} as @{login} for commit {headSha.slice(0, 7)}. GitHub decides whether review requirements are satisfied.</span>}
     {!dialog && problem && <span role="alert" className="text-red-700">{problem}</span>}
     <AFModal size="lg" open={dialog} onClose={() => { if (!submitting.current) closeDialog(); }} title={`Review ${label}`} description={<><span>Submit a GitHub review as @{login}.</span><span className="mt-1 block">Commit <code className="break-all">{headSha}</code></span></>} initialFocusRef={cancel} closeOnEscape={!working} closeOnOverlayClick={!working} hideCloseButton={working}
@@ -270,7 +277,7 @@ function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label }: { 
         <Button data-testid="confirm-review-linked-pr" disabled={!canSubmit} onClick={() => void submit("review")}>{working ? "Submitting…" : "Submit review"}</Button>
       </div>}>
       <div className="space-y-4 p-5 text-sm">
-        <a href={(githubPullRequestIdentity(run.verificationPullRequestUrl!)?.url ?? run.verificationPullRequestUrl!) + "/files"} target="_blank" rel="noopener noreferrer" className="underline">Review the diff on GitHub</a>
+        <div className="flex flex-wrap items-center justify-between gap-2">{login && <Button variant="ghost" disabled={working} onClick={() => { closeDialog(); void submit("disconnect"); }}>Disconnect @{login}</Button>}<a href={(githubPullRequestIdentity(run.verificationPullRequestUrl!)?.url ?? run.verificationPullRequestUrl!) + "/files"} target="_blank" rel="noopener noreferrer" className="underline">Review the diff on GitHub</a></div>
         <div className="space-y-2">
           <label htmlFor={`${id}-comment`} className="block font-medium">Review comment</label>
           <TextArea id={`${id}-comment`} rows={4} value={body} maxLength={GITHUB_REVIEW_BODY_MAX_LENGTH} disabled={working} onChange={e => setBody(e.target.value)} placeholder="Leave a review comment" aria-describedby={`${id}-comment-help`} />

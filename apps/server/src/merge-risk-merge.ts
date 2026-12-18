@@ -1,6 +1,7 @@
 import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
-import type { LinkedPullRequestReadiness } from "../../shared/types.js";
+import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestDiff } from "../../shared/types.js";
 import { z } from "zod";
+import { DEFAULT_CHANGED_FILE_RULES } from "./changed-file-taxonomy.js";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
 import { createInstallationToken, lookupGitHubRepository, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes } from "./github-actions-artifact.js";
@@ -307,21 +308,94 @@ async function linkedPullRequestClient(config: GitHubAppConfig, installationId: 
   return { client, details, repository };
 }
 
-/** Read GitHub's aggregate review decision instead of inferring approval requirements from individual reviews. */
+const count = z.number().int().nonnegative();
+const stateCounts = z.array(z.object({ state: z.string(), count })).nullable();
+const readinessNodeSchema = z.object({ node: z.object({
+  headRefOid: sha, baseRefOid: sha,
+  reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(), mergeStateStatus: z.string(),
+  additions: count, deletions: count, changedFiles: count,
+  files: z.object({ nodes: z.array(z.object({ path: z.string(), additions: count, deletions: count })),
+    pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }) }).nullable(),
+  commits: z.object({ nodes: z.array(z.object({ commit: z.object({ oid: sha, statusCheckRollup: z.object({ contexts: z.object({
+    totalCount: count, checkRunCountsByState: stateCounts, statusContextCountsByState: stateCounts
+  }) }).nullable() }) })) })
+}) });
+const readinessQuery = `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest {
+  headRefOid baseRefOid reviewDecision mergeStateStatus additions deletions changedFiles
+  files(first: 100, after: $after) { nodes { path additions deletions } pageInfo { hasNextPage endCursor } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 1) {
+    totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+  } } } } }
+} } }`;
+type ReadinessNode = z.infer<typeof readinessNodeSchema>["node"];
+
+/** Aggregate all contexts, including legacy statuses, without truncating the check bar at 100 checks. */
+function pullRequestChecks(node: ReadinessNode): PullRequestChecks | null {
+  const commit = node.commits.nodes[0]?.commit;
+  if (!commit || commit.oid !== node.headRefOid) return null;
+  const contexts = commit.statusCheckRollup?.contexts;
+  const result: PullRequestChecks = { passed: 0, failed: 0, pending: 0, skipped: 0, cancelled: 0, unknown: 0 };
+  if (!contexts) return result;
+  for (const entry of [...(contexts.checkRunCountsByState ?? []), ...(contexts.statusContextCountsByState ?? [])]) {
+    const key = entry.state === "SUCCESS" ? "passed"
+      : ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(entry.state) ? "failed"
+      : ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING"].includes(entry.state) ? "pending"
+      : ["NEUTRAL", "SKIPPED"].includes(entry.state) ? "skipped" : entry.state === "CANCELLED" ? "cancelled" : "unknown";
+    result[key] += entry.count;
+  }
+  const counted = Object.values(result).reduce((sum, value) => sum + value, 0);
+  if (counted > contexts.totalCount) return null;
+  result.unknown += contexts.totalCount - counted;
+  return result;
+}
+
+/** Path classification is owned here, never inferred by the UI. Non-test/docs files count as implementation. */
+function addDiffFile(diff: PullRequestDiff, file: { path: string; additions: number; deletions: number }) {
+  const classification = DEFAULT_CHANGED_FILE_RULES.find(rule => ["test", "docs"].includes(rule.id) && rule.pattern.test(file.path))?.id;
+  const test = classification === "test" || /(?:-self-check|-fixture)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/.test(file.path);
+  const stat = diff[test ? "tests" : classification === "docs" ? "documentation" : "implementation"];
+  stat.files++; stat.additions += file.additions; stat.deletions += file.deletions;
+}
+
+/** Read GitHub eligibility, diff categories and check counts for the same head and base. */
 export async function linkedPullRequestReadiness(config: GitHubAppConfig, installationId: number, url: string, linkedSha: string): Promise<LinkedPullRequestReadiness> {
-  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "read", pull_requests: "read" });
+  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "read", pull_requests: "read", checks: "read" });
+  async function read(after: string | null) {
+    const response = await client.graphql(readinessQuery, { id: details.node_id, after });
+    if (response.status !== 200 || response.errors.length) fail(response.status === 403 ? AUTO_MERGE_PERMISSION_MISSING : "manual_pr_readiness_unavailable");
+    const node = readinessNodeSchema.parse(response.data).node;
+    if (node.headRefOid !== details.head.sha) fail("auto_merge_head_moved");
+    return node;
+  }
+  const node = await read(null);
+  const diff: PullRequestDiff = {
+    implementation: { files: 0, additions: 0, deletions: 0 }, tests: { files: 0, additions: 0, deletions: 0 }, documentation: { files: 0, additions: 0, deletions: 0 }
+  };
+  let page = node, complete = false;
+  const paths = new Set<string>(), cursors = new Set<string>();
+  // GitHub exposes at most 3,000 PR files. Never show partial or mixed-revision totals as a complete breakdown.
+  for (let index = 0; index < 30 && page.files; index++) {
+    if (page.baseRefOid !== node.baseRefOid || page.additions !== node.additions || page.deletions !== node.deletions || page.changedFiles !== node.changedFiles) break;
+    for (const file of page.files.nodes) {
+      if (paths.has(file.path)) continue;
+      paths.add(file.path); addDiffFile(diff, file);
+    }
+    if (!page.files.pageInfo.hasNextPage) { complete = true; break; }
+    const cursor = page.files.pageInfo.endCursor;
+    if (!cursor || cursors.has(cursor) || index === 29) break;
+    cursors.add(cursor); page = await read(cursor);
+  }
+  const totals = Object.values(diff).reduce((sum, stat) => ({ files: sum.files + stat.files, additions: sum.additions + stat.additions, deletions: sum.deletions + stat.deletions }), { files: 0, additions: 0, deletions: 0 });
+  const pullRequestState = details.merged ? "merged" : details.state === "closed" ? "closed" : details.draft ? "draft" : "open";
   const result: LinkedPullRequestReadiness = {
-    state: details.merged ? "merged" : details.state === "closed" ? "closed" : details.draft ? "draft" : "checking",
-    reviewDecision: null, headSha: details.head.sha, baseBranch: details.base.ref,
+    pullRequestState,
+    diff: complete && totals.files === node.changedFiles && totals.additions === node.additions && totals.deletions === node.deletions ? diff : null,
+    checks: pullRequestChecks(node),
+    state: pullRequestState === "open" ? "checking" : pullRequestState,
+    reviewDecision: node.reviewDecision, headSha: details.head.sha, baseBranch: details.base.ref,
     linkedHeadMatches: details.head.sha === linkedSha, canMerge: false, canUpdate: false
   };
-  if (["merged", "closed", "draft"].includes(result.state)) return result;
-  const response = await client.graphql("query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid reviewDecision mergeStateStatus } } }", { id: details.node_id });
-  if (response.status !== 200 || response.errors.length) fail(response.status === 403 ? AUTO_MERGE_PERMISSION_MISSING : "manual_pr_readiness_unavailable");
-  const node = z.object({ node: z.object({ headRefOid: sha, reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(), mergeStateStatus: z.string() }) }).parse(response.data).node;
-  // REST and GraphQL must describe the same commit. Never combine eligibility from different heads.
-  if (node.headRefOid !== details.head.sha) fail("auto_merge_head_moved");
-  result.reviewDecision = node.reviewDecision;
+  if (pullRequestState !== "open") return result;
   result.state = node.mergeStateStatus === "CLEAN" ? "ready" : node.mergeStateStatus === "BEHIND" ? "behind"
     : node.mergeStateStatus === "DIRTY" ? "conflicts" : node.mergeStateStatus === "UNSTABLE" ? "checks_not_passing" : node.mergeStateStatus === "UNKNOWN" ? "checking" : "blocked";
   result.canUpdate = result.state === "behind" && details.head.repo?.id === details.base.repo.id;

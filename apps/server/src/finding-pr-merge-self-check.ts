@@ -82,7 +82,7 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     next();
   });
   registerFindingPrMergeRoute(app, { store,
-    readiness: async () => ({ state: "ready", reviewDecision: null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false }),
+    readiness: async () => ({ state: "ready", pullRequestState: "open", diff: null, checks: null, reviewDecision: null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false }),
     update: async (id, link, commit) => { calls++; assert.deepEqual([id, link, commit], [installation, url, sha]); return { status: "updating" }; },
     merge: async (id, link, commit) => {
     calls++;
@@ -163,7 +163,7 @@ for (const [mergeState, reviewDecision, _checksState, expected, canMerge, canUpd
     const result = await linkedPullRequestReadiness(config, installation, url, sha);
     assert.deepEqual([result.state, result.reviewDecision, result.canMerge, result.canUpdate], [expected, reviewDecision, canMerge, canUpdate]);
     assert.equal(github.state.merges.length + github.state.updates.length, 0);
-    assert.deepEqual(github.state.tokens.at(-1)?.permissions, { contents: "read", pull_requests: "read" });
+    assert.deepEqual(github.state.tokens.at(-1)?.permissions, { contents: "read", pull_requests: "read", checks: "read" });
   } finally { restore(); }
 });
 
@@ -219,5 +219,44 @@ for (const scenario of ["stale", "conflicts", "fork", "closed", "permission", "r
     if (scenario === "rejected") github.state.updateStatus = 422;
     await assert.rejects(updateLinkedPullRequestBranch(config, installation, url, sha));
     assert.equal(github.state.pr.head.sha, scenario === "stale" ? "b".repeat(40) : sha);
+  } finally { restore(); }
+});
+
+test("readiness categorizes every diff page while preserving shipped files and zero-line binary changes", async () => {
+  const github = fakeMergeGitHub(), restore = github.install();
+  try {
+    github.state.readinessFiles = [
+      ...Array.from({ length: 101 }, (_, index) => ({ path: `src/components/component-${index}.tsx`, additions: 2, deletions: 1 })),
+      { path: "tests/accounts.spec.ts", additions: 6, deletions: 2 },
+      { path: "apps/server/export-self-check.ts", additions: 4, deletions: 0 },
+      { path: "apps/server/export-fixture.ts", additions: 3, deletions: 1 },
+      { path: "api/README.md", additions: 5, deletions: 2 },
+      { path: "docs/architecture.svg", additions: 0, deletions: 0 },
+      { path: "src/features/tests/index.tsx", additions: 8, deletions: 2 },
+      { path: "src/guide.mdx", additions: 3, deletions: 1 }
+    ];
+    const result = await linkedPullRequestReadiness(config, installation, url, sha);
+    assert.deepEqual(result.diff, { implementation: { files: 103, additions: 213, deletions: 104 }, tests: { files: 3, additions: 13, deletions: 3 }, documentation: { files: 2, additions: 5, deletions: 2 } });
+    assert.equal(github.state.graphql.length, 2);
+    github.state.readinessTotalFiles = 109;
+    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).diff, null, "incomplete lists do not masquerade as complete counts");
+    github.state.readinessTotalFiles = 0; github.state.readinessFiles = [];
+    assert.deepEqual((await linkedPullRequestReadiness(config, installation, url, sha)).diff?.implementation, { files: 0, additions: 0, deletions: 0 });
+  } finally { restore(); }
+});
+
+test("readiness counts all check conclusions and legacy statuses without greenwashing cancelled or stale checks", async () => {
+  const github = fakeMergeGitHub(), restore = github.install();
+  try {
+    github.state.readinessContexts = { totalCount: 140,
+      checkRunCountsByState: [{ state: "SUCCESS", count: 120 }, { state: "TIMED_OUT", count: 2 }, { state: "QUEUED", count: 2 }, { state: "SKIPPED", count: 3 }, { state: "NEUTRAL", count: 1 }, { state: "CANCELLED", count: 2 }, { state: "STALE", count: 1 }],
+      statusContextCountsByState: [{ state: "SUCCESS", count: 4 }, { state: "ERROR", count: 1 }, { state: "EXPECTED", count: 1 }, { state: "PENDING", count: 1 }]
+    };
+    const result = await linkedPullRequestReadiness(config, installation, url, sha);
+    assert.deepEqual(result.checks, { passed: 124, failed: 3, pending: 4, skipped: 4, cancelled: 2, unknown: 3 });
+    github.state.readinessContexts = null;
+    assert.deepEqual((await linkedPullRequestReadiness(config, installation, url, sha)).checks, { passed: 0, failed: 0, pending: 0, skipped: 0, cancelled: 0, unknown: 0 });
+    github.state.readinessContexts = { totalCount: 0, checkRunCountsByState: [{ state: "SUCCESS", count: 1 }], statusContextCountsByState: [] };
+    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).checks, null);
   } finally { restore(); }
 });

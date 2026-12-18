@@ -54,6 +54,10 @@ export function fakeMergeGitHub() {
     enableErrors: [] as { type?: string; message: string }[], graphqlStatus: 200,
     reviewDecision: null as "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null,
     readinessHead: null as string | null,
+    readinessBase: "c".repeat(40),
+    readinessFiles: [{ path: "src/export.ts", additions: 4, deletions: 1 }],
+    readinessTotalFiles: null as number | null,
+    readinessContexts: { totalCount: 3, checkRunCountsByState: [{ state: "SUCCESS", count: 2 }, { state: "NEUTRAL", count: 1 }], statusContextCountsByState: [] as { state: string; count: number }[] } as null | { totalCount: number; checkRunCountsByState: { state: string; count: number }[] | null; statusContextCountsByState: { state: string; count: number }[] | null },
     updateStatus: 202, updates: [] as Record<string, unknown>[],
     mergeStatus: 200,
     calls: [] as string[], tokens: [] as Record<string, unknown>[], graphql: [] as { query: string; variables: Record<string, unknown> }[], merges: [] as Record<string, unknown>[]
@@ -66,6 +70,10 @@ export function fakeMergeGitHub() {
       state.graphql.push({ query, variables });
       if (state.graphqlStatus !== 200) return Response.json({ message: "Resource not accessible by integration" }, { status: state.graphqlStatus });
       if (query.includes("reviewDecision")) return Response.json({ data: { node: {
+        baseRefOid: state.readinessBase,
+        additions: state.readinessFiles.reduce((sum, file) => sum + file.additions, 0), deletions: state.readinessFiles.reduce((sum, file) => sum + file.deletions, 0), changedFiles: state.readinessTotalFiles ?? state.readinessFiles.length,
+        files: { nodes: state.readinessFiles.slice(Number(variables.after ?? 0), Number(variables.after ?? 0) + 100), pageInfo: { hasNextPage: Number(variables.after ?? 0) + 100 < state.readinessFiles.length, endCursor: String(Number(variables.after ?? 0) + 100) } },
+        commits: { nodes: [{ commit: { oid: state.readinessHead ?? state.pr.head.sha, statusCheckRollup: state.readinessContexts ? { contexts: state.readinessContexts } : null } }] },
         headRefOid: state.readinessHead ?? state.pr.head.sha, reviewDecision: state.reviewDecision,
         mergeStateStatus: ({ clean: "CLEAN", dirty: "DIRTY", behind: "BEHIND", blocked: "BLOCKED", unknown: "UNKNOWN" } as Record<string, string>)[state.pr.mergeable_state ?? "unknown"] ?? "UNSTABLE"
       } } });

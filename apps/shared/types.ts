@@ -122,8 +122,15 @@ export type GitHubIssueLink = {
 
 export type GitHubPullRequestStatus = "draft" | "open" | "closed" | "merged";
 
+export type PullRequestDiffStat = { files: number; additions: number; deletions: number };
+export type PullRequestDiff = Record<"implementation" | "tests" | "documentation", PullRequestDiffStat>;
+export type PullRequestChecks = { passed: number; failed: number; pending: number; skipped: number; cancelled: number; unknown: number };
+
 /** GitHub owns eligibility; linked verification remains bound to its original commit after branch updates. */
 export interface LinkedPullRequestReadiness {
+  pullRequestState: GitHubPullRequestStatus;
+  diff: PullRequestDiff | null;
+  checks: PullRequestChecks | null;
   state: "ready" | "behind" | "conflicts" | "blocked" | "checks_not_passing" | "checking" | "draft" | "closed" | "merged" | "unprotected";
   reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
   headSha: string;

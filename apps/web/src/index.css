@@ -469,3 +469,19 @@ pre {
 .bugspray-repro-history-table .afui-data-table__row:hover {
   background: transparent;
 }
+
+/* Rich PR metadata shares the standard tooltip behavior with a readable light surface. */
+.linked-pr-tooltip[data-placement="bottom"] > .afui-design-tooltip__content {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  transform: none !important;
+  max-width: min(22rem, calc(100vw - 2rem));
+  padding: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #334155;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+}

@@ -6,7 +6,11 @@ import { chromium, expect, type Page } from "@playwright/test";
 import { withCatalogServer } from "../../server/src/catalog-api-self-check.js";
 
 const sha = "7b9a4c2e6d1f8a3b5c0d9e2f4a6b8c1d3e5f7a9b";
-const ready = { state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
+const metadata = {
+  pullRequestState: "open", diff: { implementation: { files: 23, additions: 452, deletions: 274 }, tests: { files: 17, additions: 630, deletions: 88 }, documentation: { files: 1, additions: 27, deletions: 0 } },
+  checks: { passed: 8, failed: 0, pending: 0, skipped: 1, cancelled: 0, unknown: 0 }
+};
+const ready = { ...metadata, state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
 const browserCoverage: unknown[] = [];
 
 async function capturePrState(page: Page, name: string) {
@@ -49,7 +53,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
     let started: (() => void) | undefined;
     const pending = new Promise<void>(resolve => { started = resolve; });
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
-    await page.route("**/pull-request-readiness", route => route.fulfill({ json: readiness }));
+    await page.route("**/pull-request-readiness", route => route.fulfill({ json: { ...readiness, pullRequestState: ["draft", "closed", "merged"].includes(readiness.state) ? readiness.state : "open" } }));
     await page.route("**/update-pull-request", async route => {
       updateCalls++;
       assert.equal(route.request().postDataJSON().expectedHeadSha, readiness.headSha);
@@ -233,7 +237,7 @@ test("PR status refreshes while visible, backs off on failure and rechecks close
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
     await page.route("**/pull-request-readiness", route => {
       calls++;
-      return route.fulfill(fail ? { status: 502, json: { error: "GitHub is temporarily unavailable." } } : { json: readiness });
+      return route.fulfill(fail ? { status: 502, json: { error: "GitHub is temporarily unavailable." } } : { json: { ...readiness, pullRequestState: ["draft", "closed", "merged"].includes(readiness.state) ? readiness.state : "open" } });
     });
     for (const view of ["findings", "next/findings"]) {
       readiness = { ...ready, state: "blocked", reviewDecision: "REVIEW_REQUIRED", canMerge: false };
@@ -378,5 +382,47 @@ test("late PR readiness cannot overwrite a different finding after navigation", 
     await expect(page.getByTestId("linked-pr-controls")).toContainText("Merge conflicts");
     await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
     assert.equal(calls.first, first);
+  });
+});
+
+test("compact PR metadata exposes the diff breakdown, check proportions and distinct lifecycle states in both views", { timeout: 60_000 }, async () => {
+  await withFindingPrPage(async (page, base) => {
+    let status = { ...ready };
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route("**/pull-request-readiness", route => route.fulfill({ json: status }));
+    for (const view of ["findings", "next/findings"]) {
+      status = { ...ready };
+      await page.goto(`${base}/${view}/1`);
+      await expect(page.getByTestId("linked-pr-state")).toHaveText("Open");
+      await expect(page.getByTestId("linked-pr-diff")).toHaveText("+452−274");
+      await page.getByTestId("linked-pr-diff").hover();
+      const diff = page.getByRole("tooltip").filter({ hasText: "Files changed" });
+      await expect(diff).toHaveCSS("opacity", "1");
+      for (const text of ["Implementation 23", "Tests 17", "Documentation 1", "+630", "−88"]) await expect(diff).toContainText(text);
+      await capturePrState(page, `${view.replaceAll("/", "-")}-diff-breakdown`);
+      await page.getByTestId("linked-pr-checks").hover();
+      const checks = page.getByRole("tooltip").filter({ hasText: "8 passed" });
+      await expect(checks).toHaveCSS("opacity", "1");
+      await expect(checks).toContainText("1 skipped or neutral");
+      await capturePrState(page, `${view.replaceAll("/", "-")}-checks-breakdown`);
+      for (const [state, pullRequestState] of [["draft", "draft"], ["closed", "closed"], ["merged", "merged"]] as const) {
+        status = { ...ready, state, pullRequestState, canMerge: false };
+        await page.reload();
+        await expect(page.getByTestId("linked-pr-state")).toHaveText(pullRequestState[0].toUpperCase() + pullRequestState.slice(1));
+        await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
+        await capturePrState(page, `${view.replaceAll("/", "-")}-${state}`);
+      }
+      status = { ...ready, checks: { passed: 0, failed: 0, pending: 0, skipped: 0, cancelled: 2, unknown: 1 }, canMerge: false };
+      await page.reload();
+      await expect(page.getByTestId("linked-pr-checks")).toHaveAccessibleName(/2 cancelled · 1 unknown or stale/);
+      await expect(page.getByTestId("linked-pr-checks")).toHaveClass(/text-slate-500/);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByTestId("linked-pr-diff").focus();
+      await expect(diff).toHaveCSS("opacity", "1");
+      const bounds = await diff.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 390, "the complete hover breakdown fits the phone viewport");
+      await capturePrState(page, `${view.replaceAll("/", "-")}-phone-diff`);
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
   });
 });
