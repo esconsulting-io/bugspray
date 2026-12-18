@@ -22,6 +22,10 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const sha = run.verificationCommitSha;
   const [readiness, setReadiness] = useState<LinkedPullRequestReadiness | null>(null);
   const [loading, setLoading] = useState(true);
+  const [checkedAt, setCheckedAt] = useState<number | null>(null);
+  const [statusError, setStatusError] = useState("");
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [action, setAction] = useState<"merge" | "update">("merge");
   const [updateRequested, setUpdateRequested] = useState("");
   const [error, setError] = useState("");
@@ -29,51 +33,89 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const mounted = useRef(false);
+  const interacting = useRef(false);
+  const fastUntil = useRef(0);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const identity = githubPullRequestIdentity(url);
   const label = identity ? `${identity.repository} PR ${identity.number}` : url;
 
+  const paused = confirming || reviewOpen || busy;
   useEffect(() => {
     mounted.current = true;
-    const controller = new AbortController();
-    void (async () => {
+    if (paused) {
+      setLoading(false);
+      return () => { mounted.current = false; };
+    }
+    let timer: number | undefined, controller: AbortController | undefined;
+    let disposed = false, terminal = false, failures = 0;
+    // One request at a time; pausing cancels the request as well as the next timer.
+    async function refresh() {
+      if (disposed || terminal || document.hidden || controller || interacting.current || pending.current) return;
+      window.clearTimeout(timer);
+      const request = new AbortController();
+      controller = request;
+      setLoading(true);
       try {
-        const result = await api<LinkedPullRequestReadiness>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-readiness`, { signal: controller.signal });
-        if (!controller.signal.aborted) setReadiness(result);
+        const result = await api<LinkedPullRequestReadiness>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-readiness`, { signal: request.signal });
+        if (request.signal.aborted || interacting.current || pending.current) return;
+        failures = 0;
+        terminal = result.state === "merged" || result.state === "closed";
+        setReadiness(result); setCheckedAt(Date.now()); setStatusError("");
+        setUpdateRequested(previous => previous === result.headSha ? previous : "");
       } catch (err) {
-        if (controller.signal.aborted) return;
-        setError(errorMessage(err));
+        if (request.signal.aborted || interacting.current || pending.current) return;
+        failures++;
+        setStatusError(errorMessage(err));
       } finally {
-        if (!controller.signal.aborted) setLoading(false);
+        if (!disposed) {
+          controller = undefined;
+          setLoading(false);
+          if (!terminal && !document.hidden) timer = window.setTimeout(() => void refresh(), request.signal.aborted ? 0 : failures
+            ? Math.min(300_000, 30_000 * 2 ** failures) : Date.now() < fastUntil.current ? 5000 : 30_000);
+        }
       }
-    })();
-    return () => { mounted.current = false; controller.abort(); };
-  }, [run.id]);
+    }
+    function visibilityChanged() {
+      if (document.hidden) {
+        window.clearTimeout(timer); controller?.abort();
+      } else resume();
+    }
+    // A closed PR can be reopened elsewhere; returning to the tab always rechecks it.
+    function resume() { terminal = false; void refresh(); }
+    void refresh();
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("focus", resume);
+    return () => {
+      mounted.current = false; disposed = true; window.clearTimeout(timer); controller?.abort();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      window.removeEventListener("focus", resume);
+    };
+  }, [run.id, paused, refreshVersion]);
 
-  async function perform(operation: "refresh" | "merge" | "update") {
-    if (pending.current || loading || (operation !== "refresh" && !readiness)) return;
+  function refreshAfterAction() {
+    fastUntil.current = Date.now() + 60_000;
+    setRefreshVersion(version => version + 1);
+  }
+
+  function closeConfirmation() { interacting.current = false; setConfirming(false); }
+
+  async function perform(operation: "merge" | "update") {
+    if (pending.current || statusError || !readiness) return;
     pending.current = true;
-    setLoading(operation === "refresh");
-    setBusy(operation !== "refresh");
+    setBusy(true);
     setError("");
     try {
-      if (operation === "refresh") {
-        const result = await api<LinkedPullRequestReadiness>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-readiness`);
-        if (mounted.current) setReadiness(result);
-      } else {
-        await api(`/api/repro-runs/${encodeURIComponent(run.id)}/${operation}-pull-request`, {
-          method: "POST", body: JSON.stringify({ expectedHeadSha: operation === "merge" ? sha : readiness!.headSha })
-        });
-        if (mounted.current) {
-          if (operation === "merge") { setReadiness({ ...readiness!, state: "merged", canMerge: false, canUpdate: false }); onMerged?.(); }
-          else setUpdateRequested(readiness!.headSha);
-          setConfirming(false);
-        }
+      await api(`/api/repro-runs/${encodeURIComponent(run.id)}/${operation}-pull-request`, {
+        method: "POST", body: JSON.stringify({ expectedHeadSha: operation === "merge" ? sha : readiness!.headSha })
+      });
+      if (mounted.current) {
+        if (operation === "merge") { setReadiness({ ...readiness!, state: "merged", canMerge: false, canUpdate: false }); onMerged?.(); }
+        else setUpdateRequested(readiness!.headSha);
+        closeConfirmation(); refreshAfterAction();
       }
     } catch (err) {
       if (mounted.current) {
         setError(errorMessage(err));
-        if (operation === "refresh") setReadiness(null);
       }
     } finally {
       pending.current = false;
@@ -87,7 +129,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     conflicts: ["Merge conflicts", "Resolve conflicts on GitHub or in a local checkout before merging."],
     blocked: ["Merge blocked", "GitHub is blocking this merge. Review checks, conversations and branch rules on GitHub."],
     checks_not_passing: ["Checks not passing", "Checks are pending or failing. Inspect their results on GitHub before merging."],
-    checking: ["Checking mergeability", "GitHub is calculating merge readiness. Refresh status shortly."],
+    checking: ["Checking mergeability", "GitHub is calculating merge readiness. Status updates automatically."],
     draft: ["Draft", "Mark this PR ready for review on GitHub before merging."],
     closed: ["Closed", "This PR was closed without merging."],
     merged: ["Merged", "This PR has been merged."],
@@ -99,32 +141,34 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const stateLabel = readiness ? messages[readiness.state][0] : error ? "Status unavailable" : "Checking PR status…";
   const reviewMessage = reviewRequired ? "Required approval is missing. Approve with an eligible GitHub account."
     : changesRequested ? "A reviewer requested changes. Address the review on GitHub before merging." : "";
-  const openConfirmation = (value: "merge" | "update") => { setAction(value); setError(""); setConfirming(true); };
+  const openConfirmation = (value: "merge" | "update") => { interacting.current = true; setAction(value); setError(""); setConfirming(true); };
 
   return <div className="min-w-0 space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-sm" data-testid="linked-pr-controls">
     <div className="flex flex-wrap items-center gap-2">
     <a className="inline-flex items-center gap-1 text-slate-900 underline underline-offset-2" href={url} target="_blank" rel="noopener noreferrer">
       {label}<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
     </a>
-    <Badge>{reviewRequired ? "Approval required" : changesRequested ? "Changes requested" : readiness && !readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) ? "Verification required" : stateLabel}</Badge>
-    {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <Button variant="secondary" data-testid="merge-linked-pr" disabled={!readiness.canMerge || loading || updating || busy} onClick={() => openConfirmation("merge")}>
+    <Badge>{statusError ? "Status unavailable" : reviewRequired ? "Approval required" : changesRequested ? "Changes requested" : readiness && !readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) ? "Verification required" : stateLabel}</Badge>
+    {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <Button variant="secondary" data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || updating || busy} onClick={() => openConfirmation("merge")}>
       <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />Merge PR
     </Button>}
-    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} onReviewed={() => void perform("refresh")} />}
-    {canMerge && readiness?.canUpdate && <Button variant="secondary" data-testid="update-linked-pr" disabled={loading || updating || busy} onClick={() => openConfirmation("update")}>
+    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} onReviewed={refreshAfterAction} onDialogChange={open => { interacting.current = open; setReviewOpen(open); }} />}
+    {canMerge && readiness?.canUpdate && <Button variant="secondary" data-testid="update-linked-pr" disabled={!!statusError || updating || busy} onClick={() => openConfirmation("update")}>
       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />{updating ? "Update requested" : "Update branch"}
     </Button>}
-    <Button variant="ghost" data-testid="refresh-linked-pr" disabled={loading || busy} onClick={() => void perform("refresh")}>{loading ? "Checking…" : "Refresh status"}</Button>
+    <span className="text-xs text-slate-500" data-testid="linked-pr-status-freshness" title="Status updates automatically while this tab is visible.">{loading ? "Checking status…" : checkedAt ? <>Checked <time dateTime={new Date(checkedAt).toISOString()}>{new Date(checkedAt).toLocaleTimeString()}</time></> : "Status not checked"}</span>
+    {statusError && <Button variant="ghost" data-testid="retry-linked-pr-status" disabled={loading || busy} onClick={() => setRefreshVersion(version => version + 1)}>Retry</Button>}
     </div>
     {readiness && <div className="space-y-1 text-slate-600" aria-live="polite">
       {reviewMessage && <p>{reviewMessage}</p>}
       <p>{messages[readiness.state][1]}</p>
       {readiness.state === "behind" && !readiness.canUpdate && <p>Update this fork’s branch on GitHub.</p>}
-      {updating && <p>GitHub accepted the branch update. Refresh status to confirm the new commit. If it stays out of date, inspect the update on GitHub.</p>}
+      {updating && <p>GitHub accepted the branch update. Checking for the new commit automatically. If it stays out of date, inspect the update on GitHub.</p>}
       {!readiness.linkedHeadMatches && !["merged", "closed"].includes(readiness.state) && <p className="font-medium text-amber-800">The PR has a new commit. Link and verify the current commit before merging.</p>}
     </div>}
     {!confirming && error && <span role="alert" className="text-red-700">{error}</span>}
-    <AFModal open={confirming} onClose={() => { if (!pending.current) setConfirming(false); }} title={`${action === "merge" ? "Merge" : "Update branch for"} ${label}?`}
+    {statusError && <span role="alert" className="text-red-700">Could not refresh PR status: {statusError}</span>}
+    <AFModal open={confirming} onClose={() => { if (!pending.current) closeConfirmation(); }} title={`${action === "merge" ? "Merge" : "Update branch for"} ${label}?`}
       description={action === "merge" ? "Squash and merge this fix into its target branch. GitHub’s required checks and branch rules must pass." : `Merge the latest ${readiness?.baseBranch} into this PR branch on GitHub.`}
       initialFocusRef={cancelRef} closeOnEscape={!busy} closeOnOverlayClick={!busy} hideCloseButton={busy}>
       <div className="space-y-3 p-5 text-sm text-slate-900">
@@ -134,7 +178,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
         {error && <p role="alert" className="text-red-700">{error}</p>}
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
-        <Button ref={cancelRef} variant="secondary" disabled={busy} onClick={() => setConfirming(false)}>Cancel</Button>
+        <Button ref={cancelRef} variant="secondary" disabled={busy} onClick={closeConfirmation}>Cancel</Button>
         <Button data-testid={action === "merge" ? "confirm-merge-linked-pr" : "confirm-update-linked-pr"} disabled={busy} onClick={() => void perform(action)}>{busy ? (action === "merge" ? "Merging…" : "Requesting update…") : (action === "merge" ? "Squash and merge" : "Update branch")}</Button>
       </div>
     </AFModal>
@@ -148,7 +192,7 @@ const reviewChoices: { event: GitHubReviewEvent; label: string; description: str
   { event: "REQUEST_CHANGES", label: "Request changes", description: "Ask for changes before merging." }
 ];
 
-function FindingPrReview({ run, headSha, onReviewed, label }: { run: ReproRun; headSha: string; onReviewed: () => void; label: string }) {
+function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label }: { run: ReproRun; headSha: string; onReviewed: () => void; onDialogChange: (open: boolean) => void; label: string }) {
   const id = useId();
   const [login, setLogin] = useState<string | null>(null);
   const [reviewerKnown, setReviewerKnown] = useState(false);
@@ -180,7 +224,7 @@ function FindingPrReview({ run, headSha, onReviewed, label }: { run: ReproRun; h
         const result = await api<LinkedPullRequestReviewContext>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-review-context`, { signal: controller.signal });
         if (controller.signal.aborted) return;
         if (result.login !== login) throw new Error("The connected GitHub reviewer changed. Reconnect before reviewing.");
-        if (result.headSha !== headSha) throw new Error("The PR commit changed. Close this dialog and refresh its status before reviewing.");
+        if (result.headSha !== headSha) throw new Error("The PR commit changed. Close this dialog to refresh its status before reviewing.");
         setContext(result);
       } catch (failure) {
         if (!controller.signal.aborted) setProblem(errorMessage(failure));
@@ -189,6 +233,7 @@ function FindingPrReview({ run, headSha, onReviewed, label }: { run: ReproRun; h
     return () => controller.abort();
   }, [dialog, run.id, headSha, login]);
   const canSubmit = Boolean(context && !working && (event === "APPROVE" || body.trim()) && (!context.isAuthor || event === "COMMENT"));
+  function closeDialog() { setDialog(false); onDialogChange(false); }
   async function submit(operation: "connect" | "review" | "disconnect") {
     if (submitting.current || (operation === "review" && !canSubmit)) return;
     submitting.current = true; setWorking(true); setProblem("");
@@ -201,7 +246,7 @@ function FindingPrReview({ run, headSha, onReviewed, label }: { run: ReproRun; h
         if (active.current) { setLogin(null); setSubmitted(null); }
       } else {
         await api(`/api/repro-runs/${encodeURIComponent(run.id)}/review-pull-request`, { method: "POST", body: JSON.stringify({ expectedHeadSha: headSha, reviewer: login, expectedPullRequestUrl: githubPullRequestIdentity(run.verificationPullRequestUrl!)!.url, review: { event, body } }) });
-        if (active.current) { setDialog(false); setSubmitted(event); onReviewed(); }
+        if (active.current) { closeDialog(); setSubmitted(event); onReviewed(); }
       }
     } catch (failure) {
       if (active.current) setProblem(errorMessage(failure));
@@ -214,14 +259,14 @@ function FindingPrReview({ run, headSha, onReviewed, label }: { run: ReproRun; h
   return <>
     <Button variant="secondary" data-testid="review-linked-pr" disabled={working || !reviewerKnown} onClick={() => {
       if (!login) { void submit("connect"); return; }
-      setEvent("COMMENT"); setBody(""); setContext(null); setProblem(""); setDialog(true);
+      setEvent("COMMENT"); setBody(""); setContext(null); setProblem(""); setDialog(true); onDialogChange(true);
     }}>{!reviewerKnown ? "Checking reviewer…" : login ? "Review PR" : "Connect GitHub to review"}</Button>
     {login && <Button variant="ghost" disabled={working} onClick={() => void submit("disconnect")}>Disconnect @{login}</Button>}
     {submitted && <span role="status">{receipt} as @{login} for commit {headSha.slice(0, 7)}. GitHub decides whether review requirements are satisfied.</span>}
     {!dialog && problem && <span role="alert" className="text-red-700">{problem}</span>}
-    <AFModal size="lg" open={dialog} onClose={() => { if (!submitting.current) setDialog(false); }} title={`Review ${label}`} description={<><span>Submit a GitHub review as @{login}.</span><span className="mt-1 block">Commit <code className="break-all">{headSha}</code></span></>} initialFocusRef={cancel} closeOnEscape={!working} closeOnOverlayClick={!working} hideCloseButton={working}
+    <AFModal size="lg" open={dialog} onClose={() => { if (!submitting.current) closeDialog(); }} title={`Review ${label}`} description={<><span>Submit a GitHub review as @{login}.</span><span className="mt-1 block">Commit <code className="break-all">{headSha}</code></span></>} initialFocusRef={cancel} closeOnEscape={!working} closeOnOverlayClick={!working} hideCloseButton={working}
       footer={<div className="flex justify-end gap-2">
-        <Button ref={cancel} variant="secondary" disabled={working} onClick={() => setDialog(false)}>Cancel</Button>
+        <Button ref={cancel} variant="secondary" disabled={working} onClick={closeDialog}>Cancel</Button>
         <Button data-testid="confirm-review-linked-pr" disabled={!canSubmit} onClick={() => void submit("review")}>{working ? "Submitting…" : "Submit review"}</Button>
       </div>}>
       <div className="space-y-4 p-5 text-sm">
