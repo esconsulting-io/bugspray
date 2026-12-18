@@ -88,6 +88,9 @@ test("GitHub reviews use the human token, all review outcomes and refuse stale h
     revoked=true;
     await assert.rejects(githubUserReview(config,operation),error=>{assert.equal((error as {status:number}).status,409);return true;});
     assert.equal(reviewSubmissionSchema.safeParse({event:"APPROVE",body:"x".repeat(8001)}).success,false);
-    assert.deepEqual(reviewSubmissionSchema.parse({event:"COMMENT",body:"  Useful feedback  "}),{event:"COMMENT",body:"Useful feedback"});
+    revoked=false;
+    const markdown="    const filter = 'active';\n";
+    await githubUserReview(config,{...operation,review:{event:"COMMENT",body:markdown}});
+    assert.equal((posted as {body:string}).body,markdown);
   }finally{globalThis.fetch=original;}
 });

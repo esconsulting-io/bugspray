@@ -5,8 +5,8 @@ import { lookupGitHubRepository, type GitHubAppConfig } from "./github-app.js";
 import { HttpError } from "./validation.js";
 
 /** GitHub requires text for comments and change requests; approval text is optional. */
-export const reviewSubmissionSchema = z.object({ event: z.enum(["COMMENT", "APPROVE", "REQUEST_CHANGES"]), body: z.string().trim().max(GITHUB_REVIEW_BODY_MAX_LENGTH) }).strict()
-  .refine(review => review.event === "APPROVE" || review.body.length > 0, "A comment is required for Comment or Request changes.");
+export const reviewSubmissionSchema = z.object({ event: z.enum(["COMMENT", "APPROVE", "REQUEST_CHANGES"]), body: z.string().max(GITHUB_REVIEW_BODY_MAX_LENGTH) }).strict()
+  .refine(review => review.event === "APPROVE" || review.body.trim().length > 0, "A comment is required for Comment or Request changes.");
 export const githubReviewTargetSchema = z.object({ installationId: z.number().int().positive(), token: z.string().min(1).max(2000), url: z.string().url().max(2048), login: z.string().min(1).max(100) });
 type GitHubReviewTarget = z.infer<typeof githubReviewTargetSchema>;
 export type GitHubReviewOperation = { kind: "config" } | { kind: "exchange"; code: string; verifier: string; redirectUri: string }
