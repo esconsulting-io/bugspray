@@ -36,12 +36,17 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    void api<LinkedPullRequestReadiness>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-readiness`, { signal: controller.signal })
-      .then(
-        result => { if (!controller.signal.aborted) setReadiness(result); },
-        err => { if (!controller.signal.aborted) setError(errorMessage(err)); }
-      )
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    void (async () => {
+      try {
+        const result = await api<LinkedPullRequestReadiness>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-readiness`, { signal: controller.signal });
+        if (!controller.signal.aborted) setReadiness(result);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        setError(errorMessage(err));
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
     return () => { mounted.current = false; controller.abort(); };
   }, [run.id]);
 
