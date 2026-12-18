@@ -62,6 +62,8 @@ import express from "express";
 import multer from "multer";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import crypto from "node:crypto";
+import { githubUserReview } from "./github-user-review.js";
+import { registerFindingPrReviewRoutes } from "./finding-pr-review.js";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -3518,6 +3520,11 @@ app.get("/api/repro-runs/:id", (req, res) => {
     run.reproStepTimings = parseReproStepTimingArtifact(readJsonArtifact<unknown>(timingArtifact)[0]);
   }
   res.json(run);
+});
+
+registerFindingPrReviewRoutes(app, {
+  store: createSqliteSuiteRegistryStore(db), origin: PUBLIC_URL || `http://localhost:${PORT}`, key: process.env.BUGSPRAY_DATA_KEY || "",
+  perform: operation => githubUserReview({ clientId: process.env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: process.env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: GITHUB_CONFIG?.apiUrl || "https://api.github.com", app: GITHUB_CONFIG }, operation)
 });
 
 registerFindingPrMergeRoute(app, {

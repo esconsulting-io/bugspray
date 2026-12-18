@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { chromium, expect } from "@playwright/test";
@@ -7,10 +8,10 @@ import { withCatalogServer } from "../../server/src/catalog-api-self-check.js";
 test("finding PR controls confirm, cancel, retain refusals and isolate late responses on navigation", async () => {
   await withCatalogServer(async (base, directory) => {
     const db = new DatabaseSync(`${directory}/qa.sqlite`);
-    const now = new Date().toISOString(), sha = "a".repeat(40);
+    const now = new Date().toISOString(), sha = "7b9a4c2e6d1f8a3b5c0d9e2f4a6b8c1d3e5f7a9b";
     for (const number of [1, 2]) {
       db.prepare(`INSERT INTO findings(id, public_number, title, description, severity, status, repro_steps, created_at, updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?)`).run(`finding_${number}`, number, `Saved account filter ${number}`, "Account filters reset after opening an account.", 5, "in_progress", '["Open Accounts."]', now, now);
+        VALUES(?,?,?,?,?,?,?,?,?)`).run(`finding_${number}`, number, number === 1 ? "Saved account filters reset after opening an account" : "Follow-up task due date is not retained", "Account filters reset after opening an account.", 5, "in_progress", '["Open Accounts."]', now, now);
       db.prepare(`INSERT INTO repro_runs(id, finding_id, queued_at, started_at, finished_at, runner_status, verification_pull_request_url, verification_commit_sha)
         VALUES(?,?,?,?,?,?,?,?)`).run(`run_${number}`, `finding_${number}`, now, now, now, "finished", `https://github.com/northstar-labs/portal/pull/${number}`, sha);
     }
@@ -18,6 +19,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage();
+      if (process.env.BUGSPRAY_PR_REVIEW_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
       let calls = 0, refuse = false, delayed = true, updateCalls = 0;
       let readiness = { state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
       let release: (() => void) | undefined;
@@ -41,7 +43,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       });
       await page.goto(`${base}/next/findings/2`);
       await page.locator('a[href="/next/findings/1"]').click();
-      await expect(page.getByRole("heading", { name: "Saved account filter 1", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Saved account filters reset after opening an account", exact: true })).toBeVisible();
       await page.getByTestId("merge-linked-pr").click();
       await expect(page.getByRole("dialog")).toContainText("northstar-labs/portal PR 1");
       await expect(page.getByRole("dialog")).toContainText(sha);
@@ -61,7 +63,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       await expect(page.getByTestId("confirm-merge-linked-pr")).toBeDisabled();
       // Leave while the old merge is in flight; its result must never mark the new PR merged.
       await page.goBack();
-      await expect(page.getByRole("heading", { name: "Saved account filter 2", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Follow-up task due date is not retained", exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "northstar-labs/portal PR 2" })).toBeVisible();
       release!();
       await expect(page.getByTestId("merge-linked-pr")).toBeVisible();
@@ -104,6 +106,31 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
         await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
         readiness = { ...readiness, linkedHeadMatches: true, canMerge: true, headSha: sha };
       }
+      await page.route("**/api/github-review/session", route => route.fulfill({ json: { login: "alex-github" } }));
+      let approvals = 0;
+      await page.route("**/approve-pull-request", route => {
+        assert.deepEqual(route.request().postDataJSON(), { expectedHeadSha: sha, reviewer: "alex-github", expectedPullRequestUrl: "https://github.com/northstar-labs/portal/pull/1" });
+        approvals++;
+        return route.fulfill({ json: { login: "alex-github", reviewUrl: "https://github.com/northstar-labs/portal/pull/1#pullrequestreview-1" } });
+      });
+      readiness = { ...readiness, headSha: sha, linkedHeadMatches: true, canMerge: false, state: "blocked", reviewDecision: "REVIEW_REQUIRED" };
+      for (const view of ["findings", "next/findings"]) {
+        await page.goto(`${base}/${view}/1`);
+        await page.getByTestId("approve-linked-pr").click();
+        await expect(page.getByRole("dialog")).toContainText("alex-github");
+        await expect(page.getByRole("dialog")).toContainText(sha);
+        if (process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS) {
+          await fs.mkdir(process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS, { recursive: true });
+          await page.screenshot({ path: `${process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS}/${view.replace("/", "-")}-approve.png`, fullPage: true, animations: "disabled" });
+        }
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await page.getByTestId("approve-linked-pr").click();
+        await page.getByTestId("confirm-approve-linked-pr").click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(page.getByTestId("linked-pr-controls").getByRole("status")).toContainText("Approved as @alex-github");
+      }
+      assert.equal(approvals, 2);
+      if (process.env.BUGSPRAY_PR_REVIEW_COVERAGE) await fs.writeFile(process.env.BUGSPRAY_PR_REVIEW_COVERAGE, JSON.stringify(await page.coverage.stopJSCoverage()));
       assert.equal(updateCalls, 2);
     } finally { await browser.close(); }
   }, false, true);

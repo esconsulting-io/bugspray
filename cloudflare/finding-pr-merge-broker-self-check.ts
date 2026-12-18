@@ -27,3 +27,13 @@ test("manual merge broker enforces tenant installation ownership and audits succ
     assert.deepEqual(database.prepare("SELECT status FROM broker_audit_events WHERE action='MERGE_LINKED_PULL_REQUEST' ORDER BY rowid").all().map(row => row.status), [409, 200, 409]);
   } finally { restore(); database.close(); }
 });
+
+
+test("personal review broker refuses another tenant's installation and foreign OAuth callbacks", async () => {
+  const { database, call } = await mergeRiskBroker([]);
+  try {
+    const operation = { kind: "approve", installationId: 77, token: "human-token", login: "alex", url: "https://github.com/northstar/portal/pull/1", sha };
+    assert.equal((await call("user-review", operation, "other")).status, 403);
+    assert.equal((await call("user-review", { kind: "exchange", code: "code", verifier: "a".repeat(64), redirectUri: "https://evil.test/api/github-review/callback" })).status, 400);
+  } finally { database.close(); }
+});

@@ -30,6 +30,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
     routePath === "/api/audit-events" ||
     routePath === "/api/service-tokens" || routePath.startsWith("/api/service-tokens/")
   ) return "owner";
+  if (routePath.startsWith("/api/github-review/")) return "admin";
   if (routePath.startsWith("/api/integrations/")) return "admin";
   const designRules = designRuleRole(method, routePath);
   if (designRules) return designRules;

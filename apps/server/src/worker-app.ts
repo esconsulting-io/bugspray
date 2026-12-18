@@ -1,3 +1,5 @@
+import { registerFindingPrReviewRoutes } from "./finding-pr-review.js";
+import { githubUserReview } from "./github-user-review.js";
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
 import { mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
 import { registerApiMiddleware } from "./api-middleware.js";
@@ -4894,6 +4896,14 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     const action = operation === "merge" ? mergeLinkedPullRequest : operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
     return action(config, installationId, pullRequestUrl, expectedHeadSha);
   };
+  registerFindingPrReviewRoutes(app, {
+    store: createD1SuiteRegistryStore(env.DB), origin: env.QA_SUITE_PUBLIC_URL, key: env.BUGSPRAY_DATA_KEY,
+    perform: async operation => {
+      const broker = await readIntegrationBrokerConfig(env);
+      if (broker) return brokerRequest(broker, "/internal/github/user-review", env.BUGSPRAY_TENANT_ID, { operation });
+      return githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: githubAppConfig(env)?.apiUrl || "https://api.github.com", app: githubAppConfig(env) }, operation);
+    }
+  });
   registerFindingPrMergeRoute(app, {
     store: createD1SuiteRegistryStore(env.DB),
     merge: async (...args) => await linkedPrOperation("merge", ...args) as { status: "merged" },

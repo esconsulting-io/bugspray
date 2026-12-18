@@ -1,3 +1,4 @@
+import { githubUserReview, parseReviewInput, type GitHubReviewOperation } from "../apps/server/src/github-user-review.js";
 import { readDriftRun } from "../apps/server/src/preflight-drift-github.js";
 import { recordsBrokerOperationMs } from "../apps/server/src/records-ci-timing.js";
 import { readBoundedRequestBody } from "../apps/shared/http-body.js";
@@ -79,6 +80,8 @@ type BrokerBindings = McpGatewayBindings & {
   // JSON allow-list of tenants that may drive the automatic registered-suites check (broker manifest `automaticPr`).
   BUGSPRAY_AUTOMATIC_PR_TENANTS?: string;
   BUGSPRAY_GITHUB_APP_ID?: string;
+  BUGSPRAY_GITHUB_USER_CLIENT_ID?: string;
+  BUGSPRAY_GITHUB_USER_CLIENT_SECRET?: string;
   BUGSPRAY_GITHUB_APP_PRIVATE_KEY?: string;
   BUGSPRAY_GITHUB_APP_SLUG?: string;
   BUGSPRAY_LINEAR_CLIENT_ID?: string;
@@ -194,6 +197,26 @@ export default {
         if (url.pathname === "/internal/linear/authorize") return await linearAuthorize(env, tenant, body);
         if (url.pathname === "/internal/linear/refresh") return await linearRefresh(env, tenant, body);
         if (url.pathname === "/internal/linear/revoke") return await linearRevoke(env, tenant, body);
+        if (url.pathname === "/internal/github/user-review") {
+          const value = parseReviewInput(z.discriminatedUnion("kind", [
+            z.object({ kind: z.literal("config") }),
+            z.object({ kind: z.literal("exchange"), code: z.string().min(1).max(1024), verifier: z.string().min(43).max(128), redirectUri: z.literal(tenant.public_origin + "/api/github-review/callback") }),
+            z.object({ kind: z.literal("user"), token: z.string().min(1).max(2000) }),
+            z.object({ kind: z.literal("approve"), installationId: z.number().int().positive(), token: z.string().min(1).max(2000), url: z.string().url().max(2048), sha: z.string().regex(/^[a-f0-9]{40}$/), login: z.string().min(1).max(100) })
+          ]), body.operation) as GitHubReviewOperation;
+          let reviewStatus = 500;
+          try {
+            if (value.kind === "approve") await tenantInstallation(env, tenant.id, value.installationId);
+            const reviewResult = await githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: env.GITHUB_API_URL || "https://api.github.com", app: githubConfig(env) }, value);
+            reviewStatus = 200;
+            return json(reviewResult);
+          } catch (error) {
+            reviewStatus = Number((error as { status?: number }).status) || 500;
+            throw error;
+          } finally {
+            if (value.kind === "approve") await auditBestEffort(env, tenant.id, "APPROVE_LINKED_PULL_REQUEST", `${value.url}@${value.sha} by ${value.login}`, reviewStatus);
+          }
+        }
         if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);

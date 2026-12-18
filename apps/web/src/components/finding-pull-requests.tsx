@@ -97,7 +97,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const changesRequested = readiness?.reviewDecision === "CHANGES_REQUESTED";
   const updating = Boolean(updateRequested && readiness?.headSha === updateRequested);
   const stateLabel = readiness ? messages[readiness.state][0] : error ? "Status unavailable" : "Checking PR status…";
-  const reviewMessage = reviewRequired ? "Required approval is missing. Ask an eligible reviewer to approve on GitHub."
+  const reviewMessage = reviewRequired ? "Required approval is missing. Approve with an eligible GitHub account."
     : changesRequested ? "A reviewer requested changes. Address the review on GitHub before merging." : "";
   const openConfirmation = (value: "merge" | "update") => { setAction(value); setError(""); setConfirming(true); };
 
@@ -110,6 +110,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <Button variant="secondary" data-testid="merge-linked-pr" disabled={!readiness.canMerge || loading || updating || busy} onClick={() => openConfirmation("merge")}>
       <GitMerge className="h-3.5 w-3.5" aria-hidden="true" />Merge PR
     </Button>}
+    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) && <FindingPrApproval label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} onApproved={() => void perform("refresh")} />}
     {canMerge && readiness?.canUpdate && <Button variant="secondary" data-testid="update-linked-pr" disabled={loading || updating || busy} onClick={() => openConfirmation("update")}>
       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />{updating ? "Update requested" : "Update branch"}
     </Button>}
@@ -138,4 +139,65 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
       </div>
     </AFModal>
   </div>;
+}
+
+
+function FindingPrApproval({ run, headSha, onApproved, label }: { run: ReproRun; headSha: string; onApproved: () => void; label: string }) {
+  const [login, setLogin] = useState<string | null>(null);
+  const [reviewerKnown, setReviewerKnown] = useState(false);
+  const [approved, setApproved] = useState(false);
+  const [dialog, setDialog] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [problem, setProblem] = useState("");
+  const active = useRef(false);
+  const submitting = useRef(false);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    active.current = true;
+    const controller = new AbortController();
+    void api<{ login: string | null }>("/api/github-review/session", { signal: controller.signal }).then(
+      session => { if (!controller.signal.aborted) { setLogin(session.login); setReviewerKnown(true); } },
+      failure => { if (!controller.signal.aborted) { setProblem(errorMessage(failure)); setReviewerKnown(true); } }
+    );
+    return () => { active.current = false; controller.abort(); };
+  }, []);
+  async function submit(operation: "connect" | "approve" | "disconnect") {
+    if (submitting.current) return;
+    submitting.current = true; setWorking(true); setProblem("");
+    try {
+      if (operation === "connect") {
+        const result = await api<{ url: string }>("/api/github-review/connect", { method: "POST", body: JSON.stringify({ returnTo: window.location.pathname }) });
+        if (active.current) window.location.assign(result.url);
+      } else if (operation === "disconnect") {
+        await api("/api/github-review/session", { method: "DELETE" });
+        if (active.current) { setLogin(null); setApproved(false); }
+      } else {
+        await api(`/api/repro-runs/${encodeURIComponent(run.id)}/approve-pull-request`, { method: "POST", body: JSON.stringify({ expectedHeadSha: headSha, reviewer: login, expectedPullRequestUrl: githubPullRequestIdentity(run.verificationPullRequestUrl!)!.url }) });
+        if (active.current) { setDialog(false); setApproved(true); onApproved(); }
+      }
+    } catch (failure) {
+      if (active.current) setProblem(errorMessage(failure));
+    } finally {
+      submitting.current = false;
+      if (active.current) setWorking(false);
+    }
+  }
+  return <>
+    <Button variant="secondary" data-testid="approve-linked-pr" disabled={working || !reviewerKnown} onClick={() => login ? setDialog(true) : void submit("connect")}>{!reviewerKnown ? "Checking reviewer…" : login ? "Approve PR" : "Connect GitHub to approve"}</Button>
+    {login && <Button variant="ghost" disabled={working} onClick={() => void submit("disconnect")}>Disconnect @{login}</Button>}
+    {approved && <span role="status">Approved as @{login} for commit {headSha.slice(0, 7)}. GitHub may require additional reviews.</span>}
+    {!dialog && problem && <span role="alert" className="text-red-700">{problem}</span>}
+    <AFModal open={dialog} onClose={() => { if (!submitting.current) setDialog(false); }} title={`Approve ${label}?`} description={`Submit a GitHub review as @${login}.`} initialFocusRef={cancel} closeOnEscape={!working} closeOnOverlayClick={!working} hideCloseButton={working}>
+      <div className="space-y-3 p-5 text-sm">
+        <a href={(githubPullRequestIdentity(run.verificationPullRequestUrl!)?.url ?? run.verificationPullRequestUrl!) + "/files"} target="_blank" rel="noopener noreferrer" className="underline">Review the diff on GitHub</a>
+        <p>Approve commit <code className="break-all">{headSha}</code></p>
+        <p>GitHub decides whether your approval satisfies the required reviews. New commits may dismiss it.</p>
+        {problem && <p role="alert" className="text-red-700">{problem}</p>}
+      </div>
+      <div className="flex justify-end gap-2 border-t px-5 py-4">
+        <Button ref={cancel} variant="secondary" disabled={working} onClick={() => setDialog(false)}>Cancel</Button>
+        <Button data-testid="confirm-approve-linked-pr" disabled={working} onClick={() => void submit("approve")}>{working ? "Approving…" : `Approve as @${login}`}</Button>
+      </div>
+    </AFModal>
+  </>;
 }
