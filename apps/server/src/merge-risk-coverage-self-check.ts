@@ -166,6 +166,8 @@ try {
     ["another file under .github/", { filename: ".github/actions/setup/action.yml", status: "added", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+a" }],
     ["a workflow renamed away", { filename: "ci-old.yml", previous_filename: ".github/workflows/ci.yml", status: "renamed", additions: 0, deletions: 0 }],
     ["the coverage wrapper", { filename: "scripts/test-coverage.mjs", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
+    ["the changed-file coverage report", { filename: "scripts/changed_coverage.py", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
+    ["the changed-file coverage recorder", { filename: "scripts/changed_coverage_plugin.py", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
     ["package.json, whose scripts CI runs", { filename: "package.json", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }],
     ["a workspace package.json", { filename: "apps/web/package.json", status: "modified", additions: 1, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }]
   ] as const) {
