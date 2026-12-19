@@ -1,16 +1,15 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { Button } from "./ui";
 
-/** A non-modal hover card opens on hover or focus; clicks dismiss it without pinning it open. */
-export function HoverCard({ label, trigger, children, className, testId }: {
-  label: string; trigger: ReactNode; children: ReactNode; className?: string; testId?: string;
+/** A non-modal hover card opens on hover or focus; its link navigates while dismissing it. */
+export function HoverCard({ label, href, trigger, children, className, testId }: {
+  label: string; href: string; trigger: ReactNode; children: ReactNode; className?: string; testId?: string;
 }) {
   const id = useId();
-  const root = useRef<HTMLSpanElement>(null), button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLSpanElement>(null), link = useRef<HTMLAnchorElement>(null), panel = useRef<HTMLDivElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
   function position() {
-    const card = panel.current, launcher = button.current;
+    const card = panel.current, launcher = link.current;
     if (!card?.matches(":popover-open") || !launcher) return;
     const rect = launcher.getBoundingClientRect(), bounds = card.getBoundingClientRect();
     card.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - bounds.width - 8))}px`;
@@ -41,10 +40,10 @@ export function HoverCard({ label, trigger, children, className, testId }: {
     }}
     onFocusCapture={event => { if (!root.current?.contains(event.relatedTarget)) show(); }}
     onBlurCapture={event => { if (!root.current?.contains(event.relatedTarget) && !root.current?.matches(":hover")) panel.current?.hidePopover(); }}>
-    <Button ref={button} type="button" variant="secondary" labelClassName="inline-flex items-center gap-1" className={className}
+    <a ref={link} href={href} target="_blank" rel="noopener noreferrer" className={`${className ?? ""} outline-none focus-visible:ring-2 focus-visible:ring-slate-400`}
       data-testid={testId} aria-label={label} aria-haspopup="dialog" aria-expanded={open} aria-controls={id}
-      onClick={() => panel.current?.hidePopover()}>{trigger}</Button>
-    <div ref={panel} id={id} popover="auto" role="dialog" aria-label={label} onToggle={() => { setOpen(Boolean(panel.current?.matches(":popover-open"))); position(); }}
+      onClick={() => panel.current?.hidePopover()}>{trigger}</a>
+    <div ref={panel} id={id} popover="auto" data-reposition-on-scroll role="dialog" aria-label={label} onToggle={() => { setOpen(Boolean(panel.current?.matches(":popover-open"))); position(); }}
       className="fixed inset-auto m-0 hidden [&:popover-open]:flex max-h-[min(28rem,calc(100vh-16px))] w-96 max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-lg border border-slate-200 bg-white text-sm text-slate-700 shadow-xl">
       {children}
     </div>

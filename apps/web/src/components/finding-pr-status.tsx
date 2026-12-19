@@ -1,9 +1,10 @@
 import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestCheckDetails, PullRequestDiff } from "@shared/types";
 import { AFTooltip } from "@useagentflow/ui/react/primitives";
-import { Check, Circle, Clock3, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare, X } from "lucide-react";
+import { Check, ChevronRight, Circle, Clock3, GitMerge, GitPullRequest, GitPullRequestClosed, MessageSquare, X } from "lucide-react";
 import { useRef, type ReactNode } from "react";
 import { HoverCard } from "./hover-card";
-import { cn } from "./ui";
+import { cn, MenuSelect } from "./ui";
+import type { EditableGitHubPrState } from "@shared/github-pull-request";
 
 export type PrStatusTone = "green" | "red" | "amber" | "purple" | "gray";
 const tones: Record<PrStatusTone, string> = {
@@ -33,27 +34,44 @@ export function PrStatusHint({ content, children }: { content: ReactNode; childr
     const top = rect.bottom + origin.height + 8 <= window.innerHeight ? rect.bottom + 8 : Math.max(8, rect.top - origin.height - 8);
     tooltip.style.left = `${(left - origin.left) / scaleX}px`; tooltip.style.top = `${(top - origin.top) / scaleY}px`;
   }
+  if (content == null) return children;
   return <span ref={anchor} className="inline-flex" onPointerEnter={position} onFocusCapture={position}><AFTooltip className="linked-pr-tooltip" content={content} placement="bottom" dismissOnClick>{children}</AFTooltip></span>;
 }
 
-export function PrState({ state, loading }: { state: LinkedPullRequestReadiness["pullRequestState"] | null; loading: boolean }) {
+export function PrState({ state, loading, disabled, onChange }: { state: LinkedPullRequestReadiness["pullRequestState"] | null; loading: boolean; disabled?: boolean; onChange?: (state: EditableGitHubPrState) => void }) {
   const label = state ? state[0].toUpperCase() + state.slice(1) : loading ? "Loading" : "Unavailable";
   const Icon = state === "merged" ? GitMerge : state === "closed" ? GitPullRequestClosed : GitPullRequest;
-  return <span data-testid="linked-pr-state" className={prStatusClass(state === "open" ? "green" : state === "merged" ? "purple" : state === "closed" ? "red" : "gray")}><Icon className="h-3 w-3" aria-hidden="true" />{label}</span>;
+  const tone = state === "open" ? "green" : state === "merged" ? "purple" : state === "closed" ? "red" : "gray";
+  const content = <span className="inline-flex items-center gap-1 whitespace-nowrap"><Icon className="h-3 w-3 shrink-0" aria-hidden="true" /><span data-testid="linked-pr-state">{label}</span></span>;
+  return onChange && state && state !== "merged" ? <MenuSelect aria-label="Change pull request status" value={state} showTriggerChevron={false}
+    className={cn("linked-pr-state-select", tones[tone])} disabled={disabled || loading} triggerContent={content}
+    options={[{value:"open",label:"Open"},{value:"draft",label:"Draft"},{value:"closed",label:"Closed"}]}
+    onValueChange={value => onChange(value as EditableGitHubPrState)} /> : <span className={prStatusClass(tone)}>{content}</span>;
 }
 
 export function PrDiff({ diff, url }: { diff: PullRequestDiff | null; url: string }) {
   const labels = { implementation: "Implementation", tests: "Tests", documentation: "Documentation" } as const;
-  const content = diff ? <div className="min-w-64 space-y-2 p-1 text-xs">
-    <p className="font-semibold">Files changed</p>
-    <table className="w-full text-left tabular-nums"><tbody>{Object.entries(labels).map(([key, label]) => {
-      const stat = diff[key as keyof PullRequestDiff];
-      return <tr key={key}><th className="py-1 pr-4 font-normal">{label} <span className="text-slate-400">{stat.files}</span></th><td className="pr-2 text-right text-emerald-600">+{stat.additions.toLocaleString()}</td><td className="text-right text-red-600">−{stat.deletions.toLocaleString()}</td></tr>;
-    })}</tbody></table>
-  </div> : "Diff unavailable. Open GitHub to inspect the changes.";
-  return <PrStatusHint content={content}><a data-testid="linked-pr-diff" href={`${url}/files`} target="_blank" rel="noopener noreferrer" aria-label="View diff and file breakdown" className="inline-flex items-center gap-1 rounded px-0.5 text-[11px] font-medium tabular-nums outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
-    {diff ? <><span className="text-emerald-600">+{diff.implementation.additions.toLocaleString()}</span><span className="text-red-600">−{diff.implementation.deletions.toLocaleString()}</span></> : <span className="text-slate-400">Diff unavailable</span>}
-  </a></PrStatusHint>;
+  return <HoverCard label="Files changed" href={`${url}/files`} testId="linked-pr-diff"
+    className="inline-flex items-center gap-1 rounded px-0.5 text-[11px] font-medium tabular-nums"
+    trigger={diff ? <><span className="text-emerald-600">+{diff.implementation.additions.toLocaleString()}</span><span className="text-red-600">−{diff.implementation.deletions.toLocaleString()}</span></> : <span className="text-slate-400">—</span>}>
+    <p className="shrink-0 border-b border-slate-100 px-4 py-3 font-semibold text-slate-900">Files changed</p>
+    <div className="min-h-0 overflow-y-auto overscroll-contain px-2 py-1 text-xs">
+      {diff ? Object.entries(labels).map(([key, label]) => {
+        const stat = diff[key as keyof PullRequestDiff];
+        return <details key={key} className="group border-t border-slate-100 first:border-t-0">
+          <summary className="flex cursor-pointer list-none items-center gap-2 rounded px-2 py-3 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-400 [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="h-3 w-3 shrink-0 transition-transform group-open:rotate-90" aria-hidden="true" />
+            <span className="min-w-0 flex-1">{label} <span className="text-slate-400">{stat.files}</span></span>
+            <span className="text-emerald-600">+{stat.additions.toLocaleString()}</span><span className="text-red-600">−{stat.deletions.toLocaleString()}</span>
+          </summary>
+          <ul className="space-y-1 pb-2 pl-5 pr-2">{stat.entries.map(file => <li key={file.path} className="flex items-start gap-2 py-1">
+            <a href={file.diffUrl} target="_blank" rel="noopener noreferrer" className="min-w-0 flex-1 break-all text-slate-600 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-400">{file.path}</a>
+            <span className="shrink-0 tabular-nums text-emerald-600">+{file.additions.toLocaleString()}</span><span className="shrink-0 tabular-nums text-red-600">−{file.deletions.toLocaleString()}</span>
+          </li>)}{!stat.entries.length && <li className="py-1 text-slate-500">No files changed.</li>}</ul>
+        </details>;
+      }) : <p className="p-2 text-slate-500">Diff unavailable. Open GitHub to inspect the changes.</p>}
+    </div>
+  </HoverCard>;
 }
 
 const checkLabels: Record<keyof PullRequestChecks, string> = { passed: "passed", failed: "failed", pending: "pending", skipped: "skipped or neutral", cancelled: "cancelled", unknown: "unknown or stale" };
@@ -66,7 +84,7 @@ export function PrChecks({ checks, details, url }: { checks: PullRequestChecks |
   const labels: Record<string, string> = { SUCCESS: "Passed", FAILURE: "Failed", ERROR: "Error", IN_PROGRESS: "In progress", PENDING: "Pending", EXPECTED: "Expected", QUEUED: "Queued", WAITING: "Waiting", REQUESTED: "Requested", SKIPPED: "Skipped", NEUTRAL: "Neutral", CANCELLED: "Cancelled", TIMED_OUT: "Timed out", ACTION_REQUIRED: "Action required", STARTUP_FAILURE: "Startup failure", STALE: "Stale", COMPLETED: "Completed" };
   const rank = { failed: 0, pending: 1, unknown: 2, cancelled: 3, passed: 4, skipped: 5 };
   const items = [...(details?.items ?? [])].sort((a, b) => rank[a.category] - rank[b.category]);
-  return <HoverCard label={`Checks: ${summary}`} testId="linked-pr-checks" className={cn(prStatusClass(tone), "!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs")}
+  return <HoverCard label={`Checks: ${summary}`} href={`${url}/checks`} testId="linked-pr-checks" className={cn(prStatusClass(tone), "!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs")}
     trigger={<>Checks <span className="ml-0.5 flex h-1.5 w-12 overflow-hidden rounded-full bg-slate-200" aria-hidden="true">{checks && total > 0 && Object.entries(checks).map(([key, value]) => value > 0 && <span key={key} className={checkColors[key as keyof PullRequestChecks]} style={{ width: `${value / total * 100}%` }} />)}</span></>}>
     <div className="shrink-0 border-b border-slate-100 px-4 py-3"><p className="font-semibold text-slate-900">Checks</p><p className="mt-1 text-xs text-slate-500">{summary}</p></div>
     <div className="min-h-0 overflow-y-auto overscroll-contain p-2">
@@ -79,7 +97,7 @@ export function PrChecks({ checks, details, url }: { checks: PullRequestChecks |
         return item.url ? <a key={item.id} href={item.url} target="_blank" rel="noopener noreferrer" className={cn(row, "hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-slate-400")}>{content}</a> : <div key={item.id} className={row}>{content}</div>;
       })}
     </div>
-    <div className="shrink-0 border-t border-slate-100 px-4 py-2 text-xs">{details?.truncated && <p className="mb-2 text-slate-500">Showing {items.length} of {details.total} checks.</p>}<a href={`${url}/checks`} target="_blank" rel="noopener noreferrer" className="font-medium text-slate-800 underline underline-offset-2">View all checks on GitHub</a></div>
+    {details?.truncated && <p className="shrink-0 border-t border-slate-100 px-4 py-2 text-xs text-slate-500">Showing {items.length} of {details.total} checks.</p>}
   </HoverCard>;
 }
 
@@ -91,6 +109,7 @@ export function reviewStatus(decision: LinkedPullRequestReadiness["reviewDecisio
 }
 
 export function PrMergeIcon({ tone }: { tone: PrStatusTone }) {
-  const Icon = tone === "green" ? Check : tone === "red" ? X : tone === "amber" ? Clock3 : Circle;
+  if (tone === "green") return null;
+  const Icon = tone === "red" ? X : tone === "amber" ? Clock3 : Circle;
   return <Icon className="h-3 w-3" aria-hidden="true" />;
 }

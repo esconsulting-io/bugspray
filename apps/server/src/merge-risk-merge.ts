@@ -1,4 +1,4 @@
-import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
+import { githubPullRequestIdentity, type EditableGitHubPrState, type GitHubPrStateChange } from "../../shared/github-pull-request.js";
 import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestCheckDetails, PullRequestDiff } from "../../shared/types.js";
 import { z } from "zod";
 import { DEFAULT_CHANGED_FILE_RULES } from "./changed-file-taxonomy.js";
@@ -308,6 +308,44 @@ async function linkedPullRequestClient(config: GitHubAppConfig, installationId: 
   return { client, details, repository };
 }
 
+/** Change GitHub's PR stage with the installation's permissions, refusing moved targets and merged PRs. */
+export async function setLinkedPullRequestState(config: GitHubAppConfig, installationId: number, url: string, candidate: string,
+  { expectedState, state: desiredState }: GitHubPrStateChange): Promise<{ state: EditableGitHubPrState }> {
+  let linked: Awaited<ReturnType<typeof linkedPullRequestClient>>;
+  try { linked = await linkedPullRequestClient(config, installationId, url, { pull_requests: "write" }); }
+  catch (error) {
+    if ([403, 422].includes(Number((error as { httpStatus?: number }).httpStatus))) fail("manual_state_permission_missing");
+    throw error;
+  }
+  const { client, details } = linked;
+  const stage = (pr: z.infer<typeof prSchema>) => pr.merged ? "merged" : pr.state === "closed" ? "closed" : pr.draft ? "draft" : "open";
+  if (details.merged) fail("manual_state_merged");
+  if (details.head.sha !== candidate) fail("auto_merge_head_moved");
+  let current = stage(details);
+  if (current === desiredState) return { state: desiredState };
+  if (current !== expectedState) fail("manual_state_changed");
+  const number = details.number;
+  async function change(mutation: "closePullRequest" | "reopenPullRequest" | "convertPullRequestToDraft" | "markPullRequestReadyForReview") {
+    const latest = prSchema.parse(await client.json(`/pulls/${number}`));
+    if (latest.merged) fail("manual_state_merged");
+    if (latest.head.sha !== candidate) fail("auto_merge_head_moved");
+    if (stage(latest) !== current) fail("manual_state_changed");
+    const result = await client.graphql(`mutation($id: ID!) { change: ${mutation}(input: { pullRequestId: $id }) { pullRequest { id state isDraft headRefOid } } }`, { id: details.node_id });
+    if (result.status === 401 || result.status === 403 || result.errors.some(error => error.type === "FORBIDDEN")) fail("manual_state_permission_missing");
+    if (result.status !== 200 || result.errors.length) fail("manual_state_rejected");
+    const parsed = z.object({ change: z.object({ pullRequest: z.object({ id: z.literal(details.node_id), state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), headRefOid: z.literal(candidate) }) }) }).safeParse(result.data);
+    if (!parsed.success) fail("manual_state_changed");
+    const pr = parsed.data!.change.pullRequest;
+    if (pr.state === "MERGED") fail("manual_state_merged");
+    current = pr.state === "CLOSED" ? "closed" : pr.isDraft ? "draft" : "open";
+  }
+  // Reopening preserves the old draft flag; a second operation may be needed. Callers refresh even on failure.
+  if (current === "closed" && desiredState !== "closed") await change("reopenPullRequest");
+  if (current !== desiredState) await change(desiredState === "closed" ? "closePullRequest" : desiredState === "draft" ? "convertPullRequestToDraft" : "markPullRequestReadyForReview");
+  if (current !== desiredState) fail("manual_state_changed");
+  return { state: desiredState };
+}
+
 const count = z.number().int().nonnegative();
 const stateCounts = z.array(z.object({ state: z.string(), count })).nullable();
 const checkContextSchema = z.discriminatedUnion("__typename", [
@@ -385,16 +423,21 @@ function pullRequestCheckDetails(contexts: CheckContexts | null): PullRequestChe
 }
 
 /** Path classification is owned here, never inferred by the UI. Non-test/docs files count as implementation. */
-function addDiffFile(diff: PullRequestDiff, file: { path: string; additions: number; deletions: number }) {
+async function addDiffFile(diff: PullRequestDiff, file: { path: string; additions: number; deletions: number }, filesUrl: string) {
   const classification = DEFAULT_CHANGED_FILE_RULES.find(rule => ["test", "docs"].includes(rule.id) && rule.pattern.test(file.path))?.id;
   const test = classification === "test" || /(?:-self-check|-fixture)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/.test(file.path);
   const stat = diff[test ? "tests" : classification === "docs" ? "documentation" : "implementation"];
   stat.files++; stat.additions += file.additions; stat.deletions += file.deletions;
+  // GitHub's per-file diff fragment is the SHA-256 hex digest of its repository-relative path.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(file.path));
+  const anchor = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  stat.entries.push({ ...file, diffUrl: `${filesUrl}#diff-${anchor}` });
 }
 
 /** Read GitHub eligibility, diff categories and check counts for the same head and base. */
 export async function linkedPullRequestReadiness(config: GitHubAppConfig, installationId: number, url: string, linkedSha: string): Promise<LinkedPullRequestReadiness> {
   const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "read", pull_requests: "read", checks: "read" });
+  const filesUrl = `${githubPullRequestIdentity(url)!.url}/files`;
   async function read(after: string | null) {
     const response = await client.graphql(readinessQuery, { id: details.node_id, after });
     if (response.status !== 200 || response.errors.length) fail(response.status === 403 ? AUTO_MERGE_PERMISSION_MISSING : "manual_pr_readiness_unavailable");
@@ -404,7 +447,7 @@ export async function linkedPullRequestReadiness(config: GitHubAppConfig, instal
   }
   const node = await read(null);
   const diff: PullRequestDiff = {
-    implementation: { files: 0, additions: 0, deletions: 0 }, tests: { files: 0, additions: 0, deletions: 0 }, documentation: { files: 0, additions: 0, deletions: 0 }
+    implementation: { files: 0, additions: 0, deletions: 0, entries: [] }, tests: { files: 0, additions: 0, deletions: 0, entries: [] }, documentation: { files: 0, additions: 0, deletions: 0, entries: [] }
   };
   let page = node, complete = false;
   const paths = new Set<string>(), cursors = new Set<string>();
@@ -413,7 +456,7 @@ export async function linkedPullRequestReadiness(config: GitHubAppConfig, instal
     if (page.baseRefOid !== node.baseRefOid || page.additions !== node.additions || page.deletions !== node.deletions || page.changedFiles !== node.changedFiles) break;
     for (const file of page.files.nodes) {
       if (paths.has(file.path)) continue;
-      paths.add(file.path); addDiffFile(diff, file);
+      paths.add(file.path); await addDiffFile(diff, file, filesUrl);
     }
     if (!page.files.pageInfo.hasNextPage) { complete = true; break; }
     const cursor = page.files.pageInfo.endCursor;

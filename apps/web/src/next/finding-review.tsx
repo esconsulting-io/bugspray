@@ -568,7 +568,7 @@ function FindingPanel(props: FindingPanelProps) {
               <SelectControl id="finding-review-assignee" disabled={!canContribute || props.updating === "assignee"} options={assigneeChoices} />
             </acorn-select>
             {detail.url && (
-              <a href={detail.url} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 pl-1 text-[13px] leading-4 text-[#6b6b6b] hover:text-[#171717]" title={detail.url}>
+              <a href={detail.url} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 rounded pl-1 text-[13px] leading-4 text-[#6b6b6b] transition-colors hover:bg-[#f0f0f0] hover:text-[#171717]" title={detail.url}>
                 <span className="truncate">{displayUrl(detail.url)}</span>
                 <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
               </a>

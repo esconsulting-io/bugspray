@@ -1,3 +1,6 @@
+export const EDITABLE_GITHUB_PR_STATES = ["open", "draft", "closed"] as const;
+export type EditableGitHubPrState = (typeof EDITABLE_GITHUB_PR_STATES)[number];
+export type GitHubPrStateChange = { expectedState: EditableGitHubPrState; state: EditableGitHubPrState };
 export const GITHUB_REVIEW_BODY_MAX_LENGTH = 8000;
 export type GitHubReviewEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
 export type GitHubReviewSubmission = { event: GitHubReviewEvent; body: string };

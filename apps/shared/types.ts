@@ -122,7 +122,8 @@ export type GitHubIssueLink = {
 
 export type GitHubPullRequestStatus = "draft" | "open" | "closed" | "merged";
 
-export type PullRequestDiffStat = { files: number; additions: number; deletions: number };
+export type PullRequestDiffFile = { path: string; additions: number; deletions: number; diffUrl: string };
+export type PullRequestDiffStat = { files: number; additions: number; deletions: number; entries: PullRequestDiffFile[] };
 export type PullRequestDiff = Record<"implementation" | "tests" | "documentation", PullRequestDiffStat>;
 export type PullRequestChecks = { passed: number; failed: number; pending: number; skipped: number; cancelled: number; unknown: number };
 

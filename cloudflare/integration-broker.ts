@@ -1,3 +1,4 @@
+import { EDITABLE_GITHUB_PR_STATES } from "../apps/shared/github-pull-request.js";
 import { githubUserReview, githubReviewTargetSchema, parseReviewInput, reviewSubmissionSchema, type GitHubReviewOperation } from "../apps/server/src/github-user-review.js";
 import { readDriftRun } from "../apps/server/src/preflight-drift-github.js";
 import { recordsBrokerOperationMs } from "../apps/server/src/records-ci-timing.js";
@@ -11,7 +12,7 @@ import { brokerCurrentRequest, brokerDispatchRegistered, brokerPublishRegistered
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
 import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
-import { directMergeRiskMergeActions, mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
+import { setLinkedPullRequestState, directMergeRiskMergeActions, mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
 import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
 import { designRuleManifestSchema } from "../apps/shared/design-rules.js";
@@ -222,6 +223,19 @@ export default {
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
+        if (url.pathname === "/internal/github/pull-request/state") {
+          const installationId = await tenantInstallation(env, tenant.id, body.installationId);
+          const change = z.object({ pullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), expectedState: z.enum(EDITABLE_GITHUB_PR_STATES), state: z.enum(EDITABLE_GITHUB_PR_STATES) }).safeParse(body);
+          if (!change.success) throw badRequest("Invalid pull request status change.");
+          let status = 500;
+          try {
+            const value = change.data;
+            const result = await setLinkedPullRequestState(githubConfig(env), installationId, value.pullRequestUrl, value.expectedHeadSha, { expectedState: value.expectedState, state: value.state });
+            status = 200; return json(result);
+          } catch (error) {
+            status = (error as Error).message === "manual_state_permission_missing" ? 403 : 409; throw error;
+          } finally { await auditBestEffort(env, tenant.id, "CHANGE_LINKED_PULL_REQUEST_STATE", `${change.data.pullRequestUrl}@${change.data.expectedHeadSha} ${change.data.state}`, status); }
+        }
         if (url.pathname === "/internal/github/pull-request/merge") return await githubManualMerge(env, tenant, body, "merge");
         if (url.pathname === "/internal/github/pull-request/update") return await githubManualMerge(env, tenant, body, "update");
         if (url.pathname === "/internal/github/pull-request/readiness") return await githubManualMerge(env, tenant, body, "readiness");

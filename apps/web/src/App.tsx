@@ -203,7 +203,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
 
   useEffect(() => dismissPopoversOnScroll(
     window,
-    () => document.querySelectorAll<HTMLElement>("[popover]:popover-open")
+    () => document.querySelectorAll<HTMLElement>("[popover]:popover-open:not([data-reposition-on-scroll])")
   ), []);
 
   async function signOut() {
@@ -1344,10 +1344,10 @@ function FindingPage({ canContribute, canMerge }: { canContribute: boolean; canM
             </h1>
             <div className="space-y-2">
               <FindingTags tags={detail.tags} />
-              <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+              <div className="flex flex-wrap items-baseline gap-3 text-sm text-slate-500">
                 <span>{formatDate(detail.createdAt)}</span>
                 {detail.url && (
-                  <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                  <a className="inline-flex items-center gap-1 rounded px-0.5 text-slate-700 transition-colors hover:bg-slate-100 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
                     {detail.url}
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>

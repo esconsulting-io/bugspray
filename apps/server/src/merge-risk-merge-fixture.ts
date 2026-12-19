@@ -51,7 +51,7 @@ export function fakeMergeGitHub() {
     /** 201 mints a token; 422 is GitHub refusing permissions the installation lacks. */
     tokenStatus: 201,
     /** GraphQL errors to answer the next enable mutation with, and the HTTP status. */
-    enableErrors: [] as { type?: string; message: string }[], graphqlStatus: 200,
+    enableErrors: [] as { type?: string; message: string }[], graphqlStatus: 200, stateChangeFailure: "",
     reviewDecision: null as "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null,
     readinessHead: null as string | null,
     readinessBase: "c".repeat(40),
@@ -83,6 +83,15 @@ export function fakeMergeGitHub() {
         headRefOid: state.readinessHead ?? state.pr.head.sha, reviewDecision: state.reviewDecision,
         mergeStateStatus: ({ clean: "CLEAN", dirty: "DIRTY", behind: "BEHIND", blocked: "BLOCKED", unknown: "UNKNOWN" } as Record<string, string>)[state.pr.mergeable_state ?? "unknown"] ?? "UNSTABLE"
       } } });
+      const stageMutation = /change: (closePullRequest|reopenPullRequest|convertPullRequestToDraft|markPullRequestReadyForReview)\(/.exec(query)?.[1];
+      if (stageMutation) {
+        if (state.stateChangeFailure === stageMutation) return Response.json({ errors: [{ type: "FORBIDDEN", message: "Status change refused" }] });
+        if (stageMutation === "closePullRequest") state.pr.state = "closed";
+        if (stageMutation === "reopenPullRequest") state.pr.state = "open";
+        if (stageMutation === "convertPullRequestToDraft") state.pr.draft = true;
+        if (stageMutation === "markPullRequestReadyForReview") state.pr.draft = false;
+        return Response.json({data:{change:{pullRequest:{id:state.pr.node_id,state:state.pr.state.toUpperCase(),isDraft:state.pr.draft,headRefOid:state.pr.head.sha}}}});
+      }
       if (query.includes("enablePullRequestAutoMerge")) {
         if (state.enableErrors.length) return Response.json({ data: { enablePullRequestAutoMerge: null }, errors: state.enableErrors });
         if (variables.id !== state.pr.node_id || variables.head !== state.pr.head.sha) return Response.json({ data: null, errors: [{ message: "Head sha didn't match expected head sha" }] });

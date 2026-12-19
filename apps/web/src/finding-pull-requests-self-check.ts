@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { chromium, expect, type Page } from "@playwright/test";
@@ -12,9 +13,12 @@ const metadata = {
     { id: "browser", name: "Browser tests", status: "IN_PROGRESS", category: "pending", app: "GitHub Actions", required: false, description: null, url: "https://github.com/northstar-labs/portal/actions/runs/11" },
     { id: "preview", name: "Preview deployment", status: "NEUTRAL", category: "skipped", app: null, required: false, description: "Preview is not needed", url: null }
   ] },
-  pullRequestState: "open", diff: { implementation: { files: 23, additions: 452, deletions: 274 }, tests: { files: 17, additions: 630, deletions: 88 }, documentation: { files: 1, additions: 27, deletions: 0 } },
+  pullRequestState: "open", diff: { implementation: { files: 23, additions: 452, deletions: 274, entries: [{ path: "src/accounts/AccountFilters.tsx", additions: 452, deletions: 274 }, ...Array.from({ length: 22 }, (_, index) => ({ path: `src/accounts/fields/AccountField-${index}.tsx`, additions: 0, deletions: 0 }))] }, tests: { files: 17, additions: 630, deletions: 88, entries: [{ path: "tests/accounts/filters.spec.ts", additions: 630, deletions: 88 }, ...Array.from({ length: 16 }, (_, index) => ({ path: `tests/accounts/field-${index}.spec.ts`, additions: 0, deletions: 0 }))] }, documentation: { files: 1, additions: 27, deletions: 0, entries: [{ path: "docs/accounts.md", additions: 27, deletions: 0 }] } },
   checks: { passed: 8, failed: 0, pending: 1, skipped: 1, cancelled: 0, unknown: 0 }
 };
+for (const stat of Object.values(metadata.diff)) {
+  stat.entries = stat.entries.map(file => ({ ...file, diffUrl: `https://github.com/northstar-labs/portal/pull/1/files#diff-${createHash("sha256").update(file.path).digest("hex")}` }));
+}
 const ready = { ...metadata, state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
 const browserCoverage: unknown[] = [];
 
@@ -44,7 +48,14 @@ async function withFindingPrPage(check: (page: Page, base: string) => Promise<vo
       await check(page, base);
       if (process.env.BUGSPRAY_PR_REVIEW_COVERAGE) {
         browserCoverage.push(...await page.coverage.stopJSCoverage());
-        await fs.writeFile(process.env.BUGSPRAY_PR_REVIEW_COVERAGE, JSON.stringify(browserCoverage));
+        const coverageFile = await fs.open(process.env.BUGSPRAY_PR_REVIEW_COVERAGE, "w");
+        try {
+          await coverageFile.write("[");
+          for (const [index, entry] of browserCoverage.entries()) {
+            await coverageFile.write(`${index ? "," : ""}${JSON.stringify(entry)}`);
+          }
+          await coverageFile.write("]");
+        } finally { await coverageFile.close(); }
       }
     } finally { await browser.close(); }
   }, false, true);
@@ -384,15 +395,34 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
     let status = { ...ready };
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.route("**/pull-request-readiness", route => route.fulfill({ json: status }));
+    await page.context().route("https://github.com/northstar-labs/portal/pull/1/**", route => route.fulfill({ contentType: "text/html", body: "<title>GitHub checks</title>" }));
     for (const view of ["findings", "next/findings"]) {
       status = { ...ready };
       await page.goto(`${base}/${view}/1`);
       await expect(page.getByTestId("linked-pr-state")).toHaveText("Open");
       await expect(page.getByTestId("linked-pr-diff")).toHaveText("+452−274");
       await page.getByTestId("linked-pr-diff").hover();
-      const diff = page.getByRole("tooltip").filter({ hasText: "Files changed" });
-      await expect(diff).toHaveCSS("opacity", "1");
+      const diff = page.getByRole("dialog", { name: "Files changed", exact: true });
+      await expect(diff).toBeVisible();
       for (const text of ["Implementation 23", "Tests 17", "Documentation 1", "+630", "−88"]) await expect(diff).toContainText(text);
+      await expect(page.getByTestId("linked-pr-diff")).toHaveAttribute("href", "https://github.com/northstar-labs/portal/pull/1/files");
+      for (const [category, path] of [["Implementation", "src/accounts/AccountFilters.tsx"], ["Tests", "tests/accounts/filters.spec.ts"], ["Documentation", "docs/accounts.md"]]) {
+        const group = diff.locator("details").filter({ has: page.locator("summary").filter({ hasText: category }) });
+        await expect(group.getByText(path, { exact: true })).toBeHidden();
+        await group.locator("summary").press("Enter");
+        await expect(group.getByText(path, { exact: true })).toBeVisible();
+        const link = group.getByRole("link", { name: path, exact: true });
+        const destination = `https://github.com/northstar-labs/portal/pull/1/files#diff-${createHash("sha256").update(path).digest("hex")}`;
+        await expect(link).toHaveAttribute("href", destination);
+        await expect(link).toHaveAttribute("target", "_blank");
+        const opening = page.waitForEvent("popup");
+        await link.click();
+        const fileDiff = await opening;
+        await fileDiff.waitForURL(destination);
+        await fileDiff.close();
+        await group.locator("summary").click();
+        await expect(group.getByText(path, { exact: true })).toBeHidden();
+      }
       await capturePrState(page, `${view.replaceAll("/", "-")}-diff-breakdown`);
       await page.getByTestId("linked-pr-checks").hover();
       const checks = page.getByRole("dialog", { name: /^Checks:/ });
@@ -404,7 +434,14 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
       await expect(checks).toContainText("Showing 3 of 10 checks.");
       await checks.getByRole("link", { name: /Build and test/ }).hover();
       await expect(checks).toBeVisible();
+      await expect(page.getByTestId("linked-pr-checks")).toHaveAttribute("href", "https://github.com/northstar-labs/portal/pull/1/checks");
+      await expect(page.getByTestId("linked-pr-checks")).toHaveAttribute("target", "_blank");
+      await expect(page.getByRole("link", { name: "View all checks on GitHub" })).toHaveCount(0);
+      const opened = page.waitForEvent("popup");
       await page.getByTestId("linked-pr-checks").click();
+      const github = await opened;
+      await github.waitForURL("https://github.com/northstar-labs/portal/pull/1/checks");
+      await github.close();
       await expect(checks).toBeHidden();
       await page.getByRole("heading", { level: 1 }).hover();
       await page.clock.runFor(250);
@@ -415,7 +452,9 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
       await page.clock.runFor(250);
       await expect(checks).toBeHidden();
       await page.getByTestId("linked-pr-diff").focus();
-      await page.keyboard.press("Tab");
+      await page.keyboard.press("Escape");
+      await expect(diff).toBeHidden();
+      await page.getByTestId("linked-pr-checks").focus();
       await expect(checks).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(checks).toBeHidden();
@@ -450,7 +489,7 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
       await page.reload();
       await page.setViewportSize({ width: 390, height: 844 });
       await page.getByTestId("linked-pr-diff").focus();
-      await expect(diff).toHaveCSS("opacity", "1");
+      await expect(diff).toBeVisible();
       const bounds = await diff.boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 390, "the complete hover breakdown fits the phone viewport");
       await capturePrState(page, `${view.replaceAll("/", "-")}-phone-diff`);
@@ -460,5 +499,42 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
       assert.ok(checkBounds && checkBounds.x >= 0 && checkBounds.x + checkBounds.width <= 390 && checkBounds.y >= 0 && checkBounds.y + checkBounds.height <= 844, "the checks card fits the phone viewport");
       await page.setViewportSize({ width: 1440, height: 900 });
     }
+  });
+});
+
+test("PR status menu changes stage, preserves errors and refreshes partial changes in both views", {timeout:60_000}, async () => {
+  await withFindingPrPage(async (page, base) => {
+    let status = { ...ready }, refuse = false, writes = 0;
+    await page.route("**/pull-request-readiness", route => route.fulfill({json:status}));
+    await page.route("**/pull-request-state", route => {
+      const body = route.request().postDataJSON(); writes++;
+      assert.equal(body.expectedHeadSha,sha); assert.equal(body.expectedPullRequestUrl,"https://github.com/northstar-labs/portal/pull/1");
+      assert.equal(body.expectedState,status.pullRequestState);
+      const state = body.state;
+      if(refuse) {status={...ready,pullRequestState:"open"};return route.fulfill({status:403,json:{error:"GitHub refused the status change."}});}
+      status={...ready,pullRequestState:state,state:state==="open"?"ready":state,canMerge:state==="open"};
+      return route.fulfill({json:{state}});
+    });
+    for(const view of ["findings","next/findings"]) {
+      status={...ready};refuse=false;
+      await page.goto(`${base}/${view}/1`);
+      await expect(page.getByTestId("linked-pr-state")).toHaveText("Open");
+      for(const [value,label] of [["draft","Draft"],["closed","Closed"],["open","Open"]]) {
+        await page.getByRole("button",{name:/Change pull request status/}).click();
+        await page.getByRole("option",{name:label,exact:true}).click();
+        await expect(page.getByTestId("linked-pr-state")).toHaveText(label);
+      }
+      status={...ready,pullRequestState:"closed",state:"closed",canMerge:false};
+      await page.reload();await expect(page.getByTestId("linked-pr-state")).toHaveText("Closed");
+      refuse=true;
+      await page.getByRole("button",{name:/Change pull request status/}).click();
+      await page.getByRole("option",{name:"Draft",exact:true}).click();
+      await expect(page.getByRole("alert")).toContainText("GitHub refused the status change.");
+      await expect(page.getByTestId("linked-pr-state")).toHaveText("Open");
+      status={...ready,state:"merged",pullRequestState:"merged",canMerge:false};
+      await page.reload();await expect(page.getByTestId("linked-pr-state")).toHaveText("Merged");
+      await expect(page.getByRole("button",{name:/Change pull request status/})).toHaveCount(0);
+    }
+    assert.equal(writes,8);
   });
 });

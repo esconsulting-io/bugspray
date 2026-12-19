@@ -1,4 +1,4 @@
-import { githubPullRequestIdentity, GITHUB_REVIEW_BODY_MAX_LENGTH, type GitHubReviewEvent, type LinkedPullRequestReviewContext } from "@shared/github-pull-request";
+import { githubPullRequestIdentity, GITHUB_REVIEW_BODY_MAX_LENGTH, type EditableGitHubPrState, type GitHubReviewEvent, type LinkedPullRequestReviewContext } from "@shared/github-pull-request";
 import { AFModal, AFRadio } from "@useagentflow/ui/react/primitives";
 import type { LinkedPullRequestReadiness, ReproRun } from "@shared/types";
 import { ExternalLink, RefreshCw } from "lucide-react";
@@ -95,6 +95,21 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     setRefreshVersion(version => version + 1);
   }
 
+  async function changePrState(state: EditableGitHubPrState) {
+    if (pending.current || statusError || !readiness || !identity || readiness.pullRequestState === "merged") return;
+    pending.current = true; setBusy(true); setError("");
+    try {
+      await api(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-state`, { method: "POST", body: JSON.stringify({
+        expectedHeadSha: readiness.headSha, expectedPullRequestUrl: identity.url, expectedState: readiness.pullRequestState, state
+      }) });
+    } catch (failure) {
+      if (mounted.current) setError(errorMessage(failure));
+    } finally {
+      pending.current = false;
+      if (mounted.current) { setBusy(false); refreshAfterAction(); }
+    }
+  }
+
   function closeConfirmation() { interacting.current = false; setConfirming(false); }
 
   async function performMerge() {
@@ -145,18 +160,18 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
   const review = reviewStatus(current?.reviewDecision);
   return <div className="min-w-0 space-y-2 text-sm" data-testid="linked-pr-controls">
     <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
-    <a className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-950" href={url} target="_blank" rel="noopener noreferrer">
+    <a className="inline-flex items-center gap-1 rounded px-0.5 text-slate-600 hover:text-slate-950" href={url} target="_blank" rel="noopener noreferrer">
       {label}<ExternalLink className="h-3 w-3" aria-hidden="true" />
     </a>
-    <PrState state={current?.pullRequestState ?? null} loading={!readiness && loading} />
+    <PrState state={current?.pullRequestState ?? null} loading={!readiness && loading} disabled={busy || !!statusError} onChange={canMerge ? state => void changePrState(state) : undefined} />
     <PrDiff diff={current?.diff ?? null} url={identity?.url ?? url} />
     <PrChecks checks={current?.checks ?? null} details={current?.checkDetails ?? null} url={identity?.url ?? url} />
-    <PrStatusHint content={mergeDetail}>
-      {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)}`} data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || busy} onClick={openConfirmation}>
+    <PrStatusHint content={current?.canMerge ? null : mergeDetail}>
+      {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)} ${mergeTone === "green" ? "enabled:cursor-pointer enabled:hover:!border-emerald-400 enabled:hover:!bg-emerald-100 enabled:hover:!text-emerald-800 transition-colors" : ""}`} data-testid="merge-linked-pr" disabled={!readiness.canMerge || !!statusError || busy} onClick={openConfirmation}>
         <PrMergeIcon tone={mergeTone} />Merge
       </Button> : <span tabIndex={0} className={prStatusClass(mergeTone)}><PrMergeIcon tone={mergeTone} />Merge</span>}
     </PrStatusHint>
-    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} decision={current?.reviewDecision} statusUnavailable={!!statusError} onReviewed={refreshAfterAction} onDialogChange={open => { interacting.current = open; setReviewOpen(open); }} /> : <PrStatusHint content={review.detail}><span tabIndex={0} className={prStatusClass(review.tone)}><review.Icon className="h-3 w-3" aria-hidden="true" />Review</span></PrStatusHint>}
+    {canMerge && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <FindingPrReview label={label} key={readiness.headSha} run={run} headSha={readiness.headSha} decision={current?.reviewDecision} statusUnavailable={!!statusError || busy} onReviewed={refreshAfterAction} onDialogChange={open => { interacting.current = open; setReviewOpen(open); }} /> : <PrStatusHint content={review.detail}><span tabIndex={0} className={prStatusClass(review.tone)}><review.Icon className="h-3 w-3" aria-hidden="true" />Review</span></PrStatusHint>}
     <PrStatusHint content={loading ? "Checking status…" : checkedAt ? `Checked ${new Date(checkedAt).toLocaleTimeString("en-US", { timeZone: "America/New_York", timeZoneName: "short" })}. Status updates automatically.` : "Status not checked"}>
       <span tabIndex={0} className="inline-flex text-slate-400" data-testid="linked-pr-status-freshness"><RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} aria-hidden="true" /><span className="sr-only">{loading ? "Checking status…" : checkedAt ? "Checked" : "Status not checked"}</span></span>
     </PrStatusHint>
@@ -234,16 +249,13 @@ function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label, deci
   }, [dialog, run.id, headSha, login]);
   const canSubmit = Boolean(context && !working && (event === "APPROVE" || body.trim()) && (!context.isAuthor || event === "COMMENT"));
   function closeDialog() { setDialog(false); onDialogChange(false); }
-  async function submit(operation: "connect" | "review" | "disconnect") {
+  async function submit(operation: "connect" | "review") {
     if (submitting.current || (operation === "review" && !canSubmit)) return;
     submitting.current = true; setWorking(true); setProblem("");
     try {
       if (operation === "connect") {
         const result = await api<{ url: string }>("/api/github-review/connect", { method: "POST", body: JSON.stringify({ returnTo: window.location.pathname }) });
         if (active.current) window.location.assign(result.url);
-      } else if (operation === "disconnect") {
-        await api("/api/github-review/session", { method: "DELETE" });
-        if (active.current) { setLogin(null); setSubmitted(null); }
       } else {
         await api(`/api/repro-runs/${encodeURIComponent(run.id)}/review-pull-request`, { method: "POST", body: JSON.stringify({ expectedHeadSha: headSha, reviewer: login, expectedPullRequestUrl: githubPullRequestIdentity(run.verificationPullRequestUrl!)!.url, review: { event, body } }) });
         if (active.current) { closeDialog(); setSubmitted(event); onReviewed(); }
@@ -270,7 +282,6 @@ function FindingPrReview({ run, headSha, onReviewed, onDialogChange, label, deci
         <Button data-testid="confirm-review-linked-pr" disabled={!canSubmit} onClick={() => void submit("review")}>{working ? "Submitting…" : "Submit review"}</Button>
       </div>}>
       <div className="space-y-4 p-5 text-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">{login && <Button variant="ghost" disabled={working} onClick={() => { closeDialog(); void submit("disconnect"); }}>Disconnect @{login}</Button>}<a href={(githubPullRequestIdentity(run.verificationPullRequestUrl!)?.url ?? run.verificationPullRequestUrl!) + "/files"} target="_blank" rel="noopener noreferrer" className="underline">Review the diff on GitHub</a></div>
         <div className="space-y-2">
           <label htmlFor={`${id}-comment`} className="block font-medium">Review comment</label>
           <TextArea id={`${id}-comment`} rows={4} value={body} maxLength={GITHUB_REVIEW_BODY_MAX_LENGTH} disabled={working} onChange={e => setBody(e.target.value)} placeholder="Leave a review comment" aria-describedby={`${id}-comment-help`} />
