@@ -1,3 +1,4 @@
+import { findingPrTestApp, findingPrTestStore } from "./finding-pr-route-fixture.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { DatabaseSync } from "node:sqlite";
@@ -5,65 +6,14 @@ import { test } from "node:test";
 import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
 import express from "express";
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
-import { setLinkedPullRequestState, mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
+import { setLinkedPullRequestState, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
 import { fakeMergeGitHub } from "./merge-risk-merge-fixture.js";
 import { MERGE_RISK_CANDIDATE as sha, MERGE_RISK_INSTALLATION as installation, MERGE_RISK_REPOSITORY as repository, mergeRiskAppConfig } from "./merge-risk-fixture.js";
-import { createSqliteSuiteRegistryStore } from "./suite-registry-sqlite.js";
-import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
-import { createSqliteD1 } from "./sqlite-d1-self-check.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
 import type { SuiteRegistryStore } from "./suite-registry-store.js";
 
 const url = `https://github.com/${repository.fullName}/pull/42`;
 const config = mergeRiskAppConfig();
-
-test("manual merge is SHA-bound, repository-scoped and idempotent without changing auto-merge policy", async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
-  try {
-    github.state.checks = []; // Manual action does not claim automatic policy eligibility.
-    assert.deepEqual(await mergeLinkedPullRequest(config, installation, url, sha), { status: "merged" });
-    assert.deepEqual(github.state.merges, [{ sha, merge_method: "squash" }]);
-    assert.deepEqual(await mergeLinkedPullRequest(config, installation, url, sha), { status: "merged" });
-    assert.equal(github.state.merges.length, 1);
-    assert.equal(github.state.graphql.length, 0);
-    assert.deepEqual(github.state.tokens.filter(t => (t.permissions as Record<string, string> | undefined)?.contents).map(t => [t.repository_ids, t.permissions]), [
-      [[repository.id], { contents: "write", pull_requests: "read" }], [[repository.id], { contents: "write", pull_requests: "read" }]
-    ]);
-  } finally { restore(); }
-});
-
-const refusals: [string, (state: ReturnType<typeof fakeMergeGitHub>["state"]) => void, string][] = [
-  ["changed head", s => { s.pr.head.sha = "b".repeat(40); }, "auto_merge_head_moved"],
-  ["draft", s => { s.pr.draft = true; }, "auto_merge_pr_draft"],
-  ["closed", s => { s.pr.state = "closed"; }, "auto_merge_pr_not_open"],
-  ["wrong repository", s => { s.pr.base.repo.id = 99; }, "manual_merge_pr_mismatch"],
-  ["pending reviews or checks", s => { s.pr.mergeable_state = "blocked"; }, "auto_merge_not_mergeable"],
-  ["conflicts", s => { s.pr.mergeable_state = "dirty"; }, "auto_merge_not_mergeable"],
-  ["unprotected branch", s => { s.protection = null; }, "auto_merge_requires_branch_protection"],
-  ["write permission missing", s => { s.mergeStatus = 403; }, "auto_merge_permission_missing"],
-  ["head changes at merge", s => { s.mergeStatus = 409; }, "auto_merge_head_moved"]
-];
-for (const [label, change, error] of refusals) test(`manual merge refuses ${label}`, async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
-  try {
-    change(github.state);
-    await assert.rejects(mergeLinkedPullRequest(config, installation, url, sha), { message: error });
-    assert.equal(github.state.pr.merged, false);
-    if (github.state.mergeStatus === 200) assert.equal(github.state.merges.length, 0);
-  } finally { restore(); }
-});
-
-test("manual merge refuses non-GitHub URLs and repositories outside the installation", async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
-  try {
-    for (const link of [url.replace("https:", "http:"), url.replace("github.com", "github.com.evil.test"), "not a URL", url.replace("/42", "/9007199254740992")]) {
-      await assert.rejects(mergeLinkedPullRequest(config, installation, link, sha), { message: "manual_merge_invalid_link" });
-    }
-    assert.equal(github.state.calls.length, 0);
-    await assert.rejects(mergeLinkedPullRequest(config, installation, "https://github.com/elsewhere/project/pull/42", sha), /not available/);
-    assert.equal(github.state.merges.length, 0);
-  } finally { restore(); }
-});
 
 for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted links, role checks, errors and audit survive real HTTP`, async () => {
   const db = new DatabaseSync(":memory:");
@@ -73,29 +23,20 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     CREATE TABLE audit_events(id TEXT PRIMARY KEY, actor TEXT, action TEXT, target TEXT, status INTEGER, created_at TEXT);
     INSERT INTO findings VALUES ('finding', NULL); INSERT INTO settings VALUES(1, ${installation});`);
   db.prepare("INSERT INTO repro_runs VALUES('run', 'finding', ?, ?)").run(url, sha);
-  const store: SuiteRegistryStore = adapter === "sqlite" ? createSqliteSuiteRegistryStore(db) : createD1SuiteRegistryStore(createSqliteD1(db) as unknown as D1Database);
+  const store: SuiteRegistryStore = findingPrTestStore(db, adapter);
   let role = "admin", service = false, calls = 0, failure = "";
-  const app = express();
-  app.use(express.json(), (_req, res, next) => {
-    res.locals.bugsprayIdentity = service ? undefined : { id: "alex", role };
-    res.locals.bugsprayServiceToken = service ? { id: "token" } : undefined;
-    next();
-  });
+  const app = findingPrTestApp(() => ({ bugsprayIdentity: service ? undefined : { id: "alex", role }, bugsprayServiceToken: service ? { id: "token" } : undefined }));
   registerFindingPrMergeRoute(app, { store,
     state: async (id, link, commit, {expectedState: expected, state}) => { calls++; assert.deepEqual([id, link, commit, expected], [installation, url, sha, "open"]); if (failure) throw new Error(failure); return { state }; },
     readiness: async () => ({ state: "ready", pullRequestState: "open", diff: null, checks: null, checkDetails: null, reviewDecision: null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false }),
-    update: async (id, link, commit) => { calls++; assert.deepEqual([id, link, commit], [installation, url, sha]); return { status: "updating" }; },
-    merge: async (id, link, commit) => {
-    calls++;
-    assert.deepEqual([id, link, commit], [installation, url, sha]);
-    if (failure) throw new Error(failure);
-    return { status: "merged" };
-  } });
+    update: async (id, link, commit) => { calls++; assert.deepEqual([id, link, commit], [installation, url, sha]); if (failure) throw new Error(failure); return { status: "updating" }; },
+
+  });
   app.use((error: { status?: number; message: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error.status || 500).json({ error: error.message }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  async function post(body: unknown = { expectedHeadSha: sha }, id = "run", operation = "merge") {
+  async function post(body: unknown = { expectedHeadSha: sha }, id = "run", operation = "update") {
     const response = await fetch(`${base}/api/repro-runs/${id}/${operation === "state" ? "pull-request-state" : `${operation}-pull-request`}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() as { error?: string; status?: string } };
   }
@@ -110,7 +51,7 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     service = true; assert.equal((await post()).status, 403); assert.equal((await post(undefined, "run", "update")).status, 403); service = false;
     assert.equal(calls, 0);
     role = "owner";
-    assert.equal((await post({ expectedHeadSha: "b".repeat(40) })).status, 409);
+
     assert.equal((await post({ expectedHeadSha: sha, pullRequestUrl: "https://github.com/evil/repo/pull/1" })).status, 400);
     assert.equal((await post({}, "missing")).status, 400);
     assert.equal((await post(undefined, "missing")).status, 404);
@@ -125,7 +66,7 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     failure = "auto_merge_permission_missing";
     assert.equal((await post()).status, 403);
     failure = "";
-    assert.deepEqual(await post(), { status: 200, body: { status: "merged" } });
+    assert.deepEqual(await post(), { status: 202, body: { status: "updating" } });
     assert.deepEqual(await post(undefined, "run", "update"), { status: 202, body: { status: "updating" } });
     const change = { expectedHeadSha: sha, expectedPullRequestUrl: url, expectedState: "open", state: "draft" };
     service = true; assert.equal((await post(change, "run", "state")).status, 403); service = false;
@@ -135,10 +76,10 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     assert.equal(db.prepare("SELECT verification_commit_sha FROM repro_runs WHERE id='run'").get()?.verification_commit_sha, sha);
     await new Promise<void>(resolve => setImmediate(resolve));
     const audit = db.prepare("SELECT target, status FROM audit_events WHERE status=200").get();
-    assert.equal(audit?.target, `${url}@${sha}`);
+    assert.ok(String(audit?.target).startsWith(`${url}@${sha}`));
     assert.equal(db.prepare("SELECT status FROM audit_events WHERE action='UPDATE_LINKED_PULL_REQUEST' AND status=202").get()?.status, 202);
     for (const userRole of ["read_only", "reviewer", "admin", "owner"] as const) {
-      assert.equal(tenantRoleAllowsRequest(userRole, "POST", "/api/repro-runs/run/merge-pull-request"), ["admin", "owner"].includes(userRole));
+      assert.equal(tenantRoleAllowsRequest(userRole, "POST", "/api/repro-runs/run/merge-pull-request"), true);
     }
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); }
 });
@@ -148,7 +89,7 @@ test("PR identity preserves supported file and discussion links", async () => {
     assert.deepEqual(githubPullRequestIdentity(url + suffix), { repository: repository.fullName, number: 42, url });
   }
   const github = fakeMergeGitHub(), restore = github.install();
-  try { assert.deepEqual(await mergeLinkedPullRequest(config, installation, url + "/files#diff-123", sha), { status: "merged" }); }
+  try { assert.equal((await linkedPullRequestReadiness(config, installation, url + "/files#diff-123", sha)).headSha, sha); }
   finally { restore(); }
 });
 
@@ -174,12 +115,12 @@ for (const [mergeState, reviewDecision, _checksState, expected, canMerge, canUpd
   } finally { restore(); }
 });
 
-test("readiness handles closed, draft, unprotected and unverified heads without allowing merges", async () => {
+test("readiness preserves PR state without imposing protection or historical verification requirements", async () => {
   const github = fakeMergeGitHub(), restore = github.install();
   try {
-    assert.equal((await linkedPullRequestReadiness(config, installation, url, "b".repeat(40))).canMerge, false);
+    assert.equal((await linkedPullRequestReadiness(config, installation, url, "b".repeat(40))).canMerge, true);
     github.state.protection = null;
-    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).state, "unprotected");
+    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).state, "ready");
     github.state.pr.draft = true;
     assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).state, "draft");
     github.state.pr.state = "closed";
@@ -208,8 +149,10 @@ test("updating binds the observed head and leaves linked verification stale unti
     assert.deepEqual(github.state.tokens.at(-1)?.permissions, { contents: "write", pull_requests: "write" });
     const result = await linkedPullRequestReadiness(config, installation, url, sha);
     assert.equal(result.linkedHeadMatches, false);
-    assert.equal(result.canMerge, false);
-    await assert.rejects(mergeLinkedPullRequest(config, installation, url, sha), /auto_merge_head_moved/);
+    assert.equal(result.canMerge, false); // GitHub still reports the branch as behind.
+    github.state.pr.mergeable_state = "clean";
+    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).canMerge, true);
+    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).linkedHeadMatches, false);
     assert.equal(github.state.merges.length, 0);
   } finally { restore(); }
 });

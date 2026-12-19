@@ -1,3 +1,4 @@
+import { mergeSubmissionSchema, mergeRequestIdSchema } from "../apps/server/src/github-user-merge.js";
 import { EDITABLE_GITHUB_PR_STATES } from "../apps/shared/github-pull-request.js";
 import { githubUserReview, githubReviewTargetSchema, parseReviewInput, reviewSubmissionSchema, type GitHubReviewOperation } from "../apps/server/src/github-user-review.js";
 import { readDriftRun } from "../apps/server/src/preflight-drift-github.js";
@@ -12,7 +13,7 @@ import { brokerCurrentRequest, brokerDispatchRegistered, brokerPublishRegistered
 import { automaticPrTenantSchema, type AutomaticPrTenant } from "../apps/shared/registered-suites.js";
 import { directMergeRiskActions, mergeRiskOperationSchema } from "../apps/server/src/merge-risk-github.js";
 import { AI_REVIEW_BUDGET_MS, AI_REVIEW_REQUEST_MAX_BYTES, aiReviewOperationSchema, directAiReviewActions } from "../apps/server/src/ai-review-github.js";
-import { setLinkedPullRequestState, directMergeRiskMergeActions, mergeLinkedPullRequest, linkedPullRequestReadiness, updateLinkedPullRequestBranch, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
+import { setLinkedPullRequestState, directMergeRiskMergeActions, linkedPullRequestReadiness, updateLinkedPullRequestBranch, mergeRiskMergeOperationSchema } from "../apps/server/src/merge-risk-merge.js";
 import { AUTO_MERGE_PERMISSION_MISSING } from "../apps/server/src/merge-risk-marker.js";
 import { RECORDS_REPOSITORY, RECORDS_REPOSITORY_ID } from "../apps/shared/records-pilot.js";
 import { designRuleManifestSchema } from "../apps/shared/design-rules.js";
@@ -204,11 +205,13 @@ export default {
             z.object({ kind: z.literal("exchange"), code: z.string().min(1).max(1024), verifier: z.string().min(43).max(128), redirectUri: z.literal(tenant.public_origin + "/api/github-review/callback") }),
             z.object({ kind: z.literal("user"), token: z.string().min(1).max(2000) }),
             githubReviewTargetSchema.extend({ kind: z.literal("context") }).strict(),
+            githubReviewTargetSchema.extend({ kind: z.literal("merge-context"), requestId: mergeRequestIdSchema.optional() }).strict(),
+            githubReviewTargetSchema.extend({ kind: z.literal("merge"), sha: mergeSubmissionSchema.shape.expectedHeadSha, method: mergeSubmissionSchema.shape.method, bypassRules: z.boolean() }).strict(),
             githubReviewTargetSchema.extend({ kind: z.literal("submit"), sha: z.string().regex(/^[a-f0-9]{40}$/), review: reviewSubmissionSchema }).strict()
           ]), body.operation) as GitHubReviewOperation;
           let reviewStatus = 500;
           try {
-            if (value.kind === "submit" || value.kind === "context") await tenantInstallation(env, tenant.id, value.installationId);
+            if (value.kind === "submit" || value.kind === "context" || value.kind === "merge" || value.kind === "merge-context") await tenantInstallation(env, tenant.id, value.installationId);
             const reviewResult = await githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: env.GITHUB_API_URL || "https://api.github.com", app: githubConfig(env) }, value);
             reviewStatus = 200;
             return json(reviewResult);
@@ -216,6 +219,7 @@ export default {
             reviewStatus = Number((error as { status?: number }).status) || 500;
             throw error;
           } finally {
+            if (value.kind === "merge") await auditBestEffort(env, tenant.id, "MERGE_LINKED_PULL_REQUEST", `${value.url}@${value.sha} ${value.method}${value.bypassRules ? " override" : ""} by ${value.login}`, reviewStatus);
             if (value.kind === "submit") await auditBestEffort(env, tenant.id, "SUBMIT_LINKED_PULL_REQUEST_REVIEW", `${value.url}@${value.sha} ${value.review.event} by ${value.login}`, reviewStatus);
           }
         }
@@ -236,7 +240,6 @@ export default {
             status = (error as Error).message === "manual_state_permission_missing" ? 403 : 409; throw error;
           } finally { await auditBestEffort(env, tenant.id, "CHANGE_LINKED_PULL_REQUEST_STATE", `${change.data.pullRequestUrl}@${change.data.expectedHeadSha} ${change.data.state}`, status); }
         }
-        if (url.pathname === "/internal/github/pull-request/merge") return await githubManualMerge(env, tenant, body, "merge");
         if (url.pathname === "/internal/github/pull-request/update") return await githubManualMerge(env, tenant, body, "update");
         if (url.pathname === "/internal/github/pull-request/readiness") return await githubManualMerge(env, tenant, body, "readiness");
         if (url.pathname === "/internal/github/pull-request") return await githubPullRequest(env, tenant, body);
@@ -682,23 +685,23 @@ async function githubIssueUpdate(env: BrokerBindings, tenant: BrokerTenant, body
   return json({ updated: true });
 }
 
-/** Explicit administrator merges use only an installation owned by the authenticated tenant. */
-async function githubManualMerge(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>, operation: "merge" | "update" | "readiness") {
+/** Branch metadata and administrator updates stay scoped to the authenticated tenant’s installation. */
+async function githubManualMerge(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>, operation: "update" | "readiness") {
   const installationId = await tenantInstallation(env, tenant.id, body.installationId);
   const parsed = z.object({
-    pullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/)
+    pullRequestUrl: z.string().url().max(2048), expectedHeadSha: operation === "readiness" ? z.union([z.literal(""), z.string().regex(/^[a-f0-9]{40}$/)]) : z.string().regex(/^[a-f0-9]{40}$/)
   }).safeParse(body);
   if (!parsed.success) throw badRequest("manual_merge_invalid_link");
   const { pullRequestUrl, expectedHeadSha } = parsed.data;
   const target = `${pullRequestUrl}@${expectedHeadSha}`;
   try {
-    const action = operation === "merge" ? mergeLinkedPullRequest : operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
+    const action = operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
     const result = await action(githubConfig(env), installationId, pullRequestUrl, expectedHeadSha);
     const status = operation === "update" ? 202 : 200;
-    if (operation !== "readiness") await auditBestEffort(env, tenant.id, operation === "merge" ? "MERGE_LINKED_PULL_REQUEST" : "UPDATE_LINKED_PULL_REQUEST", target, status);
+    if (operation !== "readiness") await auditBestEffort(env, tenant.id, "UPDATE_LINKED_PULL_REQUEST", target, status);
     return json(result, status);
   } catch (error) {
-    if (operation !== "readiness") await auditBestEffort(env, tenant.id, operation === "merge" ? "MERGE_LINKED_PULL_REQUEST" : "UPDATE_LINKED_PULL_REQUEST", target, 409);
+    if (operation !== "readiness") await auditBestEffort(env, tenant.id, "UPDATE_LINKED_PULL_REQUEST", target, 409);
     throw error;
   }
 }

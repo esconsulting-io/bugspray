@@ -21,6 +21,7 @@ test("personal OAuth binds encrypted cookies, CSRF state and reviewer to the Bug
     if(operation.kind==="exchange") {assert.equal(operation.verifier.length,64);return {token:"private-review-token",expiresIn:3600};}
     if(operation.kind==="user")return {login:"alex-github"};
     if(operation.kind==="context")return {login:operation.login,headSha:sha,isAuthor:false};
+    if (operation.kind !== "submit") throw new Error("Unexpected operation");
     approvals++;assert.equal(operation.sha,sha);assert.equal(operation.login,"alex-github");assert.equal(operation.installationId,77);return {login:operation.login,reviewUrl:"https://github.com/northstar/portal/pull/1#pullrequestreview-1"};
   }});
   app.use((error: {status?:number;message:string},_req:express.Request,res:express.Response,_next:express.NextFunction)=>res.status(error.status||400).json({error:error.message}));
@@ -61,6 +62,7 @@ test("GitHub reviews use the human token, all review outcomes and refuse stale h
   const app=mergeRiskAppConfig();
   globalThis.fetch=async(input,init)=>{
     const url=String(input);
+    if(url === "https://github.com/login/oauth/access_token") { assert.equal((init?.headers as Record<string,string>).Accept,"application/json"); return Response.json({access_token:"oauth-human-token",expires_in:3600}); }
     if(url.endsWith("/access_tokens"))return Response.json({token:"installation-token"});
     if(url.includes("/installation/repositories"))return Response.json({repositories:[{id:42,full_name:"northstar/portal",private:true}]});
     assert.equal((init?.headers as Record<string,string>).Authorization,"Bearer human-token");
@@ -89,6 +91,7 @@ test("GitHub reviews use the human token, all review outcomes and refuse stale h
     await assert.rejects(githubUserReview(config,operation),error=>{assert.equal((error as {status:number}).status,409);return true;});
     assert.equal(reviewSubmissionSchema.safeParse({event:"APPROVE",body:"x".repeat(8001)}).success,false);
     revoked=false;
+    assert.equal((await githubUserReview(config,{kind:"exchange",code:"authorization-code",verifier:"a".repeat(64),redirectUri:"http://localhost/api/github-review/callback"})).token,"oauth-human-token");
     const markdown="    const filter = 'active';\n";
     await githubUserReview(config,{...operation,review:{event:"COMMENT",body:markdown}});
     assert.equal((posted as {body:string}).body,markdown);

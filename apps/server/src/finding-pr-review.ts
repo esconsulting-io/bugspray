@@ -8,6 +8,8 @@ import { canManageSuiteDiscovery } from "./suite-discovery-routes.js";
 import { auditCommand } from "./audit-events.js";
 import { HttpError } from "./validation.js";
 
+import { mergeSubmissionSchema, mergeRequestIdSchema } from "./github-user-merge.js";
+
 const callback = "/api/github-review/callback";
 const credentialSchema = z.object({ actor: z.string(), token: z.string(), login: z.string(), expires: z.number() });
 const flowSchema = z.object({ actor: z.string(), state: z.string(), verifier: z.string(), returnTo: z.string(), expires: z.number() });
@@ -19,7 +21,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   const secure = options.origin.startsWith("https:");
   const cookieOptions = { httpOnly: true, secure, sameSite: "lax" as const, path: "/api" };
   function actor(res: express.Response) {
-    if (res.locals.bugsprayServiceToken || res.locals.bugsprayActor === "bootstrap-service-token" || !canManageSuiteDiscovery(res.locals)) throw new HttpError(403, "Only workspace administrators can connect a reviewer or submit a PR review.");
+    if (res.locals.bugsprayServiceToken || res.locals.bugsprayActor === "bootstrap-service-token") throw new HttpError(403, "A personal Bugspray session is required to connect GitHub or act on a PR.");
     return String((res.locals.bugsprayIdentity as { id?: string } | undefined)?.id || "local");
   }
   async function read(req: express.Request, name: string): Promise<unknown> {
@@ -30,7 +32,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   async function credential(req: express.Request, res: express.Response) {
     const id = actor(res), result = credentialSchema.extend({ origin: z.literal(options.origin) }).safeParse(await read(req, "bugspray_github_reviewer"));
     // Missing personal authorization must not invalidate the separate Bugspray login.
-    if (!result.success || result.data.actor !== id || result.data.expires <= Date.now()) throw new HttpError(409, "Connect your GitHub account before reviewing.");
+    if (!result.success || result.data.actor !== id || result.data.expires <= Date.now()) throw new HttpError(409, "Connect your GitHub account before continuing.");
     return result.data;
   }
   async function linkedTarget(req: express.Request) {
@@ -38,7 +40,7 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
     if (!run?.verification_pull_request_url) throw new HttpError(404, "Linked pull request not found.");
     const [settings] = await options.store.all("SELECT github_installation_id FROM settings WHERE id=1", []);
     const installationId = Number(settings?.github_installation_id);
-    if (!Number.isSafeInteger(installationId) || installationId < 1) throw new HttpError(409, "Connect GitHub in Settings before reviewing.");
+    if (!Number.isSafeInteger(installationId) || installationId < 1) throw new HttpError(409, "Connect GitHub in Settings before continuing.");
     return { url: String(run.verification_pull_request_url), installationId };
   }
   app.use("/api/github-review", (_req, res, next) => { res.setHeader("Cache-Control", "no-store"); res.setHeader("Referrer-Policy", "no-referrer"); next(); });
@@ -81,29 +83,62 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
   app.delete("/api/github-review/session", (_req, res, next) => {
     try { actor(res); res.clearCookie("bugspray_github_reviewer", cookieOptions); res.clearCookie("bugspray_github_review_flow", cookieOptions); res.json({ disconnected: true }); } catch (error) { next(error); }
   });
+  app.get("/api/repro-runs/:id/pull-request-merge-context", async (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      actor(res);
+      let session;
+      try { session = await credential(req, res); } catch (error) {
+        if (error instanceof HttpError && error.status === 409) { res.json({ mergeContext: null }); return; }
+        throw error;
+      }
+      const requestId = req.query.requestId === undefined ? undefined : parseReviewInput(mergeRequestIdSchema, req.query.requestId);
+      try { res.json(await options.perform({ kind: "merge-context", ...await linkedTarget(req), token: session.token, login: session.login, requestId })); }
+      catch (error) {
+        if (error instanceof HttpError && error.message === "Reconnect your GitHub account.") {
+          res.clearCookie("bugspray_github_reviewer", cookieOptions); res.json({ mergeContext: null }); return;
+        }
+        throw error;
+      }
+    } catch (error) { next(error); }
+  });
+  async function auditedAction(req: express.Request, res: express.Response, next: express.NextFunction, action: string,
+    execute: (session: Awaited<ReturnType<typeof credential>>, setTarget: (value: string) => void) => Promise<GitHubReviewResult>) {
+    res.setHeader("Cache-Control", "no-store");
+    let status = 500, target = req.path, login = "unauthorized";
+    try {
+      const session = await credential(req, res); login = session.login;
+      const result = await execute(session, value => { target = value; });
+      status = 200; res.json(result);
+    } catch (error) { status = Number((error as { status?: number }).status) || 500; next(error); }
+    finally {
+      try { await options.store.batch([auditCommand(login, action, target, status)]); }
+      catch (error) { console.warn("Could not audit personal GitHub action", error); }
+    }
+  }
+  app.post("/api/repro-runs/:id/merge-pull-request", (req, res, next) => auditedAction(req, res, next, "MERGE_LINKED_PULL_REQUEST", async (session, setTarget) => {
+    const input = parseReviewInput(mergeSubmissionSchema, req.body);
+    if (input.reviewer !== session.login) throw new HttpError(409, "The connected GitHub account changed. Refresh before merging.");
+    const linked = await linkedTarget(req);
+    if (githubPullRequestIdentity(linked.url)?.url !== input.expectedPullRequestUrl) throw new HttpError(409, "The linked PR changed. Refresh before merging.");
+    setTarget(`${linked.url}@${input.expectedHeadSha} ${input.method}${input.bypassRules ? " override" : ""}`);
+    return options.perform({ kind: "merge", ...linked, token: session.token, login: session.login, sha: input.expectedHeadSha, method: input.method, bypassRules: input.bypassRules });
+  }));
   app.get("/api/repro-runs/:id/pull-request-review-context", async (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     try {
+      if (!canManageSuiteDiscovery(res.locals)) throw new HttpError(403, "Only workspace administrators can submit a PR review.");
       const session = await credential(req, res);
       res.json(await options.perform({ kind: "context", ...await linkedTarget(req), token: session.token, login: session.login }));
     } catch (error) { next(error); }
   });
-  app.post("/api/repro-runs/:id/review-pull-request", async (req, res, next) => {
-    res.setHeader("Cache-Control", "no-store");
-    let status = 500, target = req.path, reviewer = "";
-    try {
-      const session = await credential(req, res); reviewer = session.login;
-      const { expectedHeadSha, expectedPullRequestUrl, reviewer: confirmedReviewer, review } = parseReviewInput(z.object({ expectedPullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), reviewer: z.string().min(1).max(100), review: reviewSubmissionSchema }).strict(), req.body);
-      if (confirmedReviewer !== session.login) throw new HttpError(409, "The connected GitHub reviewer changed. Reload before reviewing.");
-      const linked = await linkedTarget(req);
-      if (githubPullRequestIdentity(linked.url)?.url !== expectedPullRequestUrl) throw new HttpError(409, "The linked PR changed. Reload before reviewing.");
-      target = `${linked.url}@${expectedHeadSha} ${review.event}`;
-      const result = await options.perform({ kind: "submit", ...linked, token: session.token, login: session.login, sha: expectedHeadSha, review });
-      status = 200; res.json(result);
-    } catch (error) { status = Number((error as { status?: number }).status) || 500; next(error); }
-    finally {
-      try { await options.store.batch([auditCommand(reviewer || "unauthorized", "SUBMIT_LINKED_PULL_REQUEST_REVIEW", target, status)]); }
-      catch (error) { console.warn("Could not audit pull request review", error); }
-    }
-  });
+  app.post("/api/repro-runs/:id/review-pull-request", (req, res, next) => auditedAction(req, res, next, "SUBMIT_LINKED_PULL_REQUEST_REVIEW", async (session, setTarget) => {
+    if (!canManageSuiteDiscovery(res.locals)) throw new HttpError(403, "Only workspace administrators can submit a PR review.");
+    const { expectedHeadSha, expectedPullRequestUrl, reviewer: confirmedReviewer, review } = parseReviewInput(z.object({ expectedPullRequestUrl: z.string().url().max(2048), expectedHeadSha: z.string().regex(/^[a-f0-9]{40}$/), reviewer: z.string().min(1).max(100), review: reviewSubmissionSchema }).strict(), req.body);
+    if (confirmedReviewer !== session.login) throw new HttpError(409, "The connected GitHub reviewer changed. Reload before continuing.");
+    const linked = await linkedTarget(req);
+    if (githubPullRequestIdentity(linked.url)?.url !== expectedPullRequestUrl) throw new HttpError(409, "The linked PR changed. Reload before continuing.");
+    setTarget(`${linked.url}@${expectedHeadSha} ${review.event}`);
+    return options.perform({ kind: "submit", ...linked, token: session.token, login: session.login, sha: expectedHeadSha, review });
+  }));
 }

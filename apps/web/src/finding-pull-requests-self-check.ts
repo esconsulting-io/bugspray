@@ -21,6 +21,13 @@ for (const stat of Object.values(metadata.diff)) {
 }
 const ready = { ...metadata, state: "ready", reviewDecision: null as string | null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false };
 const browserCoverage: unknown[] = [];
+async function routeMergeContext(page: Page, status: () => typeof ready) {
+  await page.route("**/pull-request-merge-context*", route => {
+    const current = status();
+    return route.fulfill({ json: { mergeContext: { login: "alex-github", headSha: current.headSha, canMerge: current.canMerge || (current.state === "ready" && !current.linkedHeadMatches), canBypass: false, methods: ["squash"], reason: null, queued: false } } });
+  });
+}
+
 
 async function capturePrState(page: Page, name: string) {
   if (!process.env.BUGSPRAY_PR_REVIEW_SCREENSHOTS) return;
@@ -69,6 +76,7 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
     let started: (() => void) | undefined;
     const pending = new Promise<void>(resolve => { started = resolve; });
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
+    await routeMergeContext(page, () => readiness);
     await page.route("**/pull-request-readiness", route => route.fulfill({ json: { ...readiness, pullRequestState: ["draft", "closed", "merged"].includes(readiness.state) ? readiness.state : "open" } }));
     await page.route("**/merge-pull-request", async route => {
       calls++;
@@ -76,11 +84,11 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       if (refuse) return route.fulfill({ status: 409, json: { error: "The PR commit changed. Link the current commit before merging." } });
       if (!delayed) {
         readiness = { ...readiness, state: "merged", canMerge: false };
-        return route.fulfill({ json: { status: "merged" } });
+        return route.fulfill({ json: { mergeResult: { status: "merged" } } });
       }
       started?.();
       await new Promise<void>(resolve => { release = resolve; });
-      await route.fulfill({ json: { status: "merged" } });
+      await route.fulfill({ json: { mergeResult: { status: "merged" } } });
     });
     await page.goto(`${base}/next/findings/2`);
     await page.locator('a[href="/next/findings/1"]').click();
@@ -115,11 +123,12 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
     await page.getByTestId("confirm-merge-linked-pr").click();
     await expect(page.getByText("Merged", { exact: true })).toBeVisible();
     await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
-    // The classic surface reuses the same controls and hides merging for non-admin sessions.
+    // GitHub-authorized members can merge without Bugspray administrator privileges.
+    readiness = { ...ready };
     await page.route("**/api/session", route => route.fulfill({ json: { authenticated: true, accessControl: true, authMode: "cloudflare-access", user: { email: "sam@example.invalid", role: "reviewer" } } }));
     await page.goto(`${base}/findings/2`);
     await expect(page.getByRole("link", { name: "northstar-labs/portal PR 2", exact: true })).toBeVisible();
-    await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
+    await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
     await page.unroute("**/api/session");
     for (const view of ["findings", "next/findings"]) {
       for (const [state, review, text] of [
@@ -138,8 +147,8 @@ test("finding PR controls confirm, cancel, retain refusals and isolate late resp
       await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
       readiness = { ...readiness, state: "ready", reviewDecision: null, canUpdate: false, linkedHeadMatches: false, headSha: "b".repeat(40) };
       await page.clock.fastForward(30_000);
-      await expect(page.getByTestId("linked-pr-controls")).toContainText("Verification required");
-      await expect(page.getByTestId("merge-linked-pr")).toBeDisabled();
+      await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
+      await expect(page.getByTestId("linked-pr-controls")).not.toContainText("Verification required");
       readiness = { ...readiness, linkedHeadMatches: true, canMerge: true, headSha: sha };
     }
     await page.route("**/api/github-review/session", route => route.fulfill({ json: { login: "alex-github" } }));
@@ -240,6 +249,7 @@ test("PR status refreshes while visible, backs off on failure and rechecks close
   await withFindingPrPage(async (page, base) => {
     let calls = 0, fail = false, readiness = { ...ready };
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
+    await routeMergeContext(page, () => readiness);
     await page.route("**/pull-request-readiness", route => {
       calls++;
       return route.fulfill(fail ? { status: 502, json: { error: "GitHub is temporarily unavailable." } } : { json: { ...readiness, pullRequestState: ["draft", "closed", "merged"].includes(readiness.state) ? readiness.state : "open" } });
@@ -315,6 +325,7 @@ test("automatic PR refresh preserves review drafts and the commit being confirme
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
     await page.route("**/api/github-review/session", route => route.fulfill({ json: { login: "alex-github" } }));
     await page.route("**/pull-request-review-context", route => route.fulfill({ json: { login: "alex-github", headSha: sha, isAuthor: false } }));
+    await routeMergeContext(page, () => readiness);
     await page.route("**/pull-request-readiness", async route => {
       calls++;
       const result = { ...readiness };
@@ -344,7 +355,7 @@ test("automatic PR refresh preserves review drafts and the commit being confirme
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       assert.equal(calls, paused);
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(page.getByTestId("linked-pr-controls")).toContainText("Verification required");
+      await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
       readiness = { ...ready };
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
       await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
@@ -355,7 +366,7 @@ test("automatic PR refresh preserves review drafts and the commit being confirme
       await expect(page.getByRole("dialog")).toContainText(sha);
       assert.equal(calls, confirming);
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
-      await expect(page.getByTestId("linked-pr-controls")).toContainText("Verification required");
+      await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
     }
   });
 });
@@ -367,6 +378,7 @@ test("late PR readiness cannot overwrite a different finding after navigation", 
     const pending = new Promise<void>(resolve => { started = resolve; });
     const calls = { first: 0, second: 0 };
     await page.route("**/pull-request-status", route => route.fulfill({ json: { status: "open" } }));
+    await routeMergeContext(page, () => ({ ...ready, canMerge: false }));
     await page.route("**/pull-request-readiness", async route => {
       if (route.request().url().includes("run_1/")) {
         calls.first++; started();
@@ -394,6 +406,7 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
   await withFindingPrPage(async (page, base) => {
     let status = { ...ready };
     await page.setViewportSize({ width: 1440, height: 900 });
+    await routeMergeContext(page, () => status);
     await page.route("**/pull-request-readiness", route => route.fulfill({ json: status }));
     await page.context().route("https://github.com/northstar-labs/portal/pull/1/**", route => route.fulfill({ contentType: "text/html", body: "<title>GitHub checks</title>" }));
     for (const view of ["findings", "next/findings"]) {
@@ -505,6 +518,7 @@ test("compact PR metadata exposes the diff breakdown, check proportions and dist
 test("PR status menu changes stage, preserves errors and refreshes partial changes in both views", {timeout:60_000}, async () => {
   await withFindingPrPage(async (page, base) => {
     let status = { ...ready }, refuse = false, writes = 0;
+    await routeMergeContext(page, () => status);
     await page.route("**/pull-request-readiness", route => route.fulfill({json:status}));
     await page.route("**/pull-request-state", route => {
       const body = route.request().postDataJSON(); writes++;
@@ -536,5 +550,48 @@ test("PR status menu changes stage, preserves errors and refreshes partial chang
       await expect(page.getByRole("button",{name:/Change pull request status/})).toHaveCount(0);
     }
     assert.equal(writes,8);
+  });
+});
+
+test("personal merge confirms the current head, repository method and explicit override, and tracks asynchronous results", { timeout: 90_000 }, async () => {
+  await withFindingPrPage(async (page, base) => {
+    const currentSha = "b".repeat(40), requestId = "630b9d5e-3f2a-4f7e-8b0c-2d5f9a8c1e42";
+    let completed = false, queued = false, attempts = 0;
+    await page.route("**/api/session", route => route.fulfill({ json: { authenticated:true, accessControl:true, authMode:"cloudflare-access", user:{email:"alex@example.invalid",role:"reviewer"} } }));
+    await page.route("**/pull-request-readiness", route => route.fulfill({ json: { ...ready, headSha:currentSha, linkedHeadMatches:false, canMerge:false } }));
+    await page.route("**/pull-request-merge-context*", route => route.fulfill({ json: {
+      mergeContext:{login:"alex-github",headSha:currentSha,canMerge:!queued,canBypass:true,methods:["merge","rebase"],reason:null,queued},
+      ...(route.request().url().includes("requestId=") ? {mergeResult:{status:completed?"failed":"pending",requestId,message:"Required deployment approval is missing."}} : {})
+    } }));
+    await page.route("**/merge-pull-request", route => {
+      attempts++;
+      assert.deepEqual(route.request().postDataJSON(),{expectedHeadSha:currentSha,expectedPullRequestUrl:"https://github.com/northstar-labs/portal/pull/1",reviewer:"alex-github",method:"rebase",bypassRules:true});
+      queued = attempts % 2 === 0;
+      return route.fulfill({json:{mergeResult:queued?{status:"enqueued"}:{status:"pending",requestId}}});
+    });
+    for (const view of ["findings","next/findings"]) {
+      queued=false; completed=false;
+      await page.goto(`${base}/${view}/1`);
+      await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
+      await expect(page.getByTestId("review-linked-pr")).toHaveCount(0);
+      for (const outcome of ["failed","enqueued"]) {
+        await page.getByTestId("merge-linked-pr").click();
+        const dialog=page.getByRole("dialog");
+        await expect(dialog).toContainText(currentSha);
+        await expect(dialog).toContainText("@alex-github");
+        await expect(page.getByRole("checkbox",{name:"Override branch requirements",exact:true})).not.toBeChecked();
+        await page.getByRole("button",{name:"Merge method",exact:true}).click();
+        await page.getByRole("option",{name:"Rebase and merge",exact:true}).click();
+        await page.getByRole("checkbox",{name:"Override branch requirements",exact:true}).check();
+        await page.getByTestId("confirm-merge-linked-pr").click();
+        if(outcome==="failed") {
+          await expect(page.getByTestId("linked-pr-controls")).toContainText("GitHub is processing the merge");
+          completed=true; await page.clock.fastForward(5000);
+          await expect(page.getByRole("alert")).toContainText("Required deployment approval is missing.");
+          await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
+        } else await expect(page.getByTestId("linked-pr-controls")).toContainText("Added to GitHub’s merge queue.");
+        await expect(page.getByText("Merged",{exact:true})).toHaveCount(0);
+      }
+    }
   });
 });

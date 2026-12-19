@@ -1,3 +1,7 @@
+export const GITHUB_MERGE_METHODS = ["squash", "merge", "rebase"] as const;
+export type GitHubMergeMethod = (typeof GITHUB_MERGE_METHODS)[number];
+export type GitHubMergeResult = { status: "pending" | "merged" | "enqueued" | "failed"; requestId?: string; message?: string };
+export type GitHubMergeContext = { login: string; headSha: string; canMerge: boolean; canBypass: boolean; methods: GitHubMergeMethod[]; reason: string | null; queued: boolean };
 export const EDITABLE_GITHUB_PR_STATES = ["open", "draft", "closed"] as const;
 export type EditableGitHubPrState = (typeof EDITABLE_GITHUB_PR_STATES)[number];
 export type GitHubPrStateChange = { expectedState: EditableGitHubPrState; state: EditableGitHubPrState };

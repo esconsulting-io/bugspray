@@ -281,22 +281,6 @@ export function directMergeRiskMergeActions(config: GitHubAppConfig, installatio
   };
 }
 
-/**
- * An explicit administrator merge. Unlike the automatic policy, this does not enable auto-merge or
- * use the risk threshold. It shares the protected-branch, clean-state and atomic SHA checks.
- */
-export async function mergeLinkedPullRequest(config: GitHubAppConfig, installationId: number, pullRequestUrl: string, candidate: string) {
-  if (!sha.safeParse(candidate).success) fail("manual_merge_invalid_link");
-  const { client, details } = await linkedPullRequestClient(config, installationId, pullRequestUrl, { contents: "write", pull_requests: "read" });
-  const pr = details.number;
-  if (details.head.sha !== candidate) fail("auto_merge_head_moved");
-  if (details.merged) return { status: "merged" as const };
-  if (details.state !== "open") fail("auto_merge_pr_not_open");
-  if (details.draft) fail("auto_merge_pr_draft");
-  await mergeNow(client, pr, candidate, details.base.ref);
-  return { status: "merged" as const };
-}
-
 /** Resolve only a persisted GitHub link in the tenant's installation, using a repository-scoped token. */
 async function linkedPullRequestClient(config: GitHubAppConfig, installationId: number, url: string, permissions: Record<string, "read" | "write">) {
   const identity = githubPullRequestIdentity(url);
@@ -480,8 +464,7 @@ export async function linkedPullRequestReadiness(config: GitHubAppConfig, instal
   result.state = node.mergeStateStatus === "CLEAN" ? "ready" : node.mergeStateStatus === "BEHIND" ? "behind"
     : node.mergeStateStatus === "DIRTY" ? "conflicts" : node.mergeStateStatus === "UNSTABLE" ? "checks_not_passing" : node.mergeStateStatus === "UNKNOWN" ? "checking" : "blocked";
   result.canUpdate = result.state === "behind" && details.head.repo?.id === details.base.repo.id;
-  if (result.state === "ready" && !await requiresStatusChecks(client, details.base.ref)) result.state = "unprotected";
-  result.canMerge = result.state === "ready" && result.linkedHeadMatches && !["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(node.reviewDecision ?? "");
+  result.canMerge = result.state === "ready" && !["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(node.reviewDecision ?? "");
   return result;
 }
 

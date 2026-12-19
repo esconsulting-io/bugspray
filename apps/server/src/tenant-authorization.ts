@@ -30,7 +30,9 @@ function requiredRole(method: string, pathname: string): TenantRole {
     routePath === "/api/audit-events" ||
     routePath === "/api/service-tokens" || routePath.startsWith("/api/service-tokens/")
   ) return "owner";
-  if (routePath.startsWith("/api/github-review/")) return "admin";
+  // Personal GitHub authorization does not grant Bugspray administrator privileges.
+  if (routePath.startsWith("/api/github-review/")) return "read_only";
+  if (method === "POST" && /^\/api\/repro-runs\/[^/]+\/merge-pull-request$/.test(routePath)) return "read_only";
   if (routePath.startsWith("/api/integrations/")) return "admin";
   const designRules = designRuleRole(method, routePath);
   if (designRules) return designRules;

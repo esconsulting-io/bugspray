@@ -32,12 +32,11 @@ const refusals: Record<string, string> = {
 /** Both runtimes resolve the target from persisted verification data; clients submit only the confirmed SHA. */
 export function registerFindingPrMergeRoute(app: express.Express, options: {
   store: SuiteRegistryStore;
-  merge: (installationId: number, url: string, sha: string) => Promise<{ status: "merged" }>;
   readiness: (installationId: number, url: string, sha: string) => Promise<LinkedPullRequestReadiness>;
   state: (installationId: number, url: string, sha: string, change: GitHubPrStateChange) => Promise<{ state: EditableGitHubPrState }>;
   update: (installationId: number, url: string, sha: string) => Promise<{ status: "updating" }>;
 }) {
-  for (const operation of ["merge", "update", "readiness", "state"] as const) app[operation === "readiness" ? "get" : "post"](`/api/repro-runs/:id/${operation === "readiness" ? "pull-request-readiness" : operation === "state" ? "pull-request-state" : `${operation}-pull-request`}`, async (req, res, next) => {
+  for (const operation of ["update", "readiness", "state"] as const) app[operation === "readiness" ? "get" : "post"](`/api/repro-runs/:id/${operation === "readiness" ? "pull-request-readiness" : operation === "state" ? "pull-request-state" : `${operation}-pull-request`}`, async (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     let target = req.path;
     let status = 500;
@@ -53,9 +52,8 @@ export function registerFindingPrMergeRoute(app: express.Express, options: {
       if (!run) throw new HttpError(404, "Fix verification not found.");
       const url = String(run.verification_pull_request_url || "");
       const sha = String(run.verification_commit_sha || "");
-      if (!url || !sha) throw new HttpError(409, "Link a fix PR and commit before continuing.");
+      if (!url || (operation !== "readiness" && !sha)) throw new HttpError(409, "Link a fix PR and commit before continuing.");
       const expectedHeadSha = request?.success ? request.data.expectedHeadSha : sha;
-      if (operation === "merge" && sha !== expectedHeadSha) throw new HttpError(409, refusals.auto_merge_head_moved!);
       const [settings] = await options.store.all("SELECT github_installation_id FROM settings WHERE id = 1", []);
       const installationId = Number(settings?.github_installation_id);
       if (!Number.isSafeInteger(installationId) || installationId < 1) throw new HttpError(409, "Connect GitHub in Settings before continuing.");
@@ -77,7 +75,7 @@ export function registerFindingPrMergeRoute(app: express.Express, options: {
       next(failure);
     } finally {
       // Audit failures must never turn an already-completed remote merge into an apparent failed merge.
-      try { if (operation !== "readiness") await options.store.batch([auditCommand(actor, operation === "merge" ? "MERGE_LINKED_PULL_REQUEST" : operation === "state" ? "CHANGE_LINKED_PULL_REQUEST_STATE" : "UPDATE_LINKED_PULL_REQUEST", target, status)]); }
+      try { if (operation !== "readiness") await options.store.batch([auditCommand(actor, operation === "state" ? "CHANGE_LINKED_PULL_REQUEST_STATE" : "UPDATE_LINKED_PULL_REQUEST", target, status)]); }
       catch (error) { console.warn("Could not audit linked pull request merge", error); }
     }
   });

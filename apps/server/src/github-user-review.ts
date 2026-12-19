@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { githubUserMerge, type GitHubUserMergeOperation } from "./github-user-merge.js";
+import type { GitHubMergeContext, GitHubMergeResult } from "../../shared/github-pull-request.js";
 import { githubPullRequestIdentity, GITHUB_REVIEW_BODY_MAX_LENGTH, type GitHubReviewSubmission } from "../../shared/github-pull-request.js";
 import { boundedBytes } from "./github-actions-artifact.js";
 import { lookupGitHubRepository, type GitHubAppConfig } from "./github-app.js";
@@ -11,8 +13,9 @@ export const githubReviewTargetSchema = z.object({ installationId: z.number().in
 type GitHubReviewTarget = z.infer<typeof githubReviewTargetSchema>;
 export type GitHubReviewOperation = { kind: "config" } | { kind: "exchange"; code: string; verifier: string; redirectUri: string }
   | { kind: "user"; token: string } | ({ kind: "context" } & GitHubReviewTarget)
-  | ({ kind: "submit"; sha: string; review: GitHubReviewSubmission } & GitHubReviewTarget);
-export type GitHubReviewResult = { clientId?: string; token?: string; expiresIn?: number; login?: string; reviewUrl?: string; headSha?: string; isAuthor?: boolean };
+  | ({ kind: "submit"; sha: string; review: GitHubReviewSubmission } & GitHubReviewTarget)
+  | (GitHubUserMergeOperation & GitHubReviewTarget);
+export type GitHubReviewResult = { clientId?: string; token?: string; expiresIn?: number; login?: string; reviewUrl?: string; headSha?: string; isAuthor?: boolean; mergeContext?: GitHubMergeContext; mergeResult?: GitHubMergeResult };
 
 /** Reject malformed caller input without logging OAuth codes or personal tokens in validation details. */
 export function parseReviewInput<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -25,14 +28,17 @@ export function parseReviewInput<T>(schema: z.ZodType<T>, value: unknown): T {
 export async function githubUserReview(config: { clientId: string; clientSecret: string; apiUrl: string; app?: GitHubAppConfig | null }, operation: GitHubReviewOperation): Promise<GitHubReviewResult> {
   if (!config.clientId || !config.clientSecret) throw new HttpError(409, "Personal GitHub authorization is not configured for this deployment.");
   if (operation.kind === "config") return { clientId: config.clientId };
-  async function request(url: string, token?: string, body?: unknown) {
-    const response = await fetch(url, { method: body ? "POST" : "GET", redirect: "error", signal: AbortSignal.timeout(30_000),
-      headers: { Accept: "application/json", "User-Agent": "Bugspray", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+  async function request(url: string, token?: string, body?: unknown, method?: "GET" | "POST" | "PUT") {
+    const response = await fetch(url, { method: method ?? (body ? "POST" : "GET"), redirect: "error", signal: AbortSignal.timeout(30_000),
+      headers: { Accept: url === "https://github.com/login/oauth/access_token" ? "application/json" : "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "Bugspray", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) });
+    const value: unknown = JSON.parse(new TextDecoder().decode(await boundedBytes(response, 128 * 1024)));
     // A revoked GitHub token does not mean the user's Bugspray session is invalid.
-    if (!response.ok) throw new HttpError(response.status === 403 ? 403 : 409,
-      response.status === 401 ? "Reconnect your GitHub account." : "GitHub refused this review. Check your repository permissions and review requirements.");
-    return JSON.parse(new TextDecoder().decode(await boundedBytes(response, 128 * 1024))) as unknown;
+    if (!response.ok && !(url.endsWith("/merge-async") && response.status === 409)) {
+      const failure = z.object({ message: z.string().max(8000) }).safeParse(value);
+      throw new HttpError(response.status === 403 ? 403 : 409, response.status === 401 ? "Reconnect your GitHub account." : failure.success ? `GitHub: ${failure.data.message}` : "GitHub refused this action. Check your account permissions and the PR’s requirements.");
+    }
+    return value;
   }
   if (operation.kind === "exchange") {
     const result = z.object({ access_token: z.string().min(1).max(2000), expires_in: z.number().positive().optional() }).safeParse(await request("https://github.com/login/oauth/access_token", undefined,
@@ -48,6 +54,7 @@ export async function githubUserReview(config: { clientId: string; clientSecret:
   if (!config.app) throw new HttpError(409, "Connect the GitHub installation before reviewing.");
   await lookupGitHubRepository(config.app, operation.installationId, identity.repository);
   const base = `${config.apiUrl}/repos/${identity.repository}/pulls/${identity.number}`;
+  if (operation.kind === "merge-context" || operation.kind === "merge") return githubUserMerge({ request, apiUrl: config.apiUrl, base, repository: identity.repository, number: identity.number, token: operation.token, login: user.login, operation });
   const pr = z.object({ state: z.string(), draft: z.boolean(), head: z.object({ sha: z.string() }), user: z.object({ login: z.string() }) }).parse(await request(base, operation.token));
   if (pr.state !== "open" || pr.draft) throw new HttpError(409, "Reviews require an open PR that is ready for review.");
   const isAuthor = pr.user.login.toLowerCase() === user.login.toLowerCase();
