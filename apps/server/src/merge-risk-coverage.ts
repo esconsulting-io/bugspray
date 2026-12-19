@@ -16,7 +16,7 @@
 // Trust: a `pull_request` run executes the PR's own workflow and scripts, so a PR can fabricate its
 // lcov. Only same-repository `pull_request` runs count, and coverage is ignored outright (`untrusted`)
 // when the PR changes the CI that produces it: the run's workflow, anything under `.github/`,
-// `scripts/test-coverage*`, or a `package.json` whose scripts the CI step runs.
+// `scripts/test-coverage*`, `scripts/changed_coverage*`, or a `package.json` whose scripts the CI step runs.
 
 /** The artifact name and file a repository's CI uploads for the head SHA. */
 export const COVERAGE_ARTIFACT = "bugspray-coverage";
@@ -35,7 +35,7 @@ export type LineHits = Map<number, number>;
  * costs only coverage credit.
  */
 export function changesCoverageProducer(path: string, workflowPath: string) {
-  return path === workflowPath || path.startsWith(".github/") || /^scripts\/test-coverage/.test(path) || /(^|\/)package\.json$/.test(path);
+  return path === workflowPath || path.startsWith(".github/") || /^scripts\/(test-coverage|changed_coverage)/.test(path) || /(^|\/)package\.json$/.test(path);
 }
 
 function lcovError(code: string, line: number): never {
