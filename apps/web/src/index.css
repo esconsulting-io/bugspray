@@ -469,3 +469,47 @@ pre {
 .bugspray-repro-history-table .afui-data-table__row:hover {
   background: transparent;
 }
+
+/* Rich PR metadata shares the standard tooltip behavior with a readable light surface. */
+.linked-pr-tooltip:not(:hover):not(:has(:focus-visible)) > .afui-design-tooltip__content {
+  opacity: 0;
+}
+
+.linked-pr-tooltip[data-placement="bottom"] > .afui-design-tooltip__content {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  transform: none !important;
+  max-width: min(22rem, calc(100vw - 2rem));
+  padding: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #334155;
+  text-align: left;
+  white-space: normal;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+}
+
+/* PR controls retain their state colors while making every available action visible on hover. */
+[data-testid="linked-pr-controls"] a[href],
+[data-testid="linked-pr-controls"] button:enabled {
+  transition: background-color 150ms ease, filter 150ms ease;
+  cursor: pointer;
+}
+[data-testid="linked-pr-controls"] a[href]:hover,
+[data-testid="linked-pr-controls"] button:enabled:hover {
+  background-color: #f1f5f9;
+  filter: brightness(0.96);
+}
+.linked-pr-state-select {
+  border-radius: 999px;
+}
+.linked-pr-state-select .afui-design-select__trigger {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1;
+  gap: 4px;
+}

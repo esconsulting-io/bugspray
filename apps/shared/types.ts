@@ -122,6 +122,32 @@ export type GitHubIssueLink = {
 
 export type GitHubPullRequestStatus = "draft" | "open" | "closed" | "merged";
 
+export type PullRequestDiffFile = { path: string; additions: number; deletions: number; diffUrl: string };
+export type PullRequestDiffStat = { files: number; additions: number; deletions: number; entries: PullRequestDiffFile[] };
+export type PullRequestDiff = Record<"implementation" | "tests" | "documentation", PullRequestDiffStat>;
+export type PullRequestChecks = { passed: number; failed: number; pending: number; skipped: number; cancelled: number; unknown: number };
+
+export type PullRequestCheck = {
+  id: string; name: string; status: string; category: keyof PullRequestChecks;
+  url: string | null; app: string | null; required: boolean; description: string | null;
+};
+export type PullRequestCheckDetails = { items: PullRequestCheck[]; total: number; truncated: boolean };
+
+/** GitHub owns eligibility; linked verification remains bound to its original commit after branch updates. */
+export interface LinkedPullRequestReadiness {
+  pullRequestState: GitHubPullRequestStatus;
+  diff: PullRequestDiff | null;
+  checks: PullRequestChecks | null;
+  checkDetails: PullRequestCheckDetails | null;
+  state: "ready" | "behind" | "conflicts" | "blocked" | "checks_not_passing" | "checking" | "draft" | "closed" | "merged" | "unprotected";
+  reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  headSha: string;
+  baseBranch: string;
+  linkedHeadMatches: boolean;
+  canMerge: boolean;
+  canUpdate: boolean;
+}
+
 export type GitHubRepository = {
   id: number;
   fullName: string;

@@ -1,6 +1,9 @@
+import { githubPullRequestIdentity, type EditableGitHubPrState, type GitHubPrStateChange } from "../../shared/github-pull-request.js";
+import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestCheckDetails, PullRequestDiff } from "../../shared/types.js";
 import { z } from "zod";
+import { DEFAULT_CHANGED_FILE_RULES } from "./changed-file-taxonomy.js";
 import { AUTOMATIC_PR_CHECK } from "../../shared/automatic-pr.js";
-import { createInstallationToken, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
+import { createInstallationToken, lookupGitHubRepository, type GitHubAppConfig, type GitHubRepositoryRef } from "./github-app.js";
 import { boundedBytes } from "./github-actions-artifact.js";
 import { RECORDS_CI_LEAF_MS } from "./records-ci-timing.js";
 import { MERGE_RISK_CHECK } from "./merge-risk-github.js";
@@ -276,4 +279,207 @@ export function directMergeRiskMergeActions(config: GitHubAppConfig, installatio
       case "auto-merge-disable": return disableAutoMerge(client, config, operation.pr);
     }
   };
+}
+
+/** Resolve only a persisted GitHub link in the tenant's installation, using a repository-scoped token. */
+async function linkedPullRequestClient(config: GitHubAppConfig, installationId: number, url: string, permissions: Record<string, "read" | "write">) {
+  const identity = githubPullRequestIdentity(url);
+  if (!identity) fail("manual_merge_invalid_link");
+  const repository = await lookupGitHubRepository(config, installationId, identity!.repository);
+  const client = await mergeClient(config, installationId, repository, permissions, AbortSignal.timeout(30_000));
+  const details = prSchema.parse(await client.json(`/pulls/${identity!.number}`));
+  if (details.number !== identity!.number || details.base.repo.id !== repository.id) fail("manual_merge_pr_mismatch");
+  return { client, details, repository };
+}
+
+/** Change GitHub's PR stage with the installation's permissions, refusing moved targets and merged PRs. */
+export async function setLinkedPullRequestState(config: GitHubAppConfig, installationId: number, url: string, candidate: string,
+  { expectedState, state: desiredState }: GitHubPrStateChange): Promise<{ state: EditableGitHubPrState }> {
+  let linked: Awaited<ReturnType<typeof linkedPullRequestClient>>;
+  try { linked = await linkedPullRequestClient(config, installationId, url, { pull_requests: "write" }); }
+  catch (error) {
+    if ([403, 422].includes(Number((error as { httpStatus?: number }).httpStatus))) fail("manual_state_permission_missing");
+    throw error;
+  }
+  const { client, details } = linked;
+  const stage = (pr: z.infer<typeof prSchema>) => pr.merged ? "merged" : pr.state === "closed" ? "closed" : pr.draft ? "draft" : "open";
+  if (details.merged) fail("manual_state_merged");
+  if (details.head.sha !== candidate) fail("auto_merge_head_moved");
+  let current = stage(details);
+  if (current === desiredState) return { state: desiredState };
+  if (current !== expectedState) fail("manual_state_changed");
+  const number = details.number;
+  async function change(mutation: "closePullRequest" | "reopenPullRequest" | "convertPullRequestToDraft" | "markPullRequestReadyForReview") {
+    const latest = prSchema.parse(await client.json(`/pulls/${number}`));
+    if (latest.merged) fail("manual_state_merged");
+    if (latest.head.sha !== candidate) fail("auto_merge_head_moved");
+    if (stage(latest) !== current) fail("manual_state_changed");
+    const result = await client.graphql(`mutation($id: ID!) { change: ${mutation}(input: { pullRequestId: $id }) { pullRequest { id state isDraft headRefOid } } }`, { id: details.node_id });
+    if (result.status === 401 || result.status === 403 || result.errors.some(error => error.type === "FORBIDDEN")) fail("manual_state_permission_missing");
+    if (result.status !== 200 || result.errors.length) fail("manual_state_rejected");
+    const parsed = z.object({ change: z.object({ pullRequest: z.object({ id: z.literal(details.node_id), state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), headRefOid: z.literal(candidate) }) }) }).safeParse(result.data);
+    if (!parsed.success) fail("manual_state_changed");
+    const pr = parsed.data!.change.pullRequest;
+    if (pr.state === "MERGED") fail("manual_state_merged");
+    current = pr.state === "CLOSED" ? "closed" : pr.isDraft ? "draft" : "open";
+  }
+  // Reopening preserves the old draft flag; a second operation may be needed. Callers refresh even on failure.
+  if (current === "closed" && desiredState !== "closed") await change("reopenPullRequest");
+  if (current !== desiredState) await change(desiredState === "closed" ? "closePullRequest" : desiredState === "draft" ? "convertPullRequestToDraft" : "markPullRequestReadyForReview");
+  if (current !== desiredState) fail("manual_state_changed");
+  return { state: desiredState };
+}
+
+const count = z.number().int().nonnegative();
+const stateCounts = z.array(z.object({ state: z.string(), count })).nullable();
+const checkContextSchema = z.discriminatedUnion("__typename", [
+  z.object({ __typename: z.literal("CheckRun"), id: z.string(), name: z.string(), status: z.string(), conclusion: z.string().nullable(),
+    detailsUrl: z.string().nullable(), isRequired: z.boolean(), checkSuite: z.object({ app: z.object({ name: z.string() }).nullable() }) }),
+  z.object({ __typename: z.literal("StatusContext"), id: z.string(), context: z.string(), state: z.string(),
+    description: z.string().nullable(), targetUrl: z.string().nullable(), isRequired: z.boolean() })
+]);
+const readinessNodeSchema = z.object({ node: z.object({
+  headRefOid: sha, baseRefOid: sha,
+  reviewDecision: z.enum(["APPROVED", "CHANGES_REQUESTED", "REVIEW_REQUIRED"]).nullable(), mergeStateStatus: z.string(),
+  additions: count, deletions: count, changedFiles: count,
+  files: z.object({ nodes: z.array(z.object({ path: z.string(), additions: count, deletions: count })),
+    pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }) }).nullable(),
+  commits: z.object({ nodes: z.array(z.object({ commit: z.object({ oid: sha, statusCheckRollup: z.object({ contexts: z.object({
+    totalCount: count, checkRunCountsByState: stateCounts, statusContextCountsByState: stateCounts,
+    nodes: z.array(checkContextSchema), pageInfo: z.object({ hasNextPage: z.boolean() })
+  }) }).nullable() }) })) })
+}) });
+const readinessQuery = `query($id: ID!, $after: String) { node(id: $id) { ... on PullRequest {
+  headRefOid baseRefOid reviewDecision mergeStateStatus additions deletions changedFiles
+  files(first: 100, after: $after) { nodes { path additions deletions } pageInfo { hasNextPage endCursor } }
+  commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
+    totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
+    pageInfo { hasNextPage }
+    nodes { __typename
+      ... on CheckRun { id name status conclusion detailsUrl isRequired(pullRequestId: $id) checkSuite { app { name } } }
+      ... on StatusContext { id context state description targetUrl isRequired(pullRequestId: $id) }
+    }
+  } } } } }
+} } }`;
+type ReadinessNode = z.infer<typeof readinessNodeSchema>["node"];
+type CheckContexts = NonNullable<ReadinessNode["commits"]["nodes"][number]["commit"]["statusCheckRollup"]>["contexts"];
+
+/** Aggregate all contexts, including legacy statuses, without truncating the check bar at 100 checks. */
+function pullRequestChecks(contexts: CheckContexts | null): PullRequestChecks | null {
+  const result: PullRequestChecks = { passed: 0, failed: 0, pending: 0, skipped: 0, cancelled: 0, unknown: 0 };
+  if (!contexts) return result;
+  for (const entry of [...(contexts.checkRunCountsByState ?? []), ...(contexts.statusContextCountsByState ?? [])]) {
+    const key = checkCategory(entry.state);
+    result[key] += entry.count;
+  }
+  const counted = Object.values(result).reduce((sum, value) => sum + value, 0);
+  if (counted > contexts.totalCount) return null;
+  result.unknown += contexts.totalCount - counted;
+  return result;
+}
+
+/** Both the complete bar and individual rows interpret GitHub states identically. */
+function checkCategory(state: string): keyof PullRequestChecks {
+  return state === "SUCCESS" ? "passed"
+    : ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"].includes(state) ? "failed"
+    : ["PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"].includes(state) ? "pending"
+    : ["NEUTRAL", "SKIPPED"].includes(state) ? "skipped" : state === "CANCELLED" ? "cancelled" : "unknown";
+}
+
+/** Provider URLs may point to an external CI service, but never executable or non-web schemes. */
+function checkDetailsUrl(value: string | null): string | null {
+  if (!value) return null;
+  try { const url = new URL(value); return ["https:", "http:"].includes(url.protocol) ? url.href : null; } catch { return null; }
+}
+
+/** Preserve individual statuses, including legacy commit statuses, while disclosing the bounded list. */
+function pullRequestCheckDetails(contexts: CheckContexts | null): PullRequestCheckDetails | null {
+  if (!contexts) return { items: [], total: 0, truncated: false };
+  if (contexts.nodes.length > contexts.totalCount) return null;
+  return { total: contexts.totalCount, truncated: contexts.pageInfo.hasNextPage || contexts.totalCount > contexts.nodes.length,
+    items: contexts.nodes.map(context => {
+      const run = context.__typename === "CheckRun";
+      const status = run ? context.conclusion ?? context.status : context.state;
+      return { id: context.id, name: run ? context.name : context.context, status, category: checkCategory(status),
+        url: checkDetailsUrl(run ? context.detailsUrl : context.targetUrl), required: context.isRequired,
+        app: run ? context.checkSuite.app?.name ?? null : null, description: run ? null : context.description?.slice(0, 500) ?? null };
+    }) };
+}
+
+/** Path classification is owned here, never inferred by the UI. Non-test/docs files count as implementation. */
+async function addDiffFile(diff: PullRequestDiff, file: { path: string; additions: number; deletions: number }, filesUrl: string) {
+  const classification = DEFAULT_CHANGED_FILE_RULES.find(rule => ["test", "docs"].includes(rule.id) && rule.pattern.test(file.path))?.id;
+  const test = classification === "test" || /(?:-self-check|-fixture)\.[cm]?[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/.test(file.path);
+  const stat = diff[test ? "tests" : classification === "docs" ? "documentation" : "implementation"];
+  stat.files++; stat.additions += file.additions; stat.deletions += file.deletions;
+  // GitHub's per-file diff fragment is the SHA-256 hex digest of its repository-relative path.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(file.path));
+  const anchor = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  stat.entries.push({ ...file, diffUrl: `${filesUrl}#diff-${anchor}` });
+}
+
+/** Read GitHub eligibility, diff categories and check counts for the same head and base. */
+export async function linkedPullRequestReadiness(config: GitHubAppConfig, installationId: number, url: string, linkedSha: string): Promise<LinkedPullRequestReadiness> {
+  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "read", pull_requests: "read", checks: "read" });
+  const filesUrl = `${githubPullRequestIdentity(url)!.url}/files`;
+  async function read(after: string | null) {
+    const response = await client.graphql(readinessQuery, { id: details.node_id, after });
+    if (response.status !== 200 || response.errors.length) fail(response.status === 403 ? AUTO_MERGE_PERMISSION_MISSING : "manual_pr_readiness_unavailable");
+    const node = readinessNodeSchema.parse(response.data).node;
+    if (node.headRefOid !== details.head.sha) fail("auto_merge_head_moved");
+    return node;
+  }
+  const node = await read(null);
+  const diff: PullRequestDiff = {
+    implementation: { files: 0, additions: 0, deletions: 0, entries: [] }, tests: { files: 0, additions: 0, deletions: 0, entries: [] }, documentation: { files: 0, additions: 0, deletions: 0, entries: [] }
+  };
+  let page = node, complete = false;
+  const paths = new Set<string>(), cursors = new Set<string>();
+  // GitHub exposes at most 3,000 PR files. Never show partial or mixed-revision totals as a complete breakdown.
+  for (let index = 0; index < 30 && page.files; index++) {
+    if (page.baseRefOid !== node.baseRefOid || page.additions !== node.additions || page.deletions !== node.deletions || page.changedFiles !== node.changedFiles) break;
+    for (const file of page.files.nodes) {
+      if (paths.has(file.path)) continue;
+      paths.add(file.path); await addDiffFile(diff, file, filesUrl);
+    }
+    if (!page.files.pageInfo.hasNextPage) { complete = true; break; }
+    const cursor = page.files.pageInfo.endCursor;
+    if (!cursor || cursors.has(cursor) || index === 29) break;
+    cursors.add(cursor); page = await read(cursor);
+  }
+  const totals = Object.values(diff).reduce((sum, stat) => ({ files: sum.files + stat.files, additions: sum.additions + stat.additions, deletions: sum.deletions + stat.deletions }), { files: 0, additions: 0, deletions: 0 });
+  const pullRequestState = details.merged ? "merged" : details.state === "closed" ? "closed" : details.draft ? "draft" : "open";
+  const checkCommit = node.commits.nodes[0]?.commit;
+  const checksMatchHead = checkCommit?.oid === node.headRefOid;
+  const contexts = checkCommit?.statusCheckRollup?.contexts ?? null;
+  const result: LinkedPullRequestReadiness = {
+    pullRequestState,
+    diff: complete && totals.files === node.changedFiles && totals.additions === node.additions && totals.deletions === node.deletions ? diff : null,
+    checks: checksMatchHead ? pullRequestChecks(contexts) : null, checkDetails: checksMatchHead ? pullRequestCheckDetails(contexts) : null,
+    state: pullRequestState === "open" ? "checking" : pullRequestState,
+    reviewDecision: node.reviewDecision, headSha: details.head.sha, baseBranch: details.base.ref,
+    linkedHeadMatches: details.head.sha === linkedSha, canMerge: false, canUpdate: false
+  };
+  if (pullRequestState !== "open") return result;
+  result.state = node.mergeStateStatus === "CLEAN" ? "ready" : node.mergeStateStatus === "BEHIND" ? "behind"
+    : node.mergeStateStatus === "DIRTY" ? "conflicts" : node.mergeStateStatus === "UNSTABLE" ? "checks_not_passing" : node.mergeStateStatus === "UNKNOWN" ? "checking" : "blocked";
+  result.canUpdate = result.state === "behind" && details.head.repo?.id === details.base.repo.id;
+  result.canMerge = result.state === "ready" && !["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(node.reviewDecision ?? "");
+  return result;
+}
+
+/** Queue GitHub's merge of the base into the PR branch. Acceptance is asynchronous, never a completed update. */
+export async function updateLinkedPullRequestBranch(config: GitHubAppConfig, installationId: number, url: string, expectedHeadSha: string) {
+  if (!sha.safeParse(expectedHeadSha).success) fail("manual_merge_invalid_link");
+  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "write", pull_requests: "write" });
+  if (details.head.sha !== expectedHeadSha) fail("auto_merge_head_moved");
+  if (details.state !== "open" || details.merged) fail("auto_merge_pr_not_open");
+  // The scoped token cannot write a fork's contents. Do not broaden the installation token to do so.
+  if (details.head.repo?.id !== details.base.repo.id) fail("manual_update_fork");
+  if (await mergeableState(client, details.number, expectedHeadSha) !== "behind") fail("manual_update_not_behind");
+  const { status } = await client.rest(`/pulls/${details.number}/update-branch`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_head_sha: expectedHeadSha })
+  });
+  if (status === 202) return { status: "updating" as const };
+  return fail(status === 401 || status === 403 ? AUTO_MERGE_PERMISSION_MISSING : status === 422 ? "manual_update_rejected" : `manual_update_http_${status}`);
 }
