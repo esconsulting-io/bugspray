@@ -127,7 +127,9 @@ export function createUiRuleTraces(store: CatalogStore, options: { principal?: s
     if (!row) throw notFound();
     return row;
   };
-  const rulesOf = async (traceId: string) => store.all(`SELECT * FROM ui_rule_trace_rules WHERE trace_id = ?
+  const rulesOf = async (traceId: string) => store.all(`SELECT t.*, refs.reference FROM ui_rule_trace_rules t
+    LEFT JOIN design_rule_references refs ON t.revision_id IS NOT NULL AND t.rule_set_key = refs.rule_set_id AND t.rule_id = refs.rule_id
+    WHERE trace_id = ?
     ORDER BY CASE WHEN outcome IN ${recommendedOutcomes} THEN 0 ELSE 1 END, position`, [traceId]);
 
   const traces: UiRuleTraces = {
@@ -241,7 +243,7 @@ function traceRuleOf(row: CatalogRow): Omit<TraceRule, "timeline"> {
   const name = text(row.rule_set_name);
   const ref = { ruleId: String(row.rule_id), ruleSet: name ? { id: String(row.rule_set_key), name } : null, revisionId: text(row.revision_id) ?? null, source: String(row.rule_source) };
   return {
-    ...ref, key: traceRuleKey(ref),
+    ...ref, key: traceRuleKey(ref), ...(row.reference ? { reference: String(row.reference) } : {}),
     enforcement: row.enforcement as DesignRule["enforcement"], priority: row.priority as DesignRule["priority"], summary: String(row.summary),
     ...(text(row.rule_explanation) ? { ruleExplanation: String(row.rule_explanation) } : {}),
     explanation: JSON.parse(String(row.explanation_json)) as RuleExplanation,

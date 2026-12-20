@@ -10,7 +10,7 @@ import type { UnverifiedBecause } from "./ui-review.js";
  * listed apart with their known reason, and never become change requests.
  */
 type Statement = { kind: "copy" | "behavior" | "guidance"; text: string };
-type RuleRef = { ruleId: string; ruleSet: string | null; revisionId: string | null };
+type RuleRef = { reference?: string; ruleId: string; ruleSet: string | null; revisionId: string | null };
 export type FeedbackItem = {
   title: string;
   source: "automated" | "reviewer";
@@ -100,7 +100,7 @@ const becauseExplanations: Partial<Record<UnfinishedCheck["because"], string>> =
 const plainNeed = (id: string) => id.includes(":") ? `whether ${id.replace(":", " is ")}` : `${id.replace(/[-_.]/g, " ")} text`;
 const sentence = (text: string) => text.trim().replace(/\.$/, "");
 const quote = (text: string) => `“${text}”`;
-const refOf = (result: Result): RuleRef => ({ ruleId: result.id, ruleSet: (result.ruleSet as { name?: string } | null)?.name ?? null, revisionId: (result.revisionId as string | null) ?? null });
+const refOf = (result: Result | SelectedRule): RuleRef => ({ ...(typeof result.reference === "string" ? { reference: result.reference } : {}), ruleId: result.id, ruleSet: (result.ruleSet as { name?: string } | null)?.name ?? null, revisionId: (result.revisionId as string | null) ?? null });
 
 function describeRule(result: Result | SelectedRule, { feedback: ruleFeedback, explanations }: RuleText) {
   const own = (result as { feedback?: DesignRule["feedback"] }).feedback ?? ruleFeedback.get(result.id);
@@ -194,12 +194,13 @@ export function buildUiReviewFeedback({ results, delegated, ruleText, reviewer, 
       reported.add(cited);
     }
     const { impact, fixType, title, location, current, recommended } = recommendation;
+    const match = (results as Result[]).find(rule => rule.id === cited) ?? delegated?.agent.find(rule => rule.id === cited);
     // A rewrite for an automated finding at the same place joins that finding instead of repeating it.
     const finding = cited && location && items.find(item => item.source === "automated" && !item.reviewer
       && item.locations.includes(location) && item.details.rules.some(rule => rule.ruleId === cited));
     if (finding) { finding.reviewer = recommended; continue; }
     add({ impact, fixType, title: sentence(title), source: "reviewer", locations: location ? [location] : [], current, recommended,
-      details: { rules: cited ? [{ ruleId: cited, ruleSet: null, revisionId: null }] : [] } });
+      details: { rules: match?.reference ? [refOf(match)] : cited ? [{ ruleId: cited, ruleSet: null, revisionId: null }] : [] } });
   }
   for (const rule of delegated?.lint ?? []) open(rule as unknown as Result, "waiting_for_lint", {});
   for (const rule of delegated?.agent ?? []) if (!reported.has(rule.id)) open(rule as unknown as Result, "waiting_for_reviewer", {});
@@ -221,6 +222,11 @@ const labels = {
   copy: ["Current copy", "Recommended copy"], behavior: ["Current behavior", "Recommended behavior"], guidance: ["", "Recommendation"]
 } as const;
 
+function citation(rules: RuleRef[]) {
+  const refs = [...new Set(rules.flatMap(rule => rule.reference ? [rule.reference] : []))];
+  return refs.length ? ` [${refs.join(", ")}]` : "";
+}
+
 export function renderFeedback({ bigThingsToFix, smallThingsToImprove, unfinishedChecks }: Omit<UiReviewFeedback, "text">) {
   const lines: string[] = [];
   const section = (heading: string, groups: FeedbackGroup[]) => {
@@ -228,7 +234,7 @@ export function renderFeedback({ bigThingsToFix, smallThingsToImprove, unfinishe
     lines.push(heading, "");
     for (const { fixType, items } of groups) {
       for (const item of items) {
-        lines.push(`${fixType} — ${item.title}${item.source === "reviewer" ? " (reviewer recommendation)" : ""}`, "");
+        lines.push(`${fixType} — ${item.title}${citation(item.details.rules)}${item.source === "reviewer" ? " (reviewer recommendation)" : ""}`, "");
         if (item.locations.length) lines.push(`* Where: ${item.locations.join("; ")}`);
         lines.push(`* ${labels[item.current.kind][0]}: ${item.current.text}`);
         lines.push(`* ${labels[item.recommended.kind][1]}: ${item.recommended.text}`);
@@ -244,7 +250,7 @@ export function renderFeedback({ bigThingsToFix, smallThingsToImprove, unfinishe
     lines.push("Unfinished checks", "");
     for (const check of unfinishedChecks) {
       const needs = check.needs?.length ? ` Needs: ${check.needs.join(", ")}.` : "";
-      lines.push(`* ${check.fixType} — ${check.title}${check.location ? ` (${check.location})` : ""}: ${becauseLabels[check.because]}. ${check.explanation}${needs}`);
+      lines.push(`* ${check.fixType} — ${check.title}${citation(check.details.rules)}${check.location ? ` (${check.location})` : ""}: ${becauseLabels[check.because]}. ${check.explanation}${needs}`);
     }
     lines.push("");
   }

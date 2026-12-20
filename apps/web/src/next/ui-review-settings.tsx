@@ -3,6 +3,8 @@ import {
   createRuleSetSchema,
   DEFAULT_CLEF_MIN_CONFIDENCE,
   createUiReviewProjectSchema,
+  acornProjectSchema,
+  extensionName,
   importRuleSetSchema,
   UI_REVIEW_PROJECT_LINK_PATH,
   uiReviewProjectLinkSnippet,
@@ -35,6 +37,7 @@ import {
   AcornButton,
   Callout,
   ErrorAlert,
+  FormCheckbox,
   FormSelect,
   FormText,
   ManagementTable,
@@ -680,6 +683,10 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
   const submission = useSubmission(project ? "Could not save this project." : "Could not create this project.");
   const check = useFieldErrors((field) => `${uid}-${field}`, submission.fieldErrors);
   const [key, setKey] = useState(project?.key ?? "");
+  const core = ruleSets.find(set => set.name === "acorn-ui" && set.ruleCount > 0);
+  const [acorn, setAcorn] = useState(!project && Boolean(core));
+  const [editedKey, setEditedKey] = useState(false);
+  const [extension, setExtension] = useState<string>();
   const [name, setName] = useState(project?.name ?? "");
   const [chosen, setChosen] = useState<string[]>(() => [...(project?.ruleSets ?? [])].sort((a, b) => a.position - b.position).map((ruleSet) => ruleSet.id));
   const [confidence, setConfidence] = useState(project?.clefMinConfidence == null ? "" : String(project.clefMinConfidence));
@@ -689,6 +696,15 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
   const [detection, setDetection] = useState(() => detectionDraft(project?.changeDetection));
 
   async function save() {
+    if (acorn) {
+      const input = { key, name: name.trim(), extension: extension ?? extensionName(key) };
+      const errors = schemaErrors(acornProjectSchema, { ...input, requestId: "validate" });
+      if (ruleSets.some(set => set.name === input.extension)) errors.extension = ["Choose a new name or use custom setup to link this existing set."];
+      if (!check.accept(errors)) return;
+      const saved = await submission.submit(input, requestId => uiReviewApi.createProject({ ...input, requestId, setup: "acorn" }));
+      if (saved) onSaved(`Created ${key} with acorn-ui and ${input.extension}. Save the project link in .bugspray/ui-review.json.`);
+      return;
+    }
     const clefMinConfidence = parseConfidence(confidence);
     const changeDetection = detectionFrom(detection);
     // changeDetection is validated by row below; through the project schema its errors would collapse into one key.
@@ -711,7 +727,7 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
   return (
     <ModalForm
       title={project ? "Edit project" : "New project"}
-      description={project ? `Editing ${project.key}, saved version ${expectedVersion}.` : "A project is the key agents pass to select_ui_rules and review_ui."}
+      description={project ? `Editing ${project.key}, saved version ${expectedVersion}.` : "Choose the design rules for this project’s UI reviews."}
       submission={submission}
       conflict={{ noun: "project", message: "Your draft is preserved. Reload the saved project to compare, then save again.", onReload: reloadSaved }}
       onClose={onClose}
@@ -724,11 +740,25 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
           <p>{latest.name} · {latest.ruleSets.map((ruleSet) => ruleSet.name).join(" → ")} · Clef {confidenceLabel(latest.clefMinConfidence)} · Change detection: {detectionSummary(latest.changeDetection)}</p>
         </SavedSnapshot>
       )}
+      {!project && core && <div className="space-y-1">
+        <FormCheckbox label="Use Acorn and project rules" checked={acorn} onChange={setAcorn} />
+        <p className={`text-sm ${secondaryText}`}>{acorn
+          ? `Inherit ${core.ruleCount} shared ${core.ruleCount === 1 ? "rule" : "rules"} and future updates. Bugspray detects Acorn components and gives shared rules priority over duplicate IDs.`
+          : "Choose the rule sets and detection settings below."}</p>
+      </div>}
+      {!project && !core && <p className={`text-sm ${secondaryText}`}>For Acorn setup, populate the shared acorn-ui set first. To add it, choose Import from repository → Use Acorn manifest in Rule sets.</p>}
       <div className="grid grid-cols-2 gap-4">
-        <FormText id={`${uid}-key`} label="Project key" mono value={key} onChange={setKey} readOnly={Boolean(project)} maxLength={80} required error={check.message("key")} help="Lowercase letters, digits, dots, underscores and hyphens." />
-        <FormText id={`${uid}-name`} label="Name" value={name} onChange={setName} maxLength={200} required error={check.message("name")} />
+        <FormText id={`${uid}-name`} label="Name" value={name} onChange={value => {
+          setName(value);
+          if (acorn && !editedKey) setKey(value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 64));
+        }} maxLength={200} required error={check.message("name")} />
+        <FormText id={`${uid}-key`} label="Project key" mono value={key} onChange={value => { setEditedKey(true); setKey(value); }} readOnly={Boolean(project)} maxLength={80} required error={check.message("key")} help="Lowercase letters, digits, dots, underscores and hyphens." />
       </div>
+      {acorn && <FormText id={`${uid}-extension`} label="Project rule set" mono value={extension ?? extensionName(key)}
+        onChange={setExtension} required maxLength={64} error={check.message("extension")}
+        help="A new, empty set for rules specific to this project." />}
       <ProjectLink uid={uid} projectKey={key.trim()} />
+      {!acorn && <>
       {project && <LinkedRepositories uid={uid} repositories={project.repositories ?? []} />}
       <RuleSetOrder uid={uid} ruleSets={ruleSets} chosen={chosen} onChange={(ids) => { setChosen(ids); if (ids.length) check.clear("ruleSets"); }} error={check.message("ruleSets")} />
       <FormText
@@ -749,6 +779,7 @@ function ProjectDialog({ project, ruleSets, onClose, onSaved }: { project?: UiRe
         setDetection(next);
         for (const field of resolved ?? Object.keys(check.fields).filter((key) => key.startsWith("cd."))) check.clear(field);
       }} />
+      </>}
     </ModalForm>
   );
 }
@@ -944,6 +975,13 @@ function ImportDialog({ ruleSets, target, onClose, onSaved }: { ruleSets: RuleSe
       submitLabel="Import rules"
       onSubmit={() => void save()}
     >
+      {!target && !existing && !ruleSets.some(set => set.name === "acorn-ui") && (
+        <div><AcornButton disabled={Boolean(repository || path || name || ref)} onClick={() => {
+          setRepository("esconsulting-io/agentflow-ui-neutral");
+          setPath("context/product-design/rules.json");
+          setName("acorn-ui");
+        }}>Use Acorn manifest</AcornButton></div>
+      )}
       <div className="grid grid-cols-2 gap-4">
         <FormText id={`${uid}-repository`} label="Repository" mono placeholder="owner/name" value={repository} onChange={setRepository} maxLength={200} required error={check.message("repository")} />
         <FormText id={`${uid}-ref`} label="Branch or commit (optional)" mono placeholder="Default branch" value={ref} onChange={setRef} maxLength={200} error={check.message("ref")} />

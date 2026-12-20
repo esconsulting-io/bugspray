@@ -64,6 +64,10 @@ Per-PR preview discovery additionally needs an administrator-configured preview-
 
 ## Connect your repo to UI review
 
+For a new Acorn app, ask your agent to **set up Checkout with Acorn and its own design rules**. Substitute your app name. The `setup-acorn-project` skill verifies the project and writes the link. An administrator can also open **Settings → UI review → New project**, keep **Use Acorn and project rules** checked and enter the app name. The shared `acorn-ui` set must already contain rules. In a new workspace, choose **Rule sets → Import from repository → Use Acorn manifest** and verify the repository and path before importing. This requires GitHub App access to the Acorn repository.
+
+Shared updates reach every linked app. The app starts with its own empty set for extensions. Give an extension a distinct ID because Acorn wins duplicate IDs. In **Design rules**, search by the numbered reference shown in a review to open the corresponding rule.
+
 A repository names the UI review project it reviews against with a committed **project link**, `.bugspray/ui-review.json`. The project's rule sets stay in Bugspray; the project link holds only the key.
 
 <Steps>
@@ -101,7 +105,7 @@ codex plugin add bugspray@bugspray
 </Tab>
 </Tabs>
 
-The marketplace is in this repository, so installation requires read access. If you install manually, copy the three skill directories together into your agent's skills directory, such as `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. Connect the hosted MCP server using the setup instructions at the top of this page. Recopy the directories when the skills change. The [plugin README](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray) covers updates.
+The marketplace is in this repository, so installation requires read access. If you install manually, copy the four skill directories together into your agent's skills directory, such as `.agents/skills/` for Codex or `.claude/skills/` for Claude Code. Connect the hosted MCP server using the setup instructions at the top of this page. Recopy the directories when the skills change. The [plugin README](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray) covers updates.
 
 Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` and enable its preset as described in the package's README. See [Review an uncommitted UI change](/reference/mcp#review-an-uncommitted-ui-change) for the full sequence.
 

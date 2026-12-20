@@ -11,6 +11,8 @@ All tools below are on the authenticated hosted Bugspray MCP server.
 
 ## Before designing or grading a page
 
+For a new Acorn app, [connect the project](../setup-acorn-project/SKILL.md) during authorized setup. Read the linked project's effective design rules with `list_design_rules`. Check shared and project-specific expectations, skipping entries with `hiddenBy`. Cite applicable numbered references with a short title when explaining design choices or grading a section. Keep blueprint checklist points separate. If the catalog is unavailable, identify the gap and never invent a number.
+
 1. **Look for a published blueprint first.** Call `select_blueprint` before drafting a layout or assigning a grade.
    - `screen`: `{ route, repository?, file? }`. `route` is the route path, such as `/exceptions`, never a localhost URL. `repository` is `owner/name` from the git `origin`. `file` is the screen's main file, repository-relative.
    - `purpose`: one sentence naming what the user is trying to do, what they act on and any layout or interaction their task needs. For example, "Ops staff work through delivery exceptions one at a time while keeping the queue in view."

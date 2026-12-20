@@ -76,7 +76,7 @@ export type ProjectRuleSets = {
     owner: string;
     headRevisionId: string | null;
     repository: RuleSetRepository | null;
-    rules: { rule: DesignRule; revisionId: string }[];
+    rules: { rule: DesignRule; revisionId: string; reference?: string }[];
   }[];
 };
 

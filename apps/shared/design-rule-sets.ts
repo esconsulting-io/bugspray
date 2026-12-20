@@ -102,6 +102,14 @@ export const importRuleSetSchema = z.strictObject({
 });
 export const exportRuleSetSchema = z.strictObject({ requestId: catalogRequestId, message: z.string().trim().min(1).max(200).optional() });
 
+/** An Acorn project always inherits the live set first and gets a fresh, unbound extension set. */
+export const acornProjectSchema = z.strictObject({
+  requestId: catalogRequestId,
+  key: uiReviewProjectKeySchema,
+  name: z.string().trim().min(1, "Enter a name.").max(200),
+  extension: ruleSetNameSchema.optional()
+});
+export const extensionName = (key: string) => key.replace(/[._]/g, "-").slice(0, 64);
 export const createUiReviewProjectSchema = z.strictObject({
   requestId: catalogRequestId,
   key: uiReviewProjectKeySchema,
@@ -161,6 +169,7 @@ export type RuleSetSummary = {
 };
 
 export type StoredDesignRule = {
+  reference?: string;
   ruleSet: RuleSetRef;
   rule: DesignRule;
   // The revision that last changed this rule.
