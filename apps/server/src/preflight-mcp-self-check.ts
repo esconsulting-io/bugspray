@@ -3,6 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { unstable_splitSqlQuery } from "wrangler";
 import { PREFLIGHT_LCOV_BYTES } from "../../shared/preflight.js";
+import { preflightDiagnostic } from "./preflight-mcp.js";
 import { hashToken } from "./cloudflare-storage.js";
 import { preflightMcpToolNames } from "./mcp-tools.fixture.js";
 
@@ -37,6 +38,7 @@ export function preflightBroker() {
           assert.equal(body.githubUserId, 42);
           if (body.pullRequestNumber === 8) return Response.json({ status: "fork" });
           if (body.pullRequestNumber === 9) return Response.json({ status: "not_writer" });
+          if (body.pullRequestNumber === 10) return Response.json({ error: "private@example.org" }, { status: 502 });
           return Response.json({ status: "writer", login: "linked-user" });
         default: throw new Error("Unexpected GitHub request");
       }
@@ -84,6 +86,14 @@ export async function checkPreflightMcp(db: D1Database, policy: ReturnType<typeo
   await refused({ headRepository: "fork/widgets" }, /Fork/);
   await refused({ pullRequestNumber: 8 }, /Fork/);
   await refused({ pullRequestNumber: 9 }, /write access/);
+  const failed = await submit({ pullRequestNumber: 10 });
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /could not verify the receipt/);
+  assert.doesNotMatch(JSON.stringify(failed), /private@example/);
+  const failure = Object.assign(new Error("private@example.org"), { status: 502, code: "private-token" });
+  assert.deepEqual(preflightDiagnostic(failure, "submit"), { stage: "submit", name: "Error", status: 502 });
+  assert.deepEqual(preflightDiagnostic({ ...failure, httpStatus: 403 }, "inspect"),
+    { stage: "inspect", name: "unknown", status: 403 });
   await refused({ repository: "other/widgets", headRepository: "other/widgets" }, /not installed/);
   await refused({ checks: [{ ...check, exitCode: 1 }] }, /check failed/);
   await refused({ checks: [{ ...check, name: "extra" }] }, /missing: lint/);

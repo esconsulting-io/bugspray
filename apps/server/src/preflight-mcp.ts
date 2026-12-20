@@ -21,7 +21,23 @@ const refusals = new Map([
   ["preflight_metadata_too_large", "Receipt metadata is too large (256 KiB maximum). Report it without dropping checks."]
 ]);
 
-function preflightCall(operation: () => Promise<unknown>) {
+function httpStatus(value: unknown) {
+  return typeof value === "number" && Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined;
+}
+
+type PreflightStage = "submit" | "inspect";
+
+export function preflightDiagnostic(error: unknown, stage: PreflightStage) {
+  const failure = error as { status?: unknown; httpStatus?: unknown } | null;
+  const name = error instanceof Error ? error.name : "unknown";
+  return {
+    stage,
+    name: ["Error", "TypeError", "RangeError", "AbortError", "TimeoutError"].includes(name) ? name : "unknown",
+    status: httpStatus(failure?.httpStatus) ?? httpStatus(failure?.status)
+  };
+}
+
+function preflightCall(stage: PreflightStage, operation: () => Promise<unknown>) {
   return catalogMcpCall(async () => {
     try {
       return await operation();
@@ -35,7 +51,7 @@ function preflightCall(operation: () => Promise<unknown>) {
         throw new Error("Invalid preflight data or repository configuration. Ask the workspace owner to investigate.");
       }
       // Provider and database exceptions can include private details.
-      console.error("Preflight MCP operation failed", error instanceof Error ? error.name : "unknown");
+      console.error("Preflight MCP operation failed", preflightDiagnostic(error, stage));
       throw new Error("Bugspray could not verify the receipt. Check receipt status before retrying and rely on normal CI.");
     }
   });
@@ -47,7 +63,7 @@ export function registerPreflightTools(server: McpServer, { actor, receipts }: P
     description: "After a successful local preflight on the merged tree, submit its results before pushing. Use full Git SHAs and lowercase SHA-256 digests. Include optional UTF-8 LCOV inline (16 MiB maximum, 256 KiB metadata, 40 MiB total request). If too large, report it without truncating. For forks or disabled receipts use normal CI. For an unlinked member, missing write access or missing installation, tell the user and do not retry. For failed or missing checks or a wrong manifest, fix the cause and rerun the full preflight.",
     inputSchema: preflightSubmissionSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
-  }, input => preflightCall(async () => {
+  }, input => preflightCall("submit", async () => {
     const { receipt, coveredChecks } = await receipts.recordWithChecks(actor, input);
     return { id: receipt.id, coveredChecks };
   }));
@@ -59,5 +75,5 @@ export function registerPreflightTools(server: McpServer, { actor, receipts }: P
       repository: preflightSubmissionSchema.shape.repository
     }),
     annotations: { readOnlyHint: true }
-  }, input => preflightCall(() => receipts.inspect(input.repository, input.mergedTreeSha, input.manifestDigest)));
+  }, input => preflightCall("inspect", () => receipts.inspect(input.repository, input.mergedTreeSha, input.manifestDigest)));
 }

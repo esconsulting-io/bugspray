@@ -610,10 +610,13 @@ try {
   const writer = (githubUserId: number, pullRequestNumber?: number) =>
     gate("/internal/github/repository/preflight-writer", { ...target, githubUserId, pullRequestNumber });
   assert.deepEqual((await writer(1, 80)).body, { status: "writer", login: "dev1" });
+  assert.deepEqual(tokenRequests.at(-1), {
+    repository_ids: [456], permissions: { administration: "read", metadata: "read", pull_requests: "read" }
+  });
   assert.deepEqual((await writer(1, 81)).body, { status: "fork" });
   assert.deepEqual((await writer(2)).body, { status: "not_writer" });
   assert.deepEqual((await writer(3)).body, { status: "not_writer" }, "recycled login");
-  assert.deepEqual(tokenRequests.at(-1), { repository_ids: [456], permissions: { metadata: "read" } });
+  assert.deepEqual(tokenRequests.at(-1), { repository_ids: [456], permissions: { administration: "read", metadata: "read" } });
 
   const drift = await gate("/internal/github/preflight-drift", { ...target, run: { id: 88, run_attempt: 2, head_sha: headSha } });
   assert.deepEqual(drift.body, { pr: 77, head: "b".repeat(40),
