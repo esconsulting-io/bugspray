@@ -541,7 +541,12 @@ async function contentsReader(config: GitHubAppConfig, installationId: number, r
 export async function getPreflightWriter(config: GitHubAppConfig, installationId: number,
   repository: GitHubRepositoryRef, githubUserId: number, pullRequestNumber?: number) {
   const token = await createInstallationToken(config, installationId, {
-    repositoryId: repository.id, permissions: pullRequestNumber ? { pull_requests: "read" } : { metadata: "read" }
+    repositoryId: repository.id,
+    permissions: {
+      administration: "read",
+      metadata: "read",
+      ...(pullRequestNumber ? { pull_requests: "read" } : {})
+    }
   });
   const read = async (path: string) => {
     const response = await githubFetch(config, path, { headers: { Authorization: `Bearer ${token}` }, redirect: "error" }, true);
