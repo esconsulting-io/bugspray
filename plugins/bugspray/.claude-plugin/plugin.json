@@ -1,6 +1,6 @@
 {
   "name": "bugspray",
-  "description": "Build and review UI against your team's Bugspray blueprints and design rules, and verify and submit reproducible bugs.",
+  "description": "Run PR preflight checks, submit receipts, review UI against blueprints and design rules, and report reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
     "url": "https://bugspray.io"
@@ -9,6 +9,7 @@
   "repository": "https://github.com/esconsulting-io/bugspray",
   "keywords": [
     "qa",
+    "preflight",
     "testing",
     "bugs",
     "ui-review",

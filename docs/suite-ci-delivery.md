@@ -41,3 +41,30 @@ SYN-1432 may consume this projection alongside the exact immutable plan, but mus
 ## Remaining activation prerequisites
 
 Real registered browser suites, repeatable isolated fixture versions, fixed executable smoke, full baseline approval (frontend track held), valid catalog-backed plans/current authorization, approved preview and changed-service compatibility, authorized direct/brokered CI transport plus environment-attestation adapters, real credentials, provider cancellation/reconciliation and actual pilot observation/regression evidence remain incomplete. The shared SQL contract tests use clearly labeled synthetic data and injected transports, not CI launches. Hosted backup/recovery and container/Access readiness gates remain unchanged. See [readiness evidence](suite-pilot-readiness.md).
+
+## Registered suites and local preflight (ES-1103)
+
+The registered-suites provider can satisfy a PR delivery after readiness checks
+and before workflow dispatch. It reads the default branch policy, verifies the
+open same-repository PR and both merge parents, and hashes the configured
+manifest bytes at that merge commit. The [receipt store](preflight-receipts.md)
+checks repository, tree, digest, age and current policy. Every selected suite ID
+must be an eligible, passing check name. Missing evidence, a lookup error or an
+older broker leaves dispatch enabled. Forks and push events remain outside this
+automatic PR flow.
+
+Migration 0075 adds `delivery_status='satisfied_by_receipt'` to
+`suite_ci_deliveries`. The `preflight_json` column stores receipt ID, GitHub
+identity, recording time, merged tree and manifest path and digest. Read
+`request_json.selectedSuiteIds` for the covered selection. The CI artifact
+columns stay null and the CI report shows no run. The corresponding
+`automatic_pr_work` row records a published pass with reason
+`satisfied_by_receipt`. The broker confirms the exact decision with the tenant
+via a signed callback and rechecks GitHub before publication. Apply the migration
+before enabling the tenant code and allow the broker to reach
+`/api/integrations/broker/suite-preflight` on the tenant origin.
+
+AgentFlow currently emits group names `stack-suites` and `other-suites`
+with a separate list of suite IDs that can vary by run. Group names alone
+cannot prove coverage. Reuse requires individual suite IDs as receipt check
+names and explicit eligibility in the repository policy.

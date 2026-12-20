@@ -98,7 +98,7 @@ const surfaceCoverageStateMigration = await readFile(
   path.join(rootDir, "migrations/0042_surface_coverage_state.sql"), "utf8"
 );
 const designRuleSetsMigration = await readFile(path.join(rootDir, "migrations/0062_design_rule_sets.sql"), "utf8");
-const ruleReferencesMigration = await readFile(path.join(rootDir, "migrations/0075_design_rule_references.sql"), "utf8");
+const ruleReferencesMigration = await readFile(path.join(rootDir, "migrations/0077_design_rule_references.sql"), "utf8");
 const projectRepositoriesMigration = await readFile(path.join(rootDir, "migrations/0063_ui_review_project_repositories.sql"), "utf8");
 const ruleTracesMigration = await readFile(path.join(rootDir, "migrations/0064_ui_rule_traces.sql"), "utf8");
 const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0065_ui_review_change_detection.sql"), "utf8");

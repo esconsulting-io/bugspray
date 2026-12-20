@@ -40,11 +40,11 @@ assert.equal(claudeCode.searchParams.has("repo"), false);
 const repoOptional = buildAgentHandoff({
   findingNumber: 248,
   findingTitle: "A finding without a repository",
-  bugsprayOrigin: "https://datarobot.bugspray.io/",
+  bugsprayOrigin: "https://tenant.bugspray.example.com/",
   repository: ""
 });
 assert.match(repoOptional.prompt, /findings\/248/);
-assert.ok(repoOptional.prompt.split("\n\n").includes("Include this source link in the pull request description's Summary section: [Bugspray finding](https://datarobot.bugspray.io/findings/248)."));
+assert.ok(repoOptional.prompt.split("\n\n").includes("Include this source link in the pull request description's Summary section: [Bugspray finding](https://tenant.bugspray.example.com/findings/248)."));
 assert.doesNotMatch(repoOptional.prompt, /Repository:/);
 assert.equal(new URL(repoOptional.codexUrl).searchParams.has("originUrl"), false);
 assert.equal(new URL(repoOptional.claudeCodeUrl).searchParams.has("repo"), false);

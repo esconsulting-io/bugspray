@@ -1,7 +1,9 @@
+import type { PreflightReceipt } from "../../shared/preflight.js";
+import { receiptLineCoverage } from "./merge-risk-coverage.js";
 import { failureCode } from "./automatic-pr-evidence.js";
 import { computeMergeRisk, mergeRiskEligibility, routeImpactReach, type MergeRiskCoverage, type MergeRiskInput, type MergeRiskRaise, type MergeRiskReason } from "./merge-risk.js";
 import {
-  MERGE_RISK_FILE_PAGES, MERGE_RISK_FILES_PER_PAGE, mergeRiskCoverageSchema, mergeRiskFilesSchema, mergeRiskPrSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
+  coverageKeySchema, coverageLinesSchema, MERGE_RISK_FILE_PAGES, MERGE_RISK_FILES_PER_PAGE, mergeRiskCoverageSchema, mergeRiskFilesSchema, mergeRiskPrSchema, mergeRiskResultForCheck, mergeRiskTicketForCheck,
   type MergeRiskActions, type MergeRiskPrFile, type MergeRiskTestSources
 } from "./merge-risk-github.js";
 import { readMergeRiskRouteImpact } from "./merge-risk-route-impact.js";
@@ -44,6 +46,7 @@ export type MergeRiskRescore = "off" | "not_waiting" | "not_current" | "still_pe
 
 export function createMergeRiskPublisher(options: {
   actions: MergeRiskActions;
+  lookupReceipt?: (repository: string, key: { mergedTreeSha: string; manifestDigest: string }) => Promise<Pick<PreflightReceipt, "id" | "lcov"> | null>;
   store: SuiteRegistryStore;
   /** GitHub id and full name of the repository the suites check gates. */
   repositoryId: number;
@@ -82,15 +85,37 @@ export function createMergeRiskPublisher(options: {
     return { files, truncated: changedFiles > files.length };
   }
 
-  // Changed-line coverage from the head's CI artifact. Anything short of a parsed artifact is no coverage;
-  // a failure or timeout is also reported, so the check can say why.
+  async function receiptCoverage(pr: number, candidate: string, signal: AbortSignal) {
+    if (!options.lookupReceipt) return null;
+    const { key } = coverageKeySchema.parse(await actions({ kind: "coverage-key", pr, candidate }, signal));
+    if (!key) return null;
+    const { merge, base, ...binding } = key;
+    const receipt = await options.lookupReceipt(repository, binding);
+    if (!receipt) return null;
+    if (!receipt.lcov) throw new Error("preflight_coverage_missing");
+    const { lines } = coverageLinesSchema.parse(await actions({ kind: "coverage-lines", pr, candidate, merge, base }, signal));
+    if (!lines) throw new Error("preflight_coverage_untrusted");
+    const changed = new Map(lines.changed);
+    return { status: "found" as const, receiptId: receipt.id, patchless: lines.patchless, files: receiptLineCoverage(changed, receipt.lcov) };
+  }
+
   async function readCoverage(pr: number, candidate: string, signal: AbortSignal): Promise<{ coverage: MergeRiskCoverage[] | null; source: MergeRiskTestSources["coverage"]; cause?: string }> {
     try {
-      const read = mergeRiskCoverageSchema.parse(await actions({ kind: "coverage", pr, candidate },
-        AbortSignal.any([signal, AbortSignal.timeout(options.coverageBudgetMs ?? MERGE_RISK_COVERAGE_BUDGET_MS)])));
+      const ms = options.coverageBudgetMs ?? MERGE_RISK_COVERAGE_BUDGET_MS;
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+      // Reserve time for CI even if a policy or storage read stalls outside the broker.
+      const attempt = AbortSignal.any([deadline, AbortSignal.timeout(Math.floor(ms * 2 / 3))]);
+      const local = await Promise.race([receiptCoverage(pr, candidate, attempt), new Promise<never>((_, reject) => {
+        attempt.addEventListener("abort", () => reject(attempt.reason), { once: true });
+      })]).catch(error => {
+        if (signal.aborted || failureCode(error) === "merge_risk_pr_not_current") throw error;
+        console.warn("Preflight receipt coverage unavailable, falling back to bugspray-coverage", { pr, cause: failureCode(error) });
+        return null;
+      });
+      const read = local ?? mergeRiskCoverageSchema.parse(await actions({ kind: "coverage", pr, candidate }, deadline));
       if (read.status !== "found") return { coverage: null, source: { status: read.status } };
       const changedLines = read.files.reduce((sum, f) => sum + f.changedLines, 0), coveredChangedLines = read.files.reduce((sum, f) => sum + f.coveredChangedLines, 0);
-      return { coverage: read.files, source: { status: "used", files: read.files.length, changedLines, coveredChangedLines, patchless: read.patchless } };
+      return { coverage: read.files, source: { status: "used", ...(local ? { receiptId: local.receiptId } : {}), files: read.files.length, changedLines, coveredChangedLines, patchless: read.patchless } };
     } catch (error) {
       const cause = failureCode(error);
       // The whole step's budget is spent, or the head moved on: that is the step's failure, not coverage's.

@@ -147,7 +147,7 @@ export async function concludeSupersededSuiteCheck(client: GitHubRepositoryClien
 }
 
 /** Publishes one generation of the check, bound to its request before dispatch so late older results cannot turn it green. */
-export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: string, operation: SuiteCheckOperation, copy: { pending: string; passed: string }) {
+export async function publishSuiteCheck(client: GitHubRepositoryClient, appId: string, operation: SuiteCheckOperation, copy: { pending: string; passed: string; mergedTree?: string }) {
   const externalId = `automatic-pr:v1:${operation.pr}:${operation.candidate}:${operation.policyDigest}`;
   const listChecks = () => listSuiteChecks(client, appId, operation.candidate, externalId);
   const previous = await listChecks();

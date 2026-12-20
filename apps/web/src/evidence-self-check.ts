@@ -1,9 +1,11 @@
 import { VideoPlayer } from "./components/video-player.js";
+import { EvidenceSourceButton } from "./components/evidence-source-button.js";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Artifact, FindingDetail, ReproRun } from "@shared/types";
-import { activeReproScript, EvidenceDetails, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp, ReproHistoryTable, ReproStepText } from "./App.js";
+import { activeReproScript, EvidenceDetails, EvidenceStrip, evidenceGroupLabel, evidenceGroups, formatRelativeDate, hasFixVerifications, InlineCodeText, isVisibleReproRun, pendingReproLabel, queueStatusDetails, RelativeTimestamp, ReproHistoryTable, ReproStepText } from "./App.js";
 import { parseReproInputs, reproStepMarkdown } from "@shared/repro-inputs";
 
 assert.equal(
@@ -153,6 +155,96 @@ assert.match(verificationHistoryMarkup, /<col style="width:12rem"\/><col style="
 const verificationGroups = evidenceGroups(detail);
 assert.deepEqual(verificationGroups.map((group) => group.id), ["run:newer", "run:healthy", "run:newest"]);
 assert.equal(evidenceGroupLabel(verificationGroups[0]!), "Fix verification for PR #123");
+// A PR link identifies the build; the recorded outcome determines its meaning.
+for (const [outcome, label, color] of [
+  ["not_reproduced", "Passed", "emerald"],
+  ["reproduced", "Still failing", "red"],
+  ["inconclusive", "Inconclusive", "amber"],
+  ["failed_to_run", "Failed to run", "orange"],
+  ["cancelled", "Cancelled", "slate"],
+  ["queued", "Queued", "blue"],
+  ["starting", "Starting", "cyan"],
+  ["running", "Running", "cyan"]
+] as const) {
+  const active = outcome === "queued" || outcome === "starting" || outcome === "running";
+  const group = {
+    ...verificationGroups[0]!,
+    run: { ...newerRun, outcome: active ? null : outcome, runnerStatus: active ? outcome : "finished" as const }
+  };
+  const strip = renderToStaticMarkup(createElement(EvidenceStrip, {
+    groups: [group, groups[0]!], selectedId: group.id, onSelect: () => {}
+  }));
+  const button = strip.match(/<button[^>]*>[\s\S]*?<\/button>/)![0];
+  assert.match(button, new RegExp(`>${label}</`));
+  assert.match(button, new RegExp(`border-${color}-200 bg-${color}-50`));
+  assert.match(button, new RegExp(`aria-label="Show fix verification for pr #123 evidence · ${label} from `));
+  assert.match(button, /PR #123 verification/);
+  assert.match(button, /aria-pressed="true"/);
+  const details = renderToStaticMarkup(createElement(EvidenceDetails, { group, now: Date.parse(newerRun.startedAt!) }));
+  assert.match(details, new RegExp(`border-${color}-200 bg-${color}-50`));
+  assert.match(details, new RegExp(`>${label}<`));
+  const sourceButton = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+    label: "Attempt 1", run: group.run, timestamp: group.timestamp,
+    available: true, selected: true, onSelect: () => {}
+  }));
+  assert.match(sourceButton, new RegExp(`>${label}</`));
+  assert.match(sourceButton, new RegExp(`border-${color}-200 bg-${color}-50`));
+  assert.match(sourceButton, /Attempt 1/);
+  assert.match(sourceButton, /Fix verification · PR #123/);
+  assert.match(sourceButton, /aria-pressed="true"/);
+}
+const originalGroup = { id: "original", artifacts: [healthyRun.artifacts![0]!], run: null, timestamp: healthyRun.startedAt! };
+const originalStrip = renderToStaticMarkup(createElement(EvidenceStrip, {
+  groups: [originalGroup, groups[0]!], selectedId: originalGroup.id, onSelect: () => {}
+}));
+const originalButton = originalStrip.match(/<button[^>]*>[\s\S]*?<\/button>/)![0];
+assert.match(originalButton, />Original</);
+assert.match(originalButton, /border-slate-200 bg-slate-50/);
+assert.doesNotMatch(originalButton, /Passed|Fix verification/);
+const originalSource = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+  label: "Original report", run: null, timestamp: originalGroup.timestamp,
+  available: false, selected: false, onSelect: () => {}
+}));
+assert.match(originalSource, /disabled=""/);
+assert.match(originalSource, /Original report/);
+assert.doesNotMatch(originalSource, /Passed|Fix verification|bg-emerald/);
+const ordinarySource = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+  label: "Attempt 2", run: { ...newerRun, outcome: "reproduced", verificationPullRequestUrl: null },
+  timestamp: originalGroup.timestamp, available: true, selected: true, onSelect: () => {}
+}));
+assert.match(ordinarySource, />Still failing</);
+assert.doesNotMatch(ordinarySource, /Fix verification|PR #/);
+const unselectedSource = renderToStaticMarkup(createElement(EvidenceSourceButton, {
+  label: "Attempt 1", run: { ...newerRun, outcome: "not_reproduced" },
+  timestamp: originalGroup.timestamp, available: true, selected: false, onSelect: () => {}
+}));
+assert.match(unselectedSource, />Passed</);
+assert.match(unselectedSource, /title="Attempt 1 · Passed · Fix verification · PR #123/);
+assert.doesNotMatch(unselectedSource, />Fix verification/);
+// Vite supplies this static sprite URL in the browser; it has no bearing on evidence state.
+register('data:text/javascript,' + encodeURIComponent(`
+  export async function resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith('.svg?url&no-inline')) return {
+      url: 'data:text/javascript,export default "sprite.svg";', shortCircuit: true
+    };
+    return nextResolve(specifier, context);
+  }
+`), import.meta.url);
+const { EvidenceTab } = await import("./next/finding-review.js");
+const newViewMarkup = renderToStaticMarkup(createElement(EvidenceTab, {
+  detail: { ...detail, description: "Expected behavior: Retain the filter.", reproSteps: [],
+    artifacts: [], reproRuns: [healthyRun, { ...newerRun, outcome: "reproduced" }] },
+  attempts: new Map([[healthyRun.id, 1], [newerRun.id, 2]]),
+  selectedEvidenceId: `run:${healthyRun.id}`, reproError: "", onDismissReproError: () => {},
+  videoRef: { current: null }, controlsRequest: 0, onActiveStep: () => {},
+  onSelectEvidence: () => {}, activeStep: null, onSeek: () => {}
+}));
+assert.match(newViewMarkup, />Attempt 1</);
+assert.match(newViewMarkup, />Passed</);
+assert.match(newViewMarkup, />Attempt 2</);
+assert.match(newViewMarkup, />Still failing</);
+assert.match(newViewMarkup, /bg-emerald-50/);
+assert.match(newViewMarkup, /bg-red-50/);
 const verificationDetailsMarkup = renderToStaticMarkup(createElement(EvidenceDetails, {
   group: verificationGroups[0]!,
   now: Date.parse(newerRun.startedAt!)

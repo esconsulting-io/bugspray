@@ -1,3 +1,4 @@
+import { FindingPullRequests } from "../components/finding-pull-requests";
 import type { Artifact, AuthProfile, Finding, FindingDetail, FindingListResponse, FindingStatus, ReproRun, ReproStepTiming, Settings, TenantMember } from "@shared/types";
 import { FINDING_SEVERITY_BUCKETS, findingSeverityLevel, findingSeverityScoreLabel } from "@shared/severity";
 import { activeReproStepIndex, formatVideoTime } from "@shared/video";
@@ -6,6 +7,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, errorMessage } from "../api";
 import { VideoPlayer } from "../components/video-player";
+import { EvidenceSourceButton } from "../components/evidence-source-button";
 import { findingActivityDescription, formatActivityTime } from "../components/finding-collaboration-card";
 import {
   addFindingComment,
@@ -154,7 +156,7 @@ type TabValue = "evidence" | "details" | "history" | "activity";
 // Page
 // ---------------------------------------------------------------------------
 
-export function FindingReviewPage({ canContribute }: { canContribute: boolean }) {
+export function FindingReviewPage({ canContribute, canMerge }: { canContribute: boolean; canMerge: boolean }) {
   const { id } = useParams();
   const navigate = useNavigate();
 
@@ -380,6 +382,7 @@ export function FindingReviewPage({ canContribute }: { canContribute: boolean })
                 detail={detail}
                 detailError={detailError}
                 canContribute={canContribute}
+                canMerge={canMerge}
                 members={members}
                 authProfiles={authProfiles}
                 settings={settings}
@@ -461,6 +464,7 @@ function FindingListRow({ finding, selected, now }: { finding: Finding; selected
 }
 
 type FindingPanelProps = {
+  canMerge: boolean;
   detail: FindingDetail;
   detailError: string;
   canContribute: boolean;
@@ -542,6 +546,7 @@ function FindingPanel(props: FindingPanelProps) {
           <acorn-heading size="xl">
             <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
           </acorn-heading>
+          <FindingPullRequests runs={detail.reproRuns} canMerge={props.canMerge} />
           <div className="flex flex-wrap items-center gap-2">
             <acorn-select size="sm" fitContent controlled value={detail.status} onselect-change-request={(event: Event) => props.onStatus((event as SelectRequest).detail.value as FindingStatus)}>
               <label htmlFor="finding-review-status" className="sr-only">Status</label>
@@ -564,7 +569,7 @@ function FindingPanel(props: FindingPanelProps) {
               <SelectControl id="finding-review-assignee" disabled={!canContribute || props.updating === "assignee"} options={assigneeChoices} />
             </acorn-select>
             {detail.url && (
-              <a href={detail.url} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 pl-1 text-[13px] leading-4 text-[#6b6b6b] hover:text-[#171717]" title={detail.url}>
+              <a href={detail.url} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 rounded pl-1 text-[13px] leading-4 text-[#6b6b6b] transition-colors hover:bg-[#f0f0f0] hover:text-[#171717]" title={detail.url}>
                 <span className="truncate">{displayUrl(detail.url)}</span>
                 <ExternalLink aria-hidden="true" className="h-3 w-3 shrink-0" />
               </a>
@@ -699,7 +704,10 @@ function LatestReproAlert({ detail, attempts, reproError, onDismissError }: {
   return <>{errorAlert}{status}</>;
 }
 
-function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> }) {
+export function EvidenceTab(props: Pick<FindingPanelProps,
+  "detail" | "selectedEvidenceId" | "reproError" | "onDismissReproError" | "videoRef" |
+  "controlsRequest" | "onActiveStep" | "onSelectEvidence" | "activeStep" | "onSeek"
+> & { attempts: Map<string, number> }) {
   const { detail, attempts } = props;
   const { original, runs } = evidenceSources(detail, attempts);
   const groups = original.artifacts.length ? [original, ...runs] : runs;
@@ -738,27 +746,20 @@ function EvidenceTab(props: FindingPanelProps & { attempts: Map<string, number> 
             <p className="flex h-[250px] items-center justify-center bg-white text-sm text-[#6b6b6b]">No video was recorded for this finding.</p>
           )}
         </div>
-        <acorn-button-group treatment="connected" size="sm" aria-label="Evidence source">
+        <acorn-button-group treatment="spaced" size="sm" aria-label="Evidence source">
           {[original, ...runs].map((group) => {
             const isSelected = group.id === selected?.id;
             const available = group.artifacts.length > 0;
             return (
-              <acorn-button
+              <EvidenceSourceButton
                 key={group.id}
-                variant="secondary"
-                size="sm"
-                class={isSelected ? "bugspray-review-pressed" : undefined}
-              >
-                <button
-                  type="button"
-                  aria-pressed={isSelected}
-                  disabled={!available}
-                  title={available ? `${group.label} · ${formatDateTime(group.timestamp)}` : "No video was uploaded with the original report"}
-                  onClick={() => props.onSelectEvidence(group.id)}
-                >
-                  {group.label}
-                </button>
-              </acorn-button>
+                label={group.label}
+                run={group.run}
+                timestamp={group.timestamp}
+                selected={isSelected}
+                available={available}
+                onSelect={() => props.onSelectEvidence(group.id)}
+              />
             );
           })}
         </acorn-button-group>

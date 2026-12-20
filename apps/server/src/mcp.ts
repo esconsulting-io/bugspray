@@ -29,6 +29,7 @@ import { catalogMcpCall } from "./catalog-mcp-call.js";
 import { registerCatalogTools } from "./catalog-mcp.js";
 import { registerDesignRuleTools } from "./design-rule-mcp.js";
 import { registerBlueprintTools } from "./blueprints-mcp.js";
+import { registerPreflightTools, type PreflightMcp } from "./preflight-mcp.js";
 import { validateReproScript, type ReproScriptPreflight } from "./repro-script-preflight.js";
 import {
   isRemoteBugsprayUrl,
@@ -75,6 +76,7 @@ export type BugsprayMcpServerOptions = {
   reviewUi?: (input: UiReviewInput) => Promise<Record<string, unknown>>;
   selectUiRules?: (input: SelectUiRulesInput) => Promise<Record<string, unknown>>;
   activityActor?: { id?: string; name: string };
+  preflight?: PreflightMcp;
 };
 
 type ObservableToolRequest = {
@@ -593,6 +595,7 @@ export function createBugsprayMcpServer(options: BugsprayMcpServerOptions = {}) 
   registerCatalogTools(server, api);
   registerDesignRuleTools(server, api);
   registerBlueprintTools(server, api);
+  if (options.preflight) registerPreflightTools(server, options.preflight);
   registerSuitePlanningTool(server, api);
   registerCatalogVideoTools(server, api, artifactMode === "path");
   server.registerTool(

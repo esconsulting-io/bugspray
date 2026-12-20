@@ -211,10 +211,17 @@ function githubStandIn(url: URL, init: RequestInit | undefined) {
     assert.ok(url.pathname.endsWith("/permission"));
     return Response.json({ permission: login === "dev2" ? "read" : "write", user: { id: login === "dev1" ? 1 : 2, login } });
   }
+  if (url.pathname === `/repos/acme/widgets/commits/${"a".repeat(40)}/pulls`) {
+    return Response.json([{ number: 77, merged_at: "today", merge_commit_sha: "a".repeat(40),
+      head: { sha: "b".repeat(40) }, base: { repo: { id: 456 } } }]);
+  }
+  if (url.pathname === "/repos/acme/widgets/actions/runs/88/attempts/2/jobs") {
+    return Response.json({ total_count: 1, jobs: [{ name: "lint", conclusion: "failure" }] });
+  }
   if (url.pathname === "/repos/acme/widgets/pulls/77" && method === "GET") {
     return Response.json({
       html_url: "https://github.com/acme/widgets/pull/77",
-      head: { sha: "b".repeat(40) }
+      base: { repo: { id: 456 } }, head: { sha: "b".repeat(40), repo: { id: 789 } }
     });
   }
   if (url.pathname === "/repos/acme/widgets/pulls/79" && method === "GET") return Response.json({
@@ -494,7 +501,7 @@ try {
 
   const head = await gate("/internal/github/pull-request/head", { ...target, pullRequestNumber: 77 });
   assert.equal(head.status, 200);
-  assert.deepEqual(head.body, { headSha: "b".repeat(40), url: "https://github.com/acme/widgets/pull/77" });
+  assert.deepEqual(head.body, { baseRepositoryId: 456, headRepositoryId: 789, headSha: "b".repeat(40), url: "https://github.com/acme/widgets/pull/77" });
 
   const emptyThread = await gate("/internal/github/comments/list", { ...target, pullRequestNumber: 77 });
   assert.deepEqual(emptyThread.body.comments, []);
@@ -608,6 +615,11 @@ try {
   assert.deepEqual((await writer(3)).body, { status: "not_writer" }, "recycled login");
   assert.deepEqual(tokenRequests.at(-1), { repository_ids: [456], permissions: { metadata: "read" } });
 
+  const drift = await gate("/internal/github/preflight-drift", { ...target, run: { id: 88, run_attempt: 2, head_sha: headSha } });
+  assert.deepEqual(drift.body, { pr: 77, head: "b".repeat(40),
+    failures: [{ name: "lint", step: "unknown", labels: [], versions: null }] });
+  assert.deepEqual(tokenRequests.at(-1), { repository_ids: [456], permissions: { actions: "read", pull_requests: "read", contents: "read" } });
+
   const importedManifest = await gate("/internal/github/repository/manifest", { ...target, candidate: headSha, path: "suites.json" });
   assert.equal(importedManifest.status, 200);
   assert.deepEqual(importedManifest.body, { status: "found", text: "{}", blobSha: "b".repeat(40) });
@@ -633,6 +645,7 @@ try {
     "/internal/github/repository/tarball",
     "/internal/github/repository/manifest",
     "/internal/github/repository/lookup",
+    "/internal/github/preflight-drift",
     "/internal/github/repository/preflight-writer",
     "/internal/github/repository/head",
     "/internal/github/repository/rules-export"

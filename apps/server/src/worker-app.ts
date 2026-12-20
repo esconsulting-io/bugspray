@@ -1,3 +1,9 @@
+import { registerFindingPrReviewRoutes } from "./finding-pr-review.js";
+import { githubUserReview } from "./github-user-review.js";
+import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
+import { setLinkedPullRequestState, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
+import { registerApiMiddleware } from "./api-middleware.js";
+import { resumeSchema, resumeStatement } from "./preflight-drift.js";
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
 import {
   acquireDiscoveryContextLease,
@@ -10,6 +16,7 @@ import {
 import { createSlackFindingActions } from "./slack-finding-actions.js";
 import { registerSlackRoutes } from "./slack-action-route.js";
 import { createSlackAgentRelay, type SlackAgentDelivery } from "./slack-agent-relay.js";
+import { confirmSuitePreflight } from "./registered-preflight.js";
 import { createD1SuiteRegistryStore } from "./suite-registry-d1.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
 import { suitePlanJsonParser } from "./suite-plan-body.js";
@@ -881,11 +888,7 @@ export function createWorkerApp(env: BugsprayBindings, stopRunnerJob: (jobId: st
   app.post(["/api/product-workflows/:workflowId/videos", "/api/product-workflows/:workflowId/videos/:artifactId/replace"], accessControl.requireApiAccess, catalogVideoJsonParser);
   app.put("/api/product-workflows/:workflowId/video-uploads/:uploadId/parts/:partNumber", accessControl.requireApiAccess, catalogVideoPartParser);
   app.post("/api/suite-plans", accessControl.requireApiAccess, suitePlanJsonParser);
-  app.use(express.json({ limit: "42mb" }));
-  app.use("/api", (_req, res, next) => {
-    res.setHeader("Cache-Control", "no-store");
-    next();
-  });
+  registerApiMiddleware(app, "42mb");
 
   app.get("/api/health", asyncRoute(async (_req, res) => {
     await first(env.DB, "SELECT 1 AS ok");
@@ -1097,18 +1100,21 @@ function registerPublicLinearRoutes(app: express.Express, env: BugsprayBindings)
 
 function registerPublicBrokerRoutes(app: express.Express, env: BugsprayBindings) {
   const brokerJson = express.json({ limit: "32kb", type: "application/json" });
-  app.post("/api/integrations/broker/slack/agent", express.json({ limit: "256kb" }), asyncRoute(async (req, res) => {
+  async function signedClaims<T extends Record<string, unknown>>(result: unknown, kind: string) {
     const broker = await readIntegrationBrokerConfig(env);
     if (!broker) throw new HttpError(409, "The integration broker is not configured.");
-    const payload = await verifyBrokerResult<{ surface: "events" | "interactivity"; delivery: SlackAgentDelivery }>(broker,
-      String(req.body?.result || ""), env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack_agent");
+    return verifyBrokerResult<T>(broker, String(result || ""), env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, kind);
+  }
+  app.post("/api/integrations/broker/suite-preflight", brokerJson, asyncRoute(async (req, res) => {
+    const claims = await signedClaims(req.body?.result, "suite_preflight");
+    res.json({ confirmed: await confirmSuitePreflight(createD1SuiteRegistryStore(env.DB), claims) });
+  }));
+  app.post("/api/integrations/broker/slack/agent", express.json({ limit: "256kb" }), asyncRoute(async (req, res) => {
+    const payload = await signedClaims<{ surface: "events" | "interactivity"; delivery: SlackAgentDelivery }>(req.body?.result, "slack_agent");
     res.json(await workerSlackAgentRelay(env).accept(payload.delivery, payload.surface));
   }));
   app.post("/api/integrations/broker/slack/actions", express.json({ limit: "128kb" }), asyncRoute(async (req, res) => {
-    const broker = await readIntegrationBrokerConfig(env);
-    if (!broker) throw new HttpError(409, "The integration broker is not configured.");
-    const payload = await verifyBrokerResult<{ interaction: unknown }>(broker, String(req.body?.result || ""),
-      env.BUGSPRAY_TENANT_ID, env.QA_SUITE_PUBLIC_URL, "slack_action");
+    const payload = await signedClaims<{ interaction: unknown }>(req.body?.result, "slack_action");
     res.json(await workerSlackFindingActions(env).accept(payload.interaction));
   }));
   app.post("/api/integrations/broker/slack/callback", brokerJson, asyncRoute(async (req, res) => {
@@ -3271,6 +3277,20 @@ function registerApplicationRoutes(
  * own preview URL, than take the one the gate derives; nothing in the gate depends on it.
  */
 function registerPrGateRoutes(app: express.Express, env: BugsprayBindings) {
+  app.post("/api/preflight/re-enable", asyncRoute(async (req, res) => {
+    const identity = res.locals.bugsprayIdentity as AccessIdentity | undefined;
+    if (!identity || !(identity.role === "owner" || (identity.id === "password-admin" && !identity.email))) {
+      throw new HttpError(403, "Only a workspace owner can re-enable receipts.");
+    }
+    const input = resumeSchema.safeParse(req.body);
+    if (!input.success) throw badRequest("Expected a repository and check name.");
+    const { repository, check } = input.data;
+    await env.DB.batch([
+      resumeStatement(env, identity.id, input.data),
+      auditStatement(env, responseActor(res), "REENABLE_PREFLIGHT", "/api/preflight/re-enable", 200)
+    ]);
+    res.json({ repository, check, enabled: true });
+  }));
   registerInventoryReadRoute(app, workerCandidateInventoryImports(env));
   const suitePlanRuntime = workerSuitePlanRuntime(env);
   registerPrSuiteReportRoute(app, { store: createD1SuiteRegistryStore(env.DB), imports: workerCandidateInventoryImports(env), source: suitePlanReportSource(suitePlanRuntime) });
@@ -4866,6 +4886,37 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     }
     res.json(reproRun);
   }));
+
+  const linkedPrOperation = async (operation: "update" | "readiness", installationId: number, pullRequestUrl: string, expectedHeadSha: string) => {
+    const broker = await readIntegrationBrokerConfig(env);
+    if (broker) return brokerRequest(broker, `/internal/github/pull-request/${operation}`, env.BUGSPRAY_TENANT_ID,
+      { installationId, pullRequestUrl, expectedHeadSha });
+    const config = githubAppConfig(env);
+    if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
+    const action = operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
+    return action(config, installationId, pullRequestUrl, expectedHeadSha);
+  };
+  registerFindingPrReviewRoutes(app, {
+    store: createD1SuiteRegistryStore(env.DB), origin: env.QA_SUITE_PUBLIC_URL, key: env.BUGSPRAY_DATA_KEY,
+    perform: async operation => {
+      const broker = await readIntegrationBrokerConfig(env);
+      if (broker) return brokerRequest(broker, "/internal/github/user-review", env.BUGSPRAY_TENANT_ID, { operation });
+      return githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: githubAppConfig(env)?.apiUrl || "https://api.github.com", app: githubAppConfig(env) }, operation);
+    }
+  });
+  registerFindingPrMergeRoute(app, {
+    store: createD1SuiteRegistryStore(env.DB),
+    state: async (installationId, url, sha, change) => {
+      const broker = await readIntegrationBrokerConfig(env);
+      if (broker) return brokerRequest(broker, "/internal/github/pull-request/state", env.BUGSPRAY_TENANT_ID,
+        { installationId, pullRequestUrl: url, expectedHeadSha: sha, ...change });
+      const config = githubAppConfig(env);
+      if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
+      return setLinkedPullRequestState(config, installationId, url, sha, change);
+    },
+    update: async (...args) => await linkedPrOperation("update", ...args) as { status: "updating" },
+    readiness: async (...args) => await linkedPrOperation("readiness", ...args) as import("../../shared/types.js").LinkedPullRequestReadiness
+  });
 
   app.get("/api/repro-runs/:id/pull-request-status", asyncRoute(async (req, res) => {
     const row = await first(env.DB, "SELECT verification_pull_request_url FROM repro_runs WHERE id = ?", [routeParam(req.params.id)]);

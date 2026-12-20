@@ -42,6 +42,7 @@ function world(options: { mode?: MergeRiskMode; aiReview?: AiReviewSettings; pla
     mergeRiskOperationSchema.parse(operation);
     if (operation.kind === "pr") return { number: 42, state: state.open ? "open" : "closed", title: state.title, created_at: "2026-11-10T10:00:00Z", changed_files: 1, head: { ref: "export", sha: state.head } };
     if (operation.kind === "pr-files") return [{ filename: file, status: "added", additions: 3, deletions: 0 }];
+    if (operation.kind === "coverage-key" || operation.kind === "coverage-lines") throw new Error("Unexpected preflight read");
     if (operation.kind === "coverage") return { status: "missing" };
     if (state.head !== operation.candidate || !state.open) throw new Error("merge_risk_pr_not_current");
     if (operation.kind === "pr-diff") return { status: "ok", files: [{ filename: file, status: "added", additions: 3, deletions: 0, patch }] };

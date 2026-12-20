@@ -51,7 +51,20 @@ export function fakeMergeGitHub() {
     /** 201 mints a token; 422 is GitHub refusing permissions the installation lacks. */
     tokenStatus: 201,
     /** GraphQL errors to answer the next enable mutation with, and the HTTP status. */
-    enableErrors: [] as { type?: string; message: string }[], graphqlStatus: 200,
+    enableErrors: [] as { type?: string; message: string }[], graphqlStatus: 200, stateChangeFailure: "",
+    reviewDecision: null as "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null,
+    readinessHead: null as string | null,
+    readinessBase: "c".repeat(40),
+    readinessFiles: [{ path: "src/export.ts", additions: 4, deletions: 1 }],
+    readinessTotalFiles: null as number | null,
+    readinessCheckNodes: [
+      { __typename: "CheckRun", id: "check-build", name: "Build and test", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/acme/portal/actions/runs/10", isRequired: true, checkSuite: { app: { name: "GitHub Actions" } } },
+      { __typename: "CheckRun", id: "check-lint", name: "Lint", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: null, isRequired: false, checkSuite: { app: null } },
+      { __typename: "StatusContext", id: "status-preview", context: "Preview", state: "SUCCESS", description: "Preview is ready", targetUrl: "https://preview.example.test", isRequired: false }
+    ] as Record<string, unknown>[],
+    readinessMoreChecks: false,
+    readinessContexts: { totalCount: 3, checkRunCountsByState: [{ state: "SUCCESS", count: 2 }, { state: "NEUTRAL", count: 1 }], statusContextCountsByState: [] as { state: string; count: number }[] } as null | { totalCount: number; checkRunCountsByState: { state: string; count: number }[] | null; statusContextCountsByState: { state: string; count: number }[] | null },
+    updateStatus: 202, updates: [] as Record<string, unknown>[],
     mergeStatus: 200,
     calls: [] as string[], tokens: [] as Record<string, unknown>[], graphql: [] as { query: string; variables: Record<string, unknown> }[], merges: [] as Record<string, unknown>[]
   };
@@ -62,6 +75,23 @@ export function fakeMergeGitHub() {
       const query = String(body?.query), variables = (body?.variables ?? {}) as Record<string, unknown>;
       state.graphql.push({ query, variables });
       if (state.graphqlStatus !== 200) return Response.json({ message: "Resource not accessible by integration" }, { status: state.graphqlStatus });
+      if (query.includes("reviewDecision")) return Response.json({ data: { node: {
+        baseRefOid: state.readinessBase,
+        additions: state.readinessFiles.reduce((sum, file) => sum + file.additions, 0), deletions: state.readinessFiles.reduce((sum, file) => sum + file.deletions, 0), changedFiles: state.readinessTotalFiles ?? state.readinessFiles.length,
+        files: { nodes: state.readinessFiles.slice(Number(variables.after ?? 0), Number(variables.after ?? 0) + 100), pageInfo: { hasNextPage: Number(variables.after ?? 0) + 100 < state.readinessFiles.length, endCursor: String(Number(variables.after ?? 0) + 100) } },
+        commits: { nodes: [{ commit: { oid: state.readinessHead ?? state.pr.head.sha, statusCheckRollup: state.readinessContexts ? { contexts: { ...state.readinessContexts, nodes: state.readinessCheckNodes, pageInfo: { hasNextPage: state.readinessMoreChecks } } } : null } }] },
+        headRefOid: state.readinessHead ?? state.pr.head.sha, reviewDecision: state.reviewDecision,
+        mergeStateStatus: ({ clean: "CLEAN", dirty: "DIRTY", behind: "BEHIND", blocked: "BLOCKED", unknown: "UNKNOWN" } as Record<string, string>)[state.pr.mergeable_state ?? "unknown"] ?? "UNSTABLE"
+      } } });
+      const stageMutation = /change: (closePullRequest|reopenPullRequest|convertPullRequestToDraft|markPullRequestReadyForReview)\(/.exec(query)?.[1];
+      if (stageMutation) {
+        if (state.stateChangeFailure === stageMutation) return Response.json({ errors: [{ type: "FORBIDDEN", message: "Status change refused" }] });
+        if (stageMutation === "closePullRequest") state.pr.state = "closed";
+        if (stageMutation === "reopenPullRequest") state.pr.state = "open";
+        if (stageMutation === "convertPullRequestToDraft") state.pr.draft = true;
+        if (stageMutation === "markPullRequestReadyForReview") state.pr.draft = false;
+        return Response.json({data:{change:{pullRequest:{id:state.pr.node_id,state:state.pr.state.toUpperCase(),isDraft:state.pr.draft,headRefOid:state.pr.head.sha}}}});
+      }
       if (query.includes("enablePullRequestAutoMerge")) {
         if (state.enableErrors.length) return Response.json({ data: { enablePullRequestAutoMerge: null }, errors: state.enableErrors });
         if (variables.id !== state.pr.node_id || variables.head !== state.pr.head.sha) return Response.json({ data: null, errors: [{ message: "Head sha didn't match expected head sha" }] });
@@ -71,6 +101,7 @@ export function fakeMergeGitHub() {
       if (query.includes("disablePullRequestAutoMerge")) { state.pr.auto_merge = null; return Response.json({ data: { disablePullRequestAutoMerge: { clientMutationId: null } } }); }
       return Response.json({ errors: [{ message: "unknown query" }] });
     }
+    if (url.pathname === "/installation/repositories") return Response.json({ repositories: [state.repository] });
     const prefix = `/repos/${MERGE_RISK_REPOSITORY.fullName}`;
     if (!url.pathname.startsWith(prefix)) return Response.json({ message: "Not Found" }, { status: 404 });
     const path = url.pathname.slice(prefix.length);
@@ -84,6 +115,14 @@ export function fakeMergeGitHub() {
     }
     const collaborator = /^\/collaborators\/([^/]+)\/permission$/.exec(path);
     if (collaborator) return Response.json({ permission: state.permissions[decodeURIComponent(collaborator[1])] ?? "none" });
+    if (path === "/pulls/42/update-branch" && method === "PUT") {
+      state.updates.push(body ?? {});
+      if (state.updateStatus !== 202) return Response.json({ message: "refused" }, { status: state.updateStatus });
+      if (body?.expected_head_sha !== state.pr.head.sha) return Response.json({ message: "Head changed" }, { status: 422 });
+      state.pr.head.sha = "f".repeat(40);
+      state.pr.mergeable_state = "blocked";
+      return Response.json({ message: "Updating pull request branch." }, { status: 202 });
+    }
     if (path === "/pulls/42/merge" && method === "PUT") {
       state.merges.push(body ?? {});
       if (state.mergeStatus !== 200) return Response.json({ message: "refused" }, { status: state.mergeStatus });

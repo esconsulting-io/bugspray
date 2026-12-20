@@ -1,3 +1,5 @@
+export const preflightMcpToolNames = ["get_preflight_receipt", "submit_preflight_receipt"];
+
 export const expectedRemoteMcpToolNames = [
   "add_blueprint_example",
   "archive_blueprint",

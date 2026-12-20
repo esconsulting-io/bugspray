@@ -1,3 +1,5 @@
+import { outcomeColor, reproState, pullRequestLabel } from "./repro-presentation";
+import { FindingPullRequests } from "./components/finding-pull-requests";
 import { PrSuiteValidation } from "./pr-suite-report";
 import { AutomaticCheckPage } from "./automatic-check-page";
 import { SuiteInventoryPage } from "./suite-inventory";
@@ -202,7 +204,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
 
   useEffect(() => dismissPopoversOnScroll(
     window,
-    () => document.querySelectorAll<HTMLElement>("[popover]:popover-open")
+    () => document.querySelectorAll<HTMLElement>("[popover]:popover-open:not([data-reposition-on-scroll])")
   ), []);
 
   async function signOut() {
@@ -267,7 +269,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
+          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} canMerge={sessionCanViewAdmin(session)} />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/automatic-checks/:pr/:candidate" element={<AutomaticCheckPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
@@ -935,7 +937,7 @@ function Dashboard() {
   );
 }
 
-function FindingPage({ canContribute }: { canContribute: boolean }) {
+function FindingPage({ canContribute, canMerge }: { canContribute: boolean; canMerge: boolean }) {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -968,6 +970,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
   const [reproStarting, setReproStarting] = useState(false);
   const [reproStopping, setReproStopping] = useState(false);
   const [durationNow, setDurationNow] = useState(() => Date.now());
+  const [prStatusRevision, setPrStatusRevision] = useState(0);
   const [pullRequestStatuses, setPullRequestStatuses] = useState<Record<string, GitHubPullRequestStatus | null>>({});
   const [selectedEvidenceId, setSelectedEvidenceId] = useState("");
   const [activeReproStep, setActiveReproStep] = useState<number | null>(null);
@@ -1113,7 +1116,7 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
       if (active) setPullRequestStatuses(Object.fromEntries(statuses));
     });
     return () => { active = false; };
-  }, [id, pullRequestRunKey]);
+  }, [id, pullRequestRunKey, prStatusRevision]);
 
   if (error) return <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>;
   if (!detail) {
@@ -1142,7 +1145,6 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
     : null;
   const reproScript = activeReproScript(detail);
   const activeReproRun = detail.latestReproRun && !detail.latestReproRun.finishedAt ? detail.latestReproRun : null;
-  const linkedPullRequestRun = detail.reproRuns.find((run) => run.verificationPullRequestUrl);
   const showFixVerifications = hasFixVerifications(visibleReproRuns);
   const linearUnavailable = !detail.linearIssueUrl && !(integrationSettings?.linearConnected && integrationSettings.linearTeamId);
   const githubUnavailable = !detail.githubIssueUrl && !(
@@ -1343,15 +1345,15 @@ function FindingPage({ canContribute }: { canContribute: boolean }) {
             </h1>
             <div className="space-y-2">
               <FindingTags tags={detail.tags} />
-              <div className="flex flex-wrap gap-3 text-sm text-slate-500">
+              <div className="flex flex-wrap items-baseline gap-3 text-sm text-slate-500">
                 <span>{formatDate(detail.createdAt)}</span>
                 {detail.url && (
-                  <a className="inline-flex items-center gap-1 text-slate-700 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
+                  <a className="inline-flex items-center gap-1 rounded px-0.5 text-slate-700 transition-colors hover:bg-slate-100 hover:underline" href={detail.url} target="_blank" rel="noreferrer">
                     {detail.url}
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 )}
-                {linkedPullRequestRun && <PullRequestLink run={linkedPullRequestRun} status={pullRequestStatuses[linkedPullRequestRun.id] ?? null} header />}
+                <FindingPullRequests runs={detail.reproRuns} canMerge={canMerge} onMerged={() => setPrStatusRevision(value => value + 1)} />
               </div>
             </div>
           </div>
@@ -1841,7 +1843,7 @@ function FindingsSideNav({
   );
 }
 
-function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
+export function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup[]; selectedId: string; onSelect: (group: EvidenceGroup) => void }) {
   if (groups.length < 2) return null;
   return (
     <div className="flex gap-2 overflow-x-auto pb-1">
@@ -1849,25 +1851,31 @@ function EvidenceStrip({ groups, selectedId, onSelect }: { groups: EvidenceGroup
         const selected = group.id === selectedId;
         const thumbnail = primaryEvidenceArtifact(group)!;
         const label = evidenceGroupLabel(group);
+        const state = group.run ? reproState(group.run.outcome, group.run.runnerStatus) : null;
+        const verificationUrl = group.run?.verificationPullRequestUrl;
+        const resultLabel = state ? reproStateLabel(state) : label;
         return (
           <button
             key={group.id}
             type="button"
             className={cn(
-              "flex h-[72px] w-32 shrink-0 overflow-hidden rounded-md border bg-white text-left outline-none transition hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-300",
+              "flex h-24 w-32 shrink-0 flex-col overflow-hidden rounded-md border bg-white text-left outline-none transition hover:border-slate-400 focus-visible:ring-2 focus-visible:ring-slate-300",
               selected ? "border-slate-900 ring-1 ring-slate-900" : "border-slate-200"
             )}
             aria-pressed={selected}
-            aria-label={`Show ${label.toLowerCase()} evidence from ${formatDate(group.timestamp)}`}
+            aria-label={`Show ${label.toLowerCase()} evidence${verificationUrl ? ` · ${resultLabel}` : ""} from ${formatDate(group.timestamp)}`}
+            title={`${label} · ${resultLabel} · ${formatDate(group.timestamp)}`}
             onClick={() => onSelect(group)}
           >
-            <span className="relative h-full w-full bg-black">
+            <span className="relative min-h-0 w-full flex-1 bg-black">
               <video className="pointer-events-none h-full w-full object-cover" src={`${thumbnail.url}#t=1`} preload="metadata" muted playsInline aria-hidden="true" />
-              <span className="absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-black/85 via-black/10 to-transparent px-2 pb-1.5 text-center text-white">
-                <Play className="mb-0.5 h-4 w-4" aria-hidden="true" />
-                <span className="w-full truncate text-xs font-medium">{label}</span>
-                <span className="w-full truncate text-xs text-white/75">{group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}{formatDate(group.timestamp)}</span>
+              <span className="absolute inset-0 flex items-center justify-center bg-black/20 text-white">
+                <Play className="h-4 w-4" aria-hidden="true" />
               </span>
+            </span>
+            <span className={cn("w-full border-t-2 px-2 py-1.5", outcomeColor(state || "cancelled"))}>
+              <span className="block truncate text-xs font-semibold">{resultLabel}</span>
+              <span className="block truncate text-xs">{verificationUrl ? `${pullRequestLabel(verificationUrl)} verification` : `${group.artifacts.length > 1 ? `${group.artifacts.length} files · ` : ""}${formatDate(group.timestamp)}`}</span>
             </span>
           </button>
         );
@@ -1894,9 +1902,11 @@ export function ReproHistoryTable({ runs, showFixVerifications, pullRequestStatu
 export function EvidenceDetails({ group, now }: { group: EvidenceGroup; now: number }) {
   const run = group.run;
   const isFixVerification = Boolean(run?.verificationPullRequestUrl);
+  const state = run ? reproState(run.outcome, run.runnerStatus) : null;
   return (
     <dl className={cn(
-      "grid gap-3 rounded-md border border-slate-200 bg-slate-50 p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
+      "grid gap-3 rounded-md border p-3 text-sm sm:grid-cols-2 xl:gap-x-5",
+      outcomeColor(state || "cancelled"),
       isFixVerification
         ? "xl:grid-cols-[1fr_1fr_1fr_1fr_2fr]"
         : "xl:grid-cols-[1fr_1fr_1fr_2fr]"
@@ -1947,11 +1957,6 @@ export function evidenceGroupLabel(group: EvidenceGroup) {
 
 export function hasFixVerifications(runs: ReproRun[]) {
   return runs.some((run) => Boolean(run.verificationPullRequestUrl));
-}
-
-function pullRequestLabel(url: string) {
-  const number = new URL(url).pathname.match(/\/pull\/(\d+)(?:\/|$)/)?.[1];
-  return number ? `PR #${number}` : "PR";
 }
 
 function CommitSha({ sha }: { sha: string }) {
@@ -3475,19 +3480,7 @@ function OutcomeBadge({
   outcome: ReproOutcome | "queued" | "starting" | "running" | "not_run" | "no_test";
   className?: string;
 }) {
-  const color = {
-    reproduced: "border-red-200 bg-red-50 text-red-800",
-    not_reproduced: "border-emerald-200 bg-emerald-50 text-emerald-800",
-    inconclusive: "border-amber-200 bg-amber-50 text-amber-800",
-    failed_to_run: "border-orange-200 bg-orange-50 text-orange-800",
-    cancelled: "border-slate-200 bg-slate-50 text-slate-700",
-    queued: "border-blue-200 bg-blue-50 text-blue-800",
-    starting: "border-cyan-200 bg-cyan-50 text-cyan-800",
-    running: "border-cyan-200 bg-cyan-50 text-cyan-800",
-    not_run: "border-sky-200 bg-sky-50 text-sky-800",
-    no_test: "border-violet-200 bg-violet-50 text-violet-800"
-  }[outcome];
-  return <Badge className={cn(color, className)}>{reproStateLabel(outcome)}</Badge>;
+  return <Badge className={cn(outcomeColor(outcome), className)}>{reproStateLabel(outcome)}</Badge>;
 }
 
 function RunningIndicator({ status, run }: { status?: ReproRunStatus; run?: ReproRun | null }) {
@@ -3512,13 +3505,6 @@ function ArtifactButton({ artifact, label, icon, iconOnly = false }: { artifact:
       {!iconOnly && label}
     </a>
   );
-}
-
-function reproState(outcome?: ReproOutcome | null, status?: ReproRunStatus | null) {
-  if (status === "queued") return "queued" as const;
-  if (status === "starting") return "starting" as const;
-  if (status === "running") return "running" as const;
-  return outcome;
 }
 
 export function queueStatusDetails(run: ReproRun, now = Date.now()) {

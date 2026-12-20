@@ -9,6 +9,9 @@ import { brokerRetireRegistered, createRegisteredSuitesProvider, directRegistere
 import { FIXTURE_INSTALLATION, FIXTURE_REPOSITORY, fakeGitHub, registeredSuitesFixture } from "./registered-suites-fixture.js";
 import type { GitHubWebhookEvent } from "./github-webhook.js";
 import { automaticPlanner, PREPARE_REUSE_MS, registeredSuitesPolicy, rememberedPrepares, suiteRepositories } from "./automatic-pr-runtime.js";
+import { confirmSuitePreflight } from "./registered-preflight.js";
+import { createPreflightReceipts } from "./preflight-receipts.js";
+import { registryDigest } from "./suite-registry.js";
 import { planningDigest } from "./suite-planning.js";
 
 // Policy contract: tenant-bound, mandatory ⊆ observed, labels with a labeled trigger, disabled template stays inert.
@@ -41,7 +44,14 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
   for (const name of readdirSync(new URL("../../../migrations/", import.meta.url)).filter(n => n.endsWith(".sql")).sort()) db.exec(readFileSync(new URL(`../../../migrations/${name}`, import.meta.url), "utf8"));
   const store = createSqliteSuiteRegistryStore(db);
   let time = f.time;
-  const provider = createRegisteredSuitesProvider({ policy, actions: directRegisteredSuiteActions(f.config, FIXTURE_INSTALLATION, registeredSuiteTarget(policy)), now: () => time });
+  const receipts = createPreflightReceipts({ workspaceId: policy.scope.workspaceId, store, now: () => time,
+    access: async () => ({ config: github.state.preflight, writer: async () => ({ status: "writer", login: "local-dev" }) }) });
+  const direct = directRegisteredSuiteActions(f.config, FIXTURE_INSTALLATION, registeredSuiteTarget(policy));
+  let oldBroker = false;
+  const provider = createRegisteredSuitesProvider({ policy, lookup: receipts.lookup, now: () => time, actions(operation, signal) {
+    if (oldBroker && operation.kind === "registered-preflight-key") throw new Error("unexpected_error");
+    return direct(operation, signal);
+  } });
   const wakes: number[] = [], models: boolean[] = [];
   let unplanned = 0, currentFails = false;
   const flow = createAutomaticPrFlow(store, { ...provider, installationId: FIXTURE_INSTALLATION, readInventory: async () => f.inventory,
@@ -50,7 +60,59 @@ async function harness(policyPatch: Partial<typeof f0.policy> = {}) {
     headSha: f.candidate, pullRequestUrl: "https://github.com/esconsulting-io/agentflow/pull/42", trigger: "ignored", reason: null, triggerSource: null, triggeredBy: "synthetic" };
   const state = () => String(db.prepare("SELECT state, reason FROM automatic_pr_work WHERE pull_request_number=42").get()?.state);
   const checks = () => github.state.checks.map(c => `${c.status}:${c.conclusion}`);
-  return { f, policy, github, db, flow, event, state, checks, wakes, models, holdPlan: (passes: number) => { unplanned = passes; }, slowCurrent: (on: boolean) => { currentFails = on; }, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
+  return { receipts, skew: () => { oldBroker = true; }, f, policy, github, db, flow, event, state, checks, wakes, models, holdPlan: (passes: number) => { unplanned = passes; }, slowCurrent: (on: boolean) => { currentFails = on; }, later: (ms: number) => { time += ms; }, close: () => { restore(); db.close(); } };
+}
+
+for (const scenario of ["match", "partial", "fork", "push", "tree", "manifest", "expired", "disabled", "drift", "parent", "old broker"]) {
+  const x = await harness();
+  try {
+    const { state } = x.github, { repository, workspaceId } = x.policy.scope;
+    const digest = await registryDigest(state.manifest);
+    if (scenario === "partial") state.preflight.eligibleChecks = ["stack-smoke"];
+    x.db.exec(`INSERT INTO tenant_memberships VALUES ('local@example.org','reviewer','today','today');
+      INSERT INTO preflight_members VALUES ('${workspaceId}','local@example.org',42)`);
+    const receipt = await x.receipts.record({ id: "local", email: "local@example.org", name: "Local", role: "reviewer" }, {
+      repository, headRepository: repository, headSha: x.f.candidate, headTreeSha: "0".repeat(40),
+      baseBranch: "main", baseSha: state.parent, mergedTreeSha: state.tree, manifestDigest: digest,
+      manifestPath: state.preflight.manifestPath, lockfileDigest: digest, toolVersions: {}, serviceVersions: {},
+      checks: state.preflight.eligibleChecks.map(name => ({ name, exitCode: 0, durationMs: 1, commandDigest: digest, logDigest: digest }))
+    });
+    if (scenario === "fork") state.pr.head.repo.id++;
+    if (scenario === "tree") state.tree = "8".repeat(40);
+    if (scenario === "parent") state.parent = "8".repeat(40);
+    if (scenario === "manifest") state.manifest += "changed";
+    if (scenario === "expired") x.later(86400001);
+    if (scenario === "disabled") state.preflight.enabled = false;
+    if (scenario === "drift") {
+      const insert = x.db.prepare(`INSERT INTO preflight_drift (workspace_id,repository,check_name,sha,pr,receipt_id,evidence)
+        VALUES (?,?,?,?,42,?,'{}')`);
+      for (const sha of ["a","b"]) insert.run(workspaceId, repository, state.preflight.eligibleChecks[0], sha.repeat(40), receipt.id);
+    }
+    if (scenario === "old broker") x.skew();
+    const event = await x.flow.onEvent(x.event, scenario === "push" ? "push" : "pull_request");
+    if (scenario === "push" || scenario === "fork") {
+      assert.equal(event.status, scenario === "push" ? "not_triggered" : "ineligible_or_superseded");
+      assert.equal(state.checks.length, 0);
+      continue;
+    }
+    await x.flow.reconcile();
+    assert.equal(state.dispatches.length, scenario === "match" ? 0 : 1, scenario);
+    if (scenario !== "match") { assert.equal(x.state(), "collecting", scenario); continue; }
+    assert.equal(x.state(), "passed");
+    assert.deepEqual(x.checks(), ["completed:success"]);
+    for (const value of [receipt.id, receipt.recordedAt, receipt.mergedTreeSha, "@local-dev", ...state.preflight.eligibleChecks])
+      assert.ok(state.checks[0].output!.summary.includes(value), value);
+    const row = x.db.prepare("SELECT * FROM suite_ci_deliveries").get()!;
+    assert.equal(row.delivery_status, "satisfied_by_receipt");
+    assert.equal(JSON.parse(String(row.preflight_json)).id, receipt.id);
+    assert.equal(row.receipt_json, null);
+    assert.equal(row.receipt_digest, null);
+    const claims = { requestId: row.request_id, policyDigest: await planningDigest(x.policy), receipt: JSON.parse(String(row.preflight_json)) };
+    const store = createSqliteSuiteRegistryStore(x.db);
+    assert.equal(await confirmSuitePreflight(store, claims), true);
+    assert.equal(await confirmSuitePreflight(store, { ...claims, receipt: { ...claims.receipt, id: crypto.randomUUID() } }), false);
+    assert.equal((await x.flow.report(42))?.canSkip, false);
+  } finally { x.close(); }
 }
 
 // Happy path: the PR is planned, its own workflow is dispatched with the PR inputs, and only a full uploaded pass turns green.

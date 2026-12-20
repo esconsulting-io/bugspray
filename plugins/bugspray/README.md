@@ -1,12 +1,13 @@
 # Bugspray plugin
 
-One install for Claude Code and Codex gives your agent four UI skills and connects the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
+One install for Claude Code and Codex gives your agent five UI skills and connects the hosted Bugspray MCP server (`https://mcp.bugspray.io/mcp`).
 
 For a new app, ask **“Set up Checkout with Acorn and its own design rules.”** The [setup-acorn-project skill](skills/setup-acorn-project/SKILL.md) connects the shared rules, a separate set for the app and Acorn change detection. It verifies and writes the project link. The workspace needs a populated `acorn-ui` set and an admin to create projects.
 
 - `build-with-blueprints`: find the published blueprint for a page and check the rendered page against it.
 - `review-ui-before-push`: review a UI change against your project's design rules before pushing.
 - `create-ui-consistency` helps turn a UI issue into a shared pattern or a reliable check that catches it next time.
+- [`preflight-before-push`](skills/preflight-before-push/SKILL.md) requires an explicit pilot request per push plus `enabled: true` in the default branch’s `.bugspray/preflight.json`. Only full runs submit receipts through Bugspray MCP. The bundled Node.js mapper supports AgentFlow v1 results and requires Git with `merge-tree --write-tree`.
 
 ## Install
 
@@ -34,7 +35,7 @@ Claude Code tracks this plugin by commit: `/plugin marketplace update bugspray` 
 
 ## Without the plugin
 
-Copy the three skill directories together into your agent's skills directory (`.agents/skills/` for Codex, `.claude/skills/` for Claude Code). `create-ui-consistency` links to the other two skills. `review-ui-before-push` links to `build-with-blueprints` and loads its probe helpers from its own directory. Recopy the directories when the skills change.
+Copy all four skill directories together into your agent's skills directory (`.agents/skills/` for Codex, `.claude/skills/` for Claude Code). `create-ui-consistency` links to the other two UI skills. `review-ui-before-push` links to `build-with-blueprints` and loads its probe helpers from its own directory. Recopy the directories when the skills change.
 
 ## Maintaining
 

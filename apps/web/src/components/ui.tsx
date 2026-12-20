@@ -95,6 +95,7 @@ export function MenuSelect({
   className?: string;
   triggerContent?: ReactNode;
   disabled?: boolean;
+  showTriggerChevron?: boolean;
   "aria-label": string;
   "data-testid"?: string;
   id?: string;

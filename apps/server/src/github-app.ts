@@ -374,12 +374,14 @@ export async function getGitHubPullRequestHead(
   const response = await githubFetch(config, `${repositoryPath(repository.fullName)}/pulls/${pullRequestNumber}`, {
     headers: { Authorization: `Bearer ${token}` }
   });
-  const result = await response.json() as { head?: { sha?: string }; html_url?: string };
+  const result = JSON.parse(await boundedGitHubText(response, 1024 * 1024)) as {
+    head?: { sha?: string; repo?: { id: number } }; base?: { repo?: { id: number } }; html_url?: string
+  };
   const headSha = result.head?.sha || "";
   if (!COMMIT_SHA_PATTERN.test(headSha) || !result.html_url) {
     throw new GitHubApiError("GitHub did not return the expected pull request head commit.");
   }
-  return { headSha, url: result.html_url };
+  return { headSha, url: result.html_url, headRepositoryId: result.head?.repo?.id, baseRepositoryId: result.base?.repo?.id };
 }
 
 /**

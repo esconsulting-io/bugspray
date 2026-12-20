@@ -31,6 +31,8 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_BROKER_PUBLIC_URL?: string;
   BUGSPRAY_BROKER_TOKEN?: string;
   BUGSPRAY_DATA_KEY: string;
+  BUGSPRAY_GITHUB_USER_CLIENT_ID?: string;
+  BUGSPRAY_GITHUB_USER_CLIENT_SECRET?: string;
   BUGSPRAY_ENFORCE_PUBLIC_ORIGIN?: string;
   BUGSPRAY_ENABLE_SURFACE_COVERAGE?: string;
   BUGSPRAY_DRAFT_RECOVERY_BLOCKS_DISCOVERY?: string;
@@ -38,6 +40,7 @@ export type BugsprayBindings = import("./fix-agent.js").FixAgentEnvironment & {
   BUGSPRAY_RELEASE_SHA?: string;
   BUGSPRAY_SUSPENDED?: string;
   BUGSPRAY_TENANT_ID: string;
+  BUGSPRAY_PREFLIGHT_AUDIENCE?: string;
   BUGSPRAY_TENANT_NAME: string;
   CF_ACCESS_CLIENT_ID?: string;
   CF_ACCESS_CLIENT_SECRET?: string;

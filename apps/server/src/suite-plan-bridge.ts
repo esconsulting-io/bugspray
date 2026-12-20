@@ -1,3 +1,4 @@
+import { withProviderDeadline } from "./provider-deadline.js";
 import { z } from "zod";
 import { registryScopeSchema, type RegistryBinding, type SuiteInventory } from "../../shared/suite-registry.js";
 import { saveSuitePlanSchema, suitePlanApprovalSchema, type SuitePlanApproval, SUITE_PLAN_MAX_BYTES } from "../../shared/suite-plan-bridge.js";
@@ -32,11 +33,8 @@ export function createSuitePlanBridge(context: {
   const scope = registryScopeSchema.parse(context.scope), plans = createSuitePlanStore(context.store, scope);
   const now = context.now ?? Date.now;
   const blocked = (reason: string | string[]) => ({ status: "blocked" as const, blockers: typeof reason === "string" ? [reason] : reason });
-  async function bounded<T>(operation: (signal: AbortSignal) => Promise<T>) {
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
-    try { return await Promise.race([operation(controller.signal), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new Error("suite_bridge_provider_deadline")); }, 15000);
-    })]); } finally { if (timer) clearTimeout(timer); }
+  function bounded<T>(operation: (signal: AbortSignal) => Promise<T>) {
+    return withProviderDeadline(operation, () => new Error("suite_bridge_provider_deadline"));
   }
   async function currentPlan(plan: SuitePlan, pr: number) {
     const head = await bounded(signal => context.readHead(pr, signal));

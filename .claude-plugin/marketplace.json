@@ -5,13 +5,13 @@
     "url": "https://bugspray.io"
   },
   "metadata": {
-    "description": "The Bugspray plugin: UI review and blueprint skills plus the hosted Bugspray MCP server."
+    "description": "The Bugspray plugin: Preflight, UI review and blueprint skills plus the hosted Bugspray MCP server."
   },
   "plugins": [
     {
       "name": "bugspray",
       "source": "./plugins/bugspray",
-      "description": "Build and review UI against your team's Bugspray blueprints and design rules, and verify and submit reproducible bugs.",
+      "description": "Run PR preflight checks, submit receipts, review UI against blueprints and design rules, and report reproducible bugs.",
       "category": "development",
       "homepage": "https://bugspray.io"
     }
