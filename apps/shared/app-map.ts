@@ -50,9 +50,15 @@ export const appMapSharedSchema = z.strictObject({
   consumers: z.array(id).min(1).max(24)
 });
 
+/**
+ * The most regions a map may list: a bound on malformed input, not a cost. The map is read where the review runs and
+ * Bugspray only receives the targets computed from it. Equal to MAX_APP_MAP_REGIONS in the plugin's describe-ui-change.mjs.
+ */
+export const MAX_APP_MAP_REGIONS = 1000;
+
 export const appMapSchema = z.strictObject({
   version: z.literal(1),
-  regions: z.array(appMapRegionSchema).min(1).max(400),
+  regions: z.array(appMapRegionSchema).min(1).max(MAX_APP_MAP_REGIONS),
   shared: z.array(appMapSharedSchema).max(100).optional(),
   /**
    * Components significant enough that one on a changed line, in a file no region lists, is a context gap.

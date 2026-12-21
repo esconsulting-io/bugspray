@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { contextGapSchema, regionFactsSchema, regionKindSchema, reviewTargetSchema } from "./app-map.js";
+import { contextGapSchema, MAX_APP_MAP_REGIONS, regionFactsSchema, regionKindSchema, reviewTargetSchema } from "./app-map.js";
 import { componentNameSchema, packageNameSchema, releaseVersionSchema, surfaceKeySchema } from "./ui-change-detection.js";
 
 /**
@@ -147,7 +147,7 @@ export const ruleSelectionChangeSchema = z.strictObject({
   }).optional(),
   // From the repository's .bugspray/app-map.json, when it has one. Absent appMap means no map was read, so region
   // conditions are set aside; present with empty targets means the map covers none of the changed files.
-  appMap: z.strictObject({ path: changedFile, regions: z.number().int().min(0).max(400) }).optional(),
+  appMap: z.strictObject({ path: changedFile, regions: z.number().int().min(0).max(MAX_APP_MAP_REGIONS) }).optional(),
   targets: z.array(reviewTargetSchema).max(48).optional(),
   contextGaps: z.array(contextGapSchema).max(24).optional()
 });

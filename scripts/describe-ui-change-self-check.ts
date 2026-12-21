@@ -11,10 +11,10 @@ import { UI_REVIEW_PROJECT_LINK_PATH, uiReviewProjectLinkSchema, uiReviewProject
 import { designRuleManifestSchema, ruleSelectionChangeSchema, type DesignRule, type RuleSelectionChange } from "../apps/shared/design-rules.js";
 import { ACORN_DETECTION as SHARED_ACORN_DETECTION, ACORN_LINT_PACKAGE, resolveUiChangeDetection, type UiChangeDetectionResponse } from "../apps/shared/ui-change-detection.js";
 import { selectUiRulesInputSchema } from "../apps/shared/ui-review.js";
-import { DEFAULT_SIGNIFICANT_COMPONENTS } from "../apps/shared/app-map.js";
+import { DEFAULT_SIGNIFICANT_COMPONENTS, MAX_APP_MAP_REGIONS } from "../apps/shared/app-map.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
+import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, MAX_APP_MAP_REGIONS as SCRIPT_MAX_REGIONS, appMapProblem, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs");
@@ -374,6 +374,10 @@ try {
   assert.match(mismatched.stderr, /--detection is get_ui_change_detection's response for project acme, but \.bugspray\/ui-review\.json links project web\. Call get_ui_change_detection with project "web"\./);
 
   assert.deepEqual(SCRIPT_SIGNIFICANT, [...DEFAULT_SIGNIFICANT_COMPONENTS], "The plugin's significant components mirror apps/shared/app-map.ts.");
+  assert.equal(SCRIPT_MAX_REGIONS, MAX_APP_MAP_REGIONS, "The plugin's region limit mirrors apps/shared/app-map.ts.");
+  const sizedMap = (count: number) => ({ version: 1, regions: Array.from({ length: count }, (_, i) => ({ id: `r${i}`, name: `Region ${i}`, kind: "page", view: "/", files: ["src/App.vue"] })) });
+  assert.equal(appMapProblem(sizedMap(MAX_APP_MAP_REGIONS)), undefined, "a map at the region limit is valid");
+  assert.match(appMapProblem(sizedMap(MAX_APP_MAP_REGIONS + 1)) ?? "", new RegExp(`must list 1 to ${MAX_APP_MAP_REGIONS} regions`));
   // The app map: targets per region mode, consumers reached through a shared definition, context gaps for
   // significant components in unmapped files, and an invalid map treated as absent with a note.
   const appMap = {
