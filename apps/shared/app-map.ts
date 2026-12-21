@@ -61,7 +61,7 @@ export const appMapSchema = z.strictObject({
   regions: z.array(appMapRegionSchema).min(1).max(MAX_APP_MAP_REGIONS),
   shared: z.array(appMapSharedSchema).max(100).optional(),
   /**
-   * Components significant enough that one on a changed line, in a file no region lists, is a context gap.
+   * Components significant enough that one on a changed line, in a file no region or shared definition lists, is a context gap.
    * Defaults to DEFAULT_SIGNIFICANT_COMPONENTS.
    */
   significant: z.array(componentNameSchema).max(48).optional()
@@ -106,7 +106,7 @@ export const contextGapSchema = z.strictObject({
   component: componentNameSchema,
   file: repoFile,
   line: z.number().int().positive(),
-  /** What is missing, e.g. "No region in the app map lists this file." */
+  /** What is missing, e.g. "No region or shared definition in the app map lists this file." */
   missing: z.string().trim().min(1).max(200),
   /** A region that plausibly owns it (same view, a parent of the file's other regions), when evidence supports one. */
   likelyOwner: id.optional()
