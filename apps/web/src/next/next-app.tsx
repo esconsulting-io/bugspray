@@ -179,7 +179,7 @@ export default function NextApp({ user }: { user: NextUser }) {
             <main className="bugspray-next-content">
               <Routes>
                 <Route path="/next" element={<FindingsHomePage />} />
-                <Route path="/next/findings/:id" element={<FindingReviewPage canContribute={canAuthor} canMerge={!user?.role || user.role === "admin" || user.role === "owner"} />} />
+                <Route path="/next/findings/:id" element={<FindingReviewPage canContribute={canAuthor} />} />
                 <Route path="/next/products" element={<ProductsPage canAuthor={canAuthor} />} />
                 <Route path="/next/settings" element={<SettingsPage />} />
                 <Route path="/next/products/:productId" element={<ProductDetailPage canAuthor={canAuthor} />} />

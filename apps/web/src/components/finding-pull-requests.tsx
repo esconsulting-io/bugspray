@@ -63,7 +63,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
       try {
         const [result, personal] = await Promise.all([
           api<LinkedPullRequestReadiness>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-readiness`, { signal: request.signal }),
-          api<{ mergeContext: GitHubMergeContext | null; mergeResult?: GitHubMergeResult }>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-merge-context${mergeRequestId.current ? `?requestId=${encodeURIComponent(mergeRequestId.current)}` : ""}`, { signal: request.signal })
+          canMerge ? api<{ mergeContext: GitHubMergeContext | null; mergeResult?: GitHubMergeResult }>(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-merge-context${mergeRequestId.current ? `?requestId=${encodeURIComponent(mergeRequestId.current)}` : ""}`, { signal: request.signal }) : { mergeContext: null, mergeResult: undefined }
         ]);
         if (request.signal.aborted || interacting.current || pending.current) return;
         if (personal.mergeContext && personal.mergeContext.headSha !== result.headSha) throw new Error("The PR changed while checking status. Retrying automatically.");
@@ -106,19 +106,28 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
       document.removeEventListener("visibilitychange", visibilityChanged);
       window.removeEventListener("focus", resume);
     };
-  }, [run.id, paused, refreshVersion]);
+  }, [run.id, paused, refreshVersion, canMerge]);
 
   function refreshAfterAction() {
     fastUntil.current = Date.now() + 60_000;
     setRefreshVersion(version => version + 1);
   }
 
+  async function connectGitHub() {
+    const connection = await api<{ url: string }>("/api/github-review/connect", { method: "POST", body: JSON.stringify({ returnTo: window.location.pathname }) });
+    if (mounted.current) window.location.assign(connection.url);
+  }
+
   async function changePrState(state: EditableGitHubPrState) {
     if (pending.current || statusError || !readiness || !identity || readiness.pullRequestState === "merged") return;
     pending.current = true; setBusy(true); setError("");
     try {
+      if (!mergeContext) {
+        await connectGitHub();
+        return;
+      }
       await api(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-state`, { method: "POST", body: JSON.stringify({
-        expectedHeadSha: readiness.headSha, expectedPullRequestUrl: identity.url, expectedState: readiness.pullRequestState, state
+        expectedHeadSha: readiness.headSha, expectedPullRequestUrl: identity.url, expectedState: readiness.pullRequestState, state, reviewer: mergeContext.login
       }) });
     } catch (failure) {
       if (mounted.current) setError(errorMessage(failure));
@@ -137,8 +146,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     setError("");
     try {
       if (!mergeContext) {
-        const connection = await api<{ url: string }>("/api/github-review/connect", { method: "POST", body: JSON.stringify({ returnTo: window.location.pathname }) });
-        if (mounted.current) window.location.assign(connection.url);
+        await connectGitHub();
         return;
       }
       const result = await api<{ mergeResult: GitHubMergeResult }>(`/api/repro-runs/${encodeURIComponent(run.id)}/merge-pull-request`, {
@@ -184,7 +192,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
 
   const current = statusError ? null : readiness;
   const mergeTone: PrStatusTone = !current || ["draft", "closed", "checking"].includes(current.state) ? "gray" : current.state === "merged" ? "purple" : current.state === "conflicts" ? "red" : current.canMerge ? "green" : "amber";
-  const mergeDetail = statusError ? "Status unavailable. Retrying automatically." : !mergeContext ? "Connect your GitHub account to merge with your permissions." : mergeContext.reason ?? `${stateLabel}. ${reviewMessage}`;
+  const mergeDetail = !canMerge ? stateLabel : statusError ? "Status unavailable. Retrying automatically." : !mergeContext ? "Connect your GitHub account to merge with your permissions." : mergeContext.reason ?? `${stateLabel}. ${reviewMessage}`;
   const review = reviewStatus(current?.reviewDecision);
   return <div className="min-w-0 space-y-2 text-sm" data-testid="linked-pr-controls">
     <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
@@ -195,7 +203,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     <PrDiff diff={current?.diff ?? null} url={identity?.url ?? url} />
     <PrChecks checks={current?.checks ?? null} details={current?.checkDetails ?? null} url={identity?.url ?? url} />
     <PrStatusHint content={current?.canMerge ? null : mergeDetail}>
-      {identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)} ${mergeTone === "green" ? "enabled:cursor-pointer enabled:hover:!border-emerald-400 enabled:hover:!bg-emerald-100 enabled:hover:!text-emerald-800 transition-colors" : ""}`} data-testid="merge-linked-pr" disabled={(!!mergeContext && !readiness.canMerge) || !!statusError || busy || !!mergeRequestId.current} onClick={openConfirmation}>
+      {canMerge && identity && readiness && !["merged", "closed", "draft"].includes(readiness.state) ? <Button variant="secondary" labelClassName="inline-flex items-center gap-1" className={`!h-6 !min-h-6 !rounded-full !px-2 !py-0 !text-xs ${prStatusClass(mergeTone)} ${mergeTone === "green" ? "enabled:cursor-pointer enabled:hover:!border-emerald-400 enabled:hover:!bg-emerald-100 enabled:hover:!text-emerald-800 transition-colors" : ""}`} data-testid="merge-linked-pr" disabled={(!!mergeContext && !readiness.canMerge) || !!statusError || busy || !!mergeRequestId.current} onClick={openConfirmation}>
         <PrMergeIcon tone={mergeTone} />Merge
       </Button> : <span tabIndex={0} className={prStatusClass(mergeTone)}><PrMergeIcon tone={mergeTone} />Merge</span>}
     </PrStatusHint>

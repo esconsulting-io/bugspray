@@ -1,4 +1,4 @@
-import { githubPullRequestIdentity, type EditableGitHubPrState, type GitHubPrStateChange } from "../../shared/github-pull-request.js";
+import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
 import type { LinkedPullRequestReadiness, PullRequestChecks, PullRequestCheckDetails, PullRequestDiff } from "../../shared/types.js";
 import { z } from "zod";
 import { DEFAULT_CHANGED_FILE_RULES } from "./changed-file-taxonomy.js";
@@ -292,44 +292,6 @@ async function linkedPullRequestClient(config: GitHubAppConfig, installationId: 
   return { client, details, repository };
 }
 
-/** Change GitHub's PR stage with the installation's permissions, refusing moved targets and merged PRs. */
-export async function setLinkedPullRequestState(config: GitHubAppConfig, installationId: number, url: string, candidate: string,
-  { expectedState, state: desiredState }: GitHubPrStateChange): Promise<{ state: EditableGitHubPrState }> {
-  let linked: Awaited<ReturnType<typeof linkedPullRequestClient>>;
-  try { linked = await linkedPullRequestClient(config, installationId, url, { pull_requests: "write" }); }
-  catch (error) {
-    if ([403, 422].includes(Number((error as { httpStatus?: number }).httpStatus))) fail("manual_state_permission_missing");
-    throw error;
-  }
-  const { client, details } = linked;
-  const stage = (pr: z.infer<typeof prSchema>) => pr.merged ? "merged" : pr.state === "closed" ? "closed" : pr.draft ? "draft" : "open";
-  if (details.merged) fail("manual_state_merged");
-  if (details.head.sha !== candidate) fail("auto_merge_head_moved");
-  let current = stage(details);
-  if (current === desiredState) return { state: desiredState };
-  if (current !== expectedState) fail("manual_state_changed");
-  const number = details.number;
-  async function change(mutation: "closePullRequest" | "reopenPullRequest" | "convertPullRequestToDraft" | "markPullRequestReadyForReview") {
-    const latest = prSchema.parse(await client.json(`/pulls/${number}`));
-    if (latest.merged) fail("manual_state_merged");
-    if (latest.head.sha !== candidate) fail("auto_merge_head_moved");
-    if (stage(latest) !== current) fail("manual_state_changed");
-    const result = await client.graphql(`mutation($id: ID!) { change: ${mutation}(input: { pullRequestId: $id }) { pullRequest { id state isDraft headRefOid } } }`, { id: details.node_id });
-    if (result.status === 401 || result.status === 403 || result.errors.some(error => error.type === "FORBIDDEN")) fail("manual_state_permission_missing");
-    if (result.status !== 200 || result.errors.length) fail("manual_state_rejected");
-    const parsed = z.object({ change: z.object({ pullRequest: z.object({ id: z.literal(details.node_id), state: z.enum(["OPEN", "CLOSED", "MERGED"]), isDraft: z.boolean(), headRefOid: z.literal(candidate) }) }) }).safeParse(result.data);
-    if (!parsed.success) fail("manual_state_changed");
-    const pr = parsed.data!.change.pullRequest;
-    if (pr.state === "MERGED") fail("manual_state_merged");
-    current = pr.state === "CLOSED" ? "closed" : pr.isDraft ? "draft" : "open";
-  }
-  // Reopening preserves the old draft flag; a second operation may be needed. Callers refresh even on failure.
-  if (current === "closed" && desiredState !== "closed") await change("reopenPullRequest");
-  if (current !== desiredState) await change(desiredState === "closed" ? "closePullRequest" : desiredState === "draft" ? "convertPullRequestToDraft" : "markPullRequestReadyForReview");
-  if (current !== desiredState) fail("manual_state_changed");
-  return { state: desiredState };
-}
-
 const count = z.number().int().nonnegative();
 const stateCounts = z.array(z.object({ state: z.string(), count })).nullable();
 const checkContextSchema = z.discriminatedUnion("__typename", [
@@ -466,20 +428,4 @@ export async function linkedPullRequestReadiness(config: GitHubAppConfig, instal
   result.canUpdate = result.state === "behind" && details.head.repo?.id === details.base.repo.id;
   result.canMerge = result.state === "ready" && !["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(node.reviewDecision ?? "");
   return result;
-}
-
-/** Queue GitHub's merge of the base into the PR branch. Acceptance is asynchronous, never a completed update. */
-export async function updateLinkedPullRequestBranch(config: GitHubAppConfig, installationId: number, url: string, expectedHeadSha: string) {
-  if (!sha.safeParse(expectedHeadSha).success) fail("manual_merge_invalid_link");
-  const { client, details } = await linkedPullRequestClient(config, installationId, url, { contents: "write", pull_requests: "write" });
-  if (details.head.sha !== expectedHeadSha) fail("auto_merge_head_moved");
-  if (details.state !== "open" || details.merged) fail("auto_merge_pr_not_open");
-  // The scoped token cannot write a fork's contents. Do not broaden the installation token to do so.
-  if (details.head.repo?.id !== details.base.repo.id) fail("manual_update_fork");
-  if (await mergeableState(client, details.number, expectedHeadSha) !== "behind") fail("manual_update_not_behind");
-  const { status } = await client.rest(`/pulls/${details.number}/update-branch`, {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_head_sha: expectedHeadSha })
-  });
-  if (status === 202) return { status: "updating" as const };
-  return fail(status === 401 || status === 403 ? AUTO_MERGE_PERMISSION_MISSING : status === 422 ? "manual_update_rejected" : `manual_update_http_${status}`);
 }

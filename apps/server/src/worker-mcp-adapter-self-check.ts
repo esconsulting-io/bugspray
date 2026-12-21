@@ -1854,6 +1854,45 @@ const mcpLogin = await fetch(`http://127.0.0.1:${workerAddress.port}/api/session
 });
 assert.equal(mcpLogin.status, 200, await mcpLogin.text());
 const mcpCookie = String(mcpLogin.headers.getSetCookie()[0]).split(";")[0];
+
+// Personal GitHub setup errors must survive the broker hop as actionable client errors.
+const personalGitHubKey = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }).publicKey.export({ format: "jwk" });
+let personalGitHubStatus = 409;
+const personalGitHubError = "Personal GitHub authorization is not configured for this deployment.";
+Object.assign(bindings, {
+  BUGSPRAY_BROKER_PUBLIC_URL: "https://integrations.example.com",
+  BUGSPRAY_BROKER_PUBLIC_JWK: JSON.stringify({ ...personalGitHubKey, alg: "ES256", use: "sig" }),
+  BUGSPRAY_BROKER_TOKEN: "personal-github-broker-token-at-least-32-characters",
+  INTEGRATION_BROKER: { async fetch(request: Request) {
+    assert.equal(new URL(request.url).pathname, "/internal/github/user-review");
+    assert.equal(request.headers.get("X-Bugspray-Tenant"), bindings.BUGSPRAY_TENANT_ID);
+    assert.deepEqual(await request.json(), { operation: { kind: "config" } });
+    return Response.json(personalGitHubStatus === 200 ? { clientId: "github-user-client" } : { error: personalGitHubError }, { status: personalGitHubStatus });
+  } }
+});
+try {
+  for (const status of [409, 403, 500, 200]) {
+    personalGitHubStatus = status;
+    const response: Response = await fetch(`http://127.0.0.1:${workerAddress.port}/api/github-review/connect`, {
+      method: "POST", headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, Cookie: mcpCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ returnTo: "/findings/482" })
+    });
+    const body = await response.json() as { error?: string; url?: string };
+    assert.equal(response.status, status === 500 ? 502 : status);
+    if (status === 200) {
+      const authorize = new URL(body.url!);
+      assert.equal(authorize.origin, "https://github.com");
+      assert.equal(authorize.searchParams.get("client_id"), "github-user-client");
+      assert.equal(authorize.searchParams.get("redirect_uri"), `${bindings.QA_SUITE_PUBLIC_URL}/api/github-review/callback`);
+      assert.match(response.headers.get("set-cookie")!, /bugspray_github_review_flow=/);
+    } else assert.equal(body.error, status === 500 ? "Bugspray could not complete the request." : personalGitHubError);
+  }
+} finally {
+  delete bindings.BUGSPRAY_BROKER_PUBLIC_URL;
+  delete bindings.BUGSPRAY_BROKER_PUBLIC_JWK;
+  delete bindings.BUGSPRAY_BROKER_TOKEN;
+  delete bindings.INTEGRATION_BROKER;
+}
 const mcpActivityList = await fetch(`http://127.0.0.1:${workerAddress.port}/api/mcp-activity`, {
   headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, Cookie: mcpCookie }
 });

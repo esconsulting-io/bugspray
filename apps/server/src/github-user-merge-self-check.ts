@@ -64,7 +64,7 @@ test("personal merge distinguishes pending, queued, failed and merged results wi
   assert.equal(queued.mergeContext?.canMerge, false); assert.equal(queued.mergeResult?.status, "enqueued");
   assert.equal(fake.writes.length, 1);
 });
-for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: personal merge authorization is independent of workspace role and linked verification SHA`, async () => {
+for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: personal merges require a writing role and bind the current PR`, async () => {
   const db = new DatabaseSync(":memory:");
   db.exec(`CREATE TABLE findings(id TEXT, archived_at TEXT); CREATE TABLE repro_runs(id TEXT, finding_id TEXT, verification_pull_request_url TEXT); CREATE TABLE settings(id INTEGER, github_installation_id INTEGER); CREATE TABLE audit_events(id TEXT, actor TEXT, action TEXT, target TEXT, status INTEGER, created_at TEXT);
     INSERT INTO findings VALUES('f',NULL); INSERT INTO repro_runs VALUES('r','f','${url}'); INSERT INTO settings VALUES(1,77);`);
@@ -85,9 +85,10 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: personal merg
   const post = (body = input, authorized = true) => fetch(endpoint, { method: "POST", headers: { "Content-Type":"application/json", ...(authorized ? { Cookie:cookie } : {}) }, body:JSON.stringify(body) });
   try {
     for (const value of ["read_only", "reviewer", "admin", "owner"] as const) {
-      role = value; assert.equal(tenantRoleAllowsRequest(value, "POST", "/api/repro-runs/r/merge-pull-request"), true);
-      assert.equal((await post()).status, 200);
+      role = value; assert.equal(tenantRoleAllowsRequest(value, "POST", "/api/repro-runs/r/merge-pull-request"), value !== "read_only");
+      assert.equal((await post()).status, value === "read_only" ? 403 : 200);
     }
+    assert.equal(calls, 3);
     const validCalls = calls;
     service = true; assert.equal((await post()).status, 403); service = false;
     actor = "someone-else"; assert.equal((await post()).status, 409); actor = "alex";

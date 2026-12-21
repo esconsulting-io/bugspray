@@ -74,7 +74,12 @@ try {
 
   const defaults = run([]);
   assert.equal(defaults.status, 0, defaults.stderr);
-  assert.deepEqual(defaults.written, brokerSecretNames, "Default behavior writes every broker secret in order");
+  const standard = [brokerSigningSecretName, ...brokerPromptedSecretNames];
+  assert.deepEqual(defaults.written, standard);
+  const oauth = run(["--", "--personal-github-only"]);
+  assert.equal(oauth.status, 0, oauth.stderr);
+  assert.deepEqual(oauth.written, ["BUGSPRAY_GITHUB_USER_CLIENT_ID", "BUGSPRAY_GITHUB_USER_CLIENT_SECRET"]);
+  assert.ok(oauth.written.every(name => !defaults.written.includes(name)));
 
   const external = [
     "BUGSPRAY_SLACK_CLIENT_ID",
@@ -86,13 +91,18 @@ try {
   ];
   const managed = run(["--", "--externally-managed", external.join(",")]);
   assert.equal(managed.status, 0, managed.stderr);
-  assert.deepEqual(managed.written, brokerSecretNames.filter((name) => !external.includes(name)));
+  assert.deepEqual(managed.written, standard.filter((name) => !external.includes(name)));
   for (const name of external) assert.match(managed.stdout, new RegExp(`Skipping externally managed ${name}\\.`));
   for (const name of external) assert.doesNotMatch(managed.stdout, new RegExp(`Enter ${name} `));
 
   const allExternal = run([`--externally-managed=${brokerSecretNames.join(",")}`]);
   assert.equal(allExternal.status, 0, allExternal.stderr);
   assert.deepEqual(allExternal.written, []);
+
+  const personal = run(["--personal-github-only", "--externally-managed", "BUGSPRAY_GITHUB_USER_CLIENT_ID,BUGSPRAY_GITHUB_USER_CLIENT_SECRET"]);
+  assert.equal(personal.status, 0, personal.stderr);
+  assert.ok(!personal.written.includes("BUGSPRAY_GITHUB_USER_CLIENT_ID"));
+  assert.ok(!personal.written.includes("BUGSPRAY_GITHUB_USER_CLIENT_SECRET"));
 
   const unknown = run(["--externally-managed", `${brokerPromptedSecretNames[0]},BUGSPRAY_SLACK_CLIENT_SECRT`]);
   assert.notEqual(unknown.status, 0);
