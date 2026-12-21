@@ -193,6 +193,8 @@ function readJson(file) {
 }
 
 export const APP_MAP_PATH = ".bugspray/app-map.json";
+/** Equal to MAX_APP_MAP_REGIONS in apps/shared/app-map.ts. */
+export const MAX_APP_MAP_REGIONS = 1000;
 /** Equal to DEFAULT_SIGNIFICANT_COMPONENTS in apps/shared/app-map.ts. */
 export const DEFAULT_SIGNIFICANT_COMPONENTS = ["Table", "DataTable", "Tabs", "Drawer", "Dialog", "FilterBar", "FilterSet", "Form", "ConfigurationForm", "Collection"];
 const MAP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -223,7 +225,7 @@ export function readAppMap(root) {
 export function appMapProblem(map) {
   if (typeof map !== "object" || map === null || Array.isArray(map)) return "The app map must be a JSON object.";
   if (map.version !== 1) return `Set "version": 1 (found ${JSON.stringify(map.version)}).`;
-  if (!Array.isArray(map.regions) || !map.regions.length || map.regions.length > 400) return "\"regions\" must list 1 to 400 regions.";
+  if (!Array.isArray(map.regions) || !map.regions.length || map.regions.length > MAX_APP_MAP_REGIONS) return `"regions" must list 1 to ${MAX_APP_MAP_REGIONS} regions.`;
   const files = (list, max) => Array.isArray(list) && list.length >= 1 && list.length <= max
     && list.every(file => typeof file === "string" && file.length && file.length <= 300 && !file.startsWith("/") && !file.split("/").includes(".."));
   const facts = value => value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value)
