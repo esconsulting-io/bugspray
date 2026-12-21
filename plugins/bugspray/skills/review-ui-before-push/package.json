@@ -1,0 +1,39 @@
+{
+  "name": "@esconsulting-io/bugspray-ui-review",
+  "version": "0.5.0",
+  "description": "Bugspray's UI review helpers for a repository's own tests: the canonical Playwright probes and capture Bugspray verifies against, and the change and app map description the review skill sends.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/esconsulting-io/bugspray.git",
+    "directory": "plugins/bugspray/skills/review-ui-before-push"
+  },
+  "exports": {
+    "./probes": {
+      "types": "./probes/bugspray-probes.d.mts",
+      "default": "./probes/bugspray-probes.mjs"
+    },
+    "./describe-ui-change": "./scripts/describe-ui-change.mjs"
+  },
+  "files": [
+    "probes/bugspray-probes.mjs",
+    "probes/bugspray-probes.d.mts",
+    "scripts/describe-ui-change.mjs",
+    "SKILL.md"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.40"
+  },
+  "peerDependenciesMeta": {
+    "@playwright/test": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
+}

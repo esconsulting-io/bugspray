@@ -36,6 +36,10 @@ To use the workflow without the plugin, copy the `review-ui-before-push` and `bu
 
 A copy does not update itself. Recopy both directories from Bugspray's `main` when the skills change.
 
+## Use the helpers in your own tests
+
+A repository's own tests import the helpers from the `@esconsulting-io/bugspray-ui-review` package on GitHub Packages, never from a copy of this directory. It ships this skill's files at the plugin's version: `@esconsulting-io/bugspray-ui-review/probes` (the canonical probes and capture, the same helpers Bugspray verifies against) and `@esconsulting-io/bugspray-ui-review/describe-ui-change` (the change description and app map checks, such as `appMapProblem` and `describeContext`). Pin a version and update it like any other dependency.
+
 ## Connect your repo to UI review
 
 1. For a new Acorn app, use [setup-acorn-project](../setup-acorn-project/SKILL.md). For custom setup, use Bugspray Settings → UI review.

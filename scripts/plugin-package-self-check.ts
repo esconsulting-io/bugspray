@@ -60,4 +60,21 @@ for (const file of markdownFiles) {
 }
 assert.deepEqual(broken, [], `skill links must resolve inside the plugin:\n${broken.join("\n")}`);
 
-console.log(`plugin package ok: Codex version ${codex.version}, ${readdirSync(skillsDir).length} skills, ${markdownFiles.length} markdown files checked`);
+// The review skill's helpers are also published as an npm package, so a repository's tests import them at a pinned
+// version instead of copying the skill. It ships the plugin's own files and carries the plugin's version.
+const reviewDir = "plugins/bugspray/skills/review-ui-before-push";
+const reviewPackage = readJson(`${reviewDir}/package.json`);
+assert.equal(reviewPackage.name, "@esconsulting-io/bugspray-ui-review");
+assert.equal(reviewPackage.version, codex.version, "the review helpers package carries the Codex plugin version; bump both together");
+assert.equal(reviewPackage.publishConfig?.registry, "https://npm.pkg.github.com");
+const exportTargets = Object.values(reviewPackage.exports as Record<string, string | Record<string, string>>)
+  .flatMap((target) => typeof target === "string" ? [target] : Object.values(target))
+  .map((target) => target.replace(/^\.\//, ""));
+for (const file of [...exportTargets, ...reviewPackage.files]) {
+  assert.ok(existsSync(path.join(root, reviewDir, file)), `${reviewDir}/${file} exists`);
+}
+for (const target of exportTargets) {
+  assert.ok(reviewPackage.files.includes(target), `the review helpers package ships ${target}, which it exports`);
+}
+
+console.log(`plugin package ok: Codex version ${codex.version}, ${readdirSync(skillsDir).length} skills, ${markdownFiles.length} markdown files checked, ${reviewPackage.name} ${reviewPackage.version}`);
