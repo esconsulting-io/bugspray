@@ -1,0 +1,57 @@
+name: Publish UI review helpers
+# Publishes plugins/bugspray/skills/review-ui-before-push as @esconsulting-io/bugspray-ui-review to GitHub
+# Packages, so repositories' tests import the probes and change description at a pinned version instead of
+# copying the skill. A version is published once: bump it together with the Codex plugin version
+# (scripts/plugin-package-self-check.ts enforces that) and merge to main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - plugins/bugspray/skills/review-ui-before-push/**
+      - plugins/bugspray/.codex-plugin/plugin.json
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: ui-review-package
+  cancel-in-progress: false
+jobs:
+  publish:
+    name: Publish @esconsulting-io/bugspray-ui-review
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.0.10
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '22.19.0'
+          cache: pnpm
+          registry-url: 'https://npm.pkg.github.com'
+          scope: '@esconsulting-io'
+      - run: pnpm install --frozen-lockfile
+      - name: Check the package and the generated probes
+        run: |
+          pnpm exec tsx scripts/plugin-package-self-check.ts
+          pnpm exec tsx scripts/build-plugin-probes.ts --check
+      - name: Publish this version unless it already exists
+        working-directory: plugins/bugspray/skills/review-ui-before-push
+        run: |
+          name=$(node -p "require('./package.json').name")
+          version=$(node -p "require('./package.json').version")
+          if output=$(npm view "$name@$version" version 2>&1); then
+            echo "$name@$version is already published; nothing to do."
+            exit 0
+          fi
+          if ! grep -q E404 <<<"$output"; then
+            echo "Could not check $name@$version on GitHub Packages:" >&2
+            echo "$output" >&2
+            exit 1
+          fi
+          pnpm publish --no-git-checks
+          echo "Published $name@$version."
