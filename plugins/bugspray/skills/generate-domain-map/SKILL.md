@@ -10,7 +10,7 @@ A domain map says what an app's objects are, which of their fields matter most a
 The map is owned by the app and has two parts with separate jobs:
 
 - **The JSON is the single source** for everything structured, such as `src/lib/domain-map.json`. Code reads it. Edit it for any change to an object, field, value or relationship.
-- **The Markdown holds only prose**, such as `docs/domain-map.md`: how to read the map and build tables and panels from it, the placement rules, terms that get confused, and the owner's dated decisions. It has no field tables, is not generated from the JSON, and changes only when a rule or decision changes.
+- **The Markdown holds only prose**, such as `docs/domain-map.md`: how to read the map and build tables and panels from it, the placement rules and terms that get confused. It states what is true now: no field tables, no decision log, and it is not generated from the JSON. It changes only when a rule changes.
 
 Keep both in the app's repository. Acorn and Bugspray read the map as evidence for a review; never copy it into a rule set, a blueprint or a prompt.
 
@@ -30,7 +30,7 @@ Keep both in the app's repository. Acorn and Bugspray read the map as evidence f
 ## Build or update the map
 
 1. **Gather the objects from the sources.** Read the database migrations or schema, the frontend types, the existing table column definitions, the design waterfall briefs and the rendered panels. An object is something with its own identity that people find, open or act on. Note each field's source, and the formats and labels already in use. Where an existing table differs from what the map says, record it in that object's **Today** note rather than silently matching the code or the map.
-2. **Ask the owner what the sources leave open.** Object boundaries (one object with a kind, or two objects), cardinality (one or many, required or optional) and whether a stored field is shown are the owner's decisions. Ask them, grouped, instead of guessing. Record each answer as a numbered, dated entry under **Decisions** in the Markdown, and apply it in the JSON.
+2. **Ask the owner what the sources leave open.** Object boundaries (one object with a kind, or two objects), cardinality (one or many, required or optional) and whether a stored field is shown are the owner's decisions. Ask them, grouped, instead of guessing. Write each answer as what is true now: a fact in the JSON (such as a relationship's cardinality or a field that is never shown) or, when it applies to every object, a rule in the Markdown. Never keep a decisions list, dates or "owner decided" notes; git history records who decided what.
 3. **Rank the fields.** Rank 0 is the identity. Lower ranks matter more. Rank sets the order of both table columns and InformationList rows; ranks run 0, 1, 2… with no gaps or ties.
 4. **Place each field.** Placement says where a field goes in a collection table and is separate from rank: a high-ranked field can sit in the identity cell instead of a column.
 
@@ -66,7 +66,7 @@ Add focused tests for the helpers on the piloted object: column order and priori
 
 ## Report
 
-Report the objects added or changed in the JSON, the decisions recorded and the questions still open for the owner, any **Today** gaps left, any object still without a fitting icon, and the test result.
+Report the objects added or changed in the JSON, the owner's answers applied and the questions still open for the owner, any **Today** gaps left, any object still without a fitting icon, and the test result.
 
 ## Worked example
 
