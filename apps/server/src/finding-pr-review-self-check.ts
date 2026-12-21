@@ -40,7 +40,7 @@ test("personal OAuth binds encrypted cookies, CSRF state and reviewer to the Bug
     const foreignResponse = await fetch(base+"/api/repro-runs/r/review-pull-request",{method:"POST",headers:{Cookie:`bugspray_github_reviewer=${foreign}`,"Content-Type":"application/json"},body:JSON.stringify({expectedHeadSha:sha,reviewer:"alex-github",expectedPullRequestUrl:"https://github.com/northstar/portal/pull/1"})});
     assert.equal(foreignResponse.status,409);
     const disconnected=await fetch(base+"/api/github-review/session");assert.deepEqual(await disconnected.json(),{login:null});
-    role="reviewer";assert.equal((await approve()).status,403);role="admin";
+    role="read_only";assert.equal((await approve()).status,403);role="reviewer";
     actor="other";assert.equal((await approve()).status,409);actor="alex";
     assert.equal((await approve("wrong-user")).status,409);assert.equal(approvals,0);
     db.exec("UPDATE repro_runs SET verification_pull_request_url='https://github.com/northstar/portal/pull/2'");

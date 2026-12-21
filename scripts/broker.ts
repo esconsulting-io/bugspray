@@ -10,7 +10,7 @@ import { exportJWK, generateKeyPair } from "jose";
 import { z } from "zod";
 import { automaticPrTenantSchema } from "../apps/shared/registered-suites.js";
 import { encryptBackupBytes, parseBackupKey } from "./backup-crypto.js";
-import { brokerPromptedSecretNames, brokerSigningSecretName, parseExternallyManagedSecrets } from "./broker-secrets.js";
+import { personalGitHubSecretNames, brokerPromptedSecretNames, brokerSigningSecretName, parseExternallyManagedSecrets } from "./broker-secrets.js";
 import { cleanSensitiveEnvironment as cleanBrokerEnvironment } from "./sensitive-environment.js";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -158,15 +158,16 @@ function provision() {
 }
 
 function configureSecrets(args: string[]) {
-  const externallyManaged = parseExternallyManagedSecrets(args);
+  const personalOnly = args.includes("--personal-github-only");
+  const externallyManaged = parseExternallyManagedSecrets(args.filter(arg => arg !== "--personal-github-only"));
   const config = renderConfig(readManifest(true));
-  if (externallyManaged.has(brokerSigningSecretName)) {
+  if (!personalOnly && externallyManaged.has(brokerSigningSecretName)) {
     console.log(`Skipping externally managed ${brokerSigningSecretName}.`);
-  } else {
+  } else if (!personalOnly) {
     const privateJwk = readFileSync(privateKeyFile, "utf8").trim();
     putWranglerSecret(root, childEnvironment(), config, brokerSigningSecretName, privateJwk);
   }
-  for (const name of brokerPromptedSecretNames) {
+  for (const name of personalOnly ? personalGitHubSecretNames : brokerPromptedSecretNames) {
     if (externallyManaged.has(name)) {
       console.log(`Skipping externally managed ${name}.`);
       continue;

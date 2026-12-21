@@ -523,7 +523,7 @@ test("PR status menu changes stage, preserves errors and refreshes partial chang
     await page.route("**/pull-request-state", route => {
       const body = route.request().postDataJSON(); writes++;
       assert.equal(body.expectedHeadSha,sha); assert.equal(body.expectedPullRequestUrl,"https://github.com/northstar-labs/portal/pull/1");
-      assert.equal(body.expectedState,status.pullRequestState);
+      assert.equal(body.expectedState,status.pullRequestState); assert.equal(body.reviewer, "alex-github");
       const state = body.state;
       if(refuse) {status={...ready,pullRequestState:"open"};return route.fulfill({status:403,json:{error:"GitHub refused the status change."}});}
       status={...ready,pullRequestState:state,state:state==="open"?"ready":state,canMerge:state==="open"};
@@ -573,7 +573,7 @@ test("personal merge confirms the current head, repository method and explicit o
       queued=false; completed=false;
       await page.goto(`${base}/${view}/1`);
       await expect(page.getByTestId("merge-linked-pr")).toBeEnabled();
-      await expect(page.getByTestId("review-linked-pr")).toHaveCount(0);
+      await expect(page.getByTestId("review-linked-pr")).toBeVisible();
       for (const outcome of ["failed","enqueued"]) {
         await page.getByTestId("merge-linked-pr").click();
         const dialog=page.getByRole("dialog");
@@ -593,5 +593,44 @@ test("personal merge confirms the current head, repository method and explicit o
         await expect(page.getByText("Merged",{exact:true})).toHaveCount(0);
       }
     }
+  });
+});
+
+test("read-only members see PR metadata without personal authorization or manual actions", async () => {
+  await withFindingPrPage(async (page, base) => {
+    let personal = 0;
+    await page.route("**/api/session", route => route.fulfill({ json: { authenticated: true, accessControl: true, authMode: "cloudflare-access", user: { email: "reader@example.invalid", role: "read_only" } } }));
+    await page.route("**/pull-request-readiness", route => route.fulfill({ json: ready }));
+    await page.route("**/pull-request-merge-context*", route => { personal++; return route.fulfill({ json: { mergeContext: null } }); });
+    for (const view of ["findings", "next/findings"]) {
+      await page.goto(`${base}/${view}/1`);
+      await expect(page.getByTestId("linked-pr-state")).toHaveText("Open");
+      await expect(page.getByTestId("merge-linked-pr")).toHaveCount(0);
+      await expect(page.getByTestId("review-linked-pr")).toHaveCount(0);
+      await expect(page.getByLabel("Change pull request status")).toHaveCount(0);
+    }
+    assert.equal(personal, 0);
+  });
+});
+
+test("reopening a PR without a personal session starts OAuth and never writes as the installation", async () => {
+  await withFindingPrPage(async (page, base) => {
+    let writes = 0;
+    const message = "Personal GitHub authorization is not configured for this deployment.";
+    await page.route("**/pull-request-readiness", route => route.fulfill({ json: { ...ready, state: "closed", pullRequestState: "closed", canMerge: false } }));
+    await page.route("**/pull-request-merge-context*", route => route.fulfill({ json: { mergeContext: null } }));
+    await page.route("**/pull-request-state", route => { writes++; return route.abort(); });
+    await page.route("**/api/github-review/connect", route => {
+      assert.equal(route.request().postDataJSON().returnTo, new URL(page.url()).pathname);
+      return route.fulfill({ status: 409, json: { error: message } });
+    });
+    for (const view of ["findings", "next/findings"]) {
+      await page.goto(`${base}/${view}/1`);
+      await page.getByRole("button", { name: /Change pull request status/ }).click();
+      await page.getByRole("option", { name: "Open", exact: true }).click();
+      await expect(page.getByRole("alert")).toContainText(message);
+      await expect(page.getByTestId("linked-pr-state")).toHaveText("Closed");
+    }
+    assert.equal(writes, 0);
   });
 });

@@ -6,7 +6,11 @@ import { test } from "node:test";
 import { githubPullRequestIdentity } from "../../shared/github-pull-request.js";
 import express from "express";
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
-import { setLinkedPullRequestState, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
+import { githubUserReview } from "./github-user-review.js";
+import { encryptJson } from "./cloudflare-storage.js";
+import { registerFindingPrReviewRoutes } from "./finding-pr-review.js";
+import type { GitHubPrStateChange } from "../../shared/github-pull-request.js";
+import { linkedPullRequestReadiness } from "./merge-risk-merge.js";
 import { fakeMergeGitHub } from "./merge-risk-merge-fixture.js";
 import { MERGE_RISK_CANDIDATE as sha, MERGE_RISK_INSTALLATION as installation, MERGE_RISK_REPOSITORY as repository, mergeRiskAppConfig } from "./merge-risk-fixture.js";
 import { tenantRoleAllowsRequest } from "./tenant-authorization.js";
@@ -24,63 +28,47 @@ for (const adapter of ["sqlite", "d1"] as const) test(`${adapter}: persisted lin
     INSERT INTO findings VALUES ('finding', NULL); INSERT INTO settings VALUES(1, ${installation});`);
   db.prepare("INSERT INTO repro_runs VALUES('run', 'finding', ?, ?)").run(url, sha);
   const store: SuiteRegistryStore = findingPrTestStore(db, adapter);
-  let role = "admin", service = false, calls = 0, failure = "";
+  let role = "admin", service = false, calls = 0;
   const app = findingPrTestApp(() => ({ bugsprayIdentity: service ? undefined : { id: "alex", role }, bugsprayServiceToken: service ? { id: "token" } : undefined }));
   registerFindingPrMergeRoute(app, { store,
-    state: async (id, link, commit, {expectedState: expected, state}) => { calls++; assert.deepEqual([id, link, commit, expected], [installation, url, sha, "open"]); if (failure) throw new Error(failure); return { state }; },
     readiness: async () => ({ state: "ready", pullRequestState: "open", diff: null, checks: null, checkDetails: null, reviewDecision: null, headSha: sha, baseBranch: "main", linkedHeadMatches: true, canMerge: true, canUpdate: false }),
-    update: async (id, link, commit) => { calls++; assert.deepEqual([id, link, commit], [installation, url, sha]); if (failure) throw new Error(failure); return { status: "updating" }; },
-
   });
+  const origin = "http://localhost", key = Buffer.alloc(32, 7).toString("base64url");
+  const cookie = "bugspray_github_reviewer=" + await encryptJson(key, { actor: "alex", origin, login: "alex-gh", token: "personal", expires: Date.now() + 60000 });
+  registerFindingPrReviewRoutes(app, { store, origin, key, perform: async operation => {
+    calls++;
+    assert.equal(operation.kind, "state");
+    assert.deepEqual([operation.token, operation.login, operation.installationId, operation.url, operation.sha], ["personal", "alex-gh", installation, url, sha]);
+    return { state: operation.state };
+  } });
   app.use((error: { status?: number; message: string }, _req: express.Request, res: express.Response, _next: express.NextFunction) => res.status(error.status || 500).json({ error: error.message }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  async function post(body: unknown = { expectedHeadSha: sha }, id = "run", operation = "update") {
-    const response = await fetch(`${base}/api/repro-runs/${id}/${operation === "state" ? "pull-request-state" : `${operation}-pull-request`}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    return { status: response.status, body: await response.json() as { error?: string; status?: string } };
-  }
+  const input = { expectedHeadSha: sha, expectedPullRequestUrl: url, expectedState: "open", state: "closed", reviewer: "alex-gh" };
+  const post = (body = input, session = cookie) => fetch(base + "/api/repro-runs/run/pull-request-state", {
+    method: "POST", headers: { "Content-Type": "application/json", Cookie: session }, body: JSON.stringify(body)
+  });
   try {
-    for (const value of ["read_only", "reviewer"]) {
+    assert.equal((await fetch(base + "/api/repro-runs/run/update-pull-request", { method: "POST" })).status, 404);
+    for (const value of ["read_only", "reviewer", "admin", "owner"] as const) {
       role = value;
-      assert.equal((await post()).status, 403);
-      assert.equal((await post(undefined, "run", "update")).status, 403);
-      assert.equal((await post({ expectedHeadSha: sha, expectedPullRequestUrl: url, expectedState: "open", state: "closed" }, "run", "state")).status, 403);
-      assert.equal((await fetch(`${base}/api/repro-runs/run/pull-request-readiness`)).status, 200);
+      for (const path of ["review-pull-request", "merge-pull-request", "pull-request-state"])
+        assert.equal(tenantRoleAllowsRequest(value, "POST", "/api/repro-runs/run/" + path), value !== "read_only");
+      assert.equal((await fetch(base + "/api/repro-runs/run/pull-request-readiness")).status, 200);
+      assert.equal((await post()).status, role === "read_only" ? 403 : 200);
     }
-    service = true; assert.equal((await post()).status, 403); assert.equal((await post(undefined, "run", "update")).status, 403); service = false;
-    assert.equal(calls, 0);
-    role = "owner";
-
-    assert.equal((await post({ expectedHeadSha: sha, pullRequestUrl: "https://github.com/evil/repo/pull/1" })).status, 400);
-    assert.equal((await post({}, "missing")).status, 400);
-    assert.equal((await post(undefined, "missing")).status, 404);
+    service = true; assert.equal((await post()).status, 403); service = false;
+    assert.equal((await post(input, "")).status, 409);
+    assert.equal((await post({ ...input, reviewer: "other" })).status, 409);
+    assert.equal((await post({ ...input, state: "merged" })).status, 400);
+    assert.equal((await post({ ...input, expectedPullRequestUrl: url + "1" })).status, 409);
     db.exec("UPDATE findings SET archived_at='2026-12-17'");
     assert.equal((await post()).status, 404);
     db.exec("UPDATE findings SET archived_at=NULL; UPDATE settings SET github_installation_id=NULL");
     assert.equal((await post()).status, 409);
-    db.exec(`UPDATE settings SET github_installation_id=${installation}`);
-    assert.equal(calls, 0);
-    failure = "auto_merge_head_moved";
-    assert.match((await post()).body.error!, /commit changed/);
-    failure = "auto_merge_permission_missing";
-    assert.equal((await post()).status, 403);
-    failure = "";
-    assert.deepEqual(await post(), { status: 202, body: { status: "updating" } });
-    assert.deepEqual(await post(undefined, "run", "update"), { status: 202, body: { status: "updating" } });
-    const change = { expectedHeadSha: sha, expectedPullRequestUrl: url, expectedState: "open", state: "draft" };
-    service = true; assert.equal((await post(change, "run", "state")).status, 403); service = false;
-    assert.equal((await post({ ...change, state: "merged" }, "run", "state")).status, 400);
-    assert.equal((await post({ ...change, expectedPullRequestUrl: "https://github.com/other/repo/pull/1" }, "run", "state")).status, 409);
-    assert.equal((await post(change, "run", "state")).status, 200);
-    assert.equal(db.prepare("SELECT verification_commit_sha FROM repro_runs WHERE id='run'").get()?.verification_commit_sha, sha);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const audit = db.prepare("SELECT target, status FROM audit_events WHERE status=200").get();
-    assert.ok(String(audit?.target).startsWith(`${url}@${sha}`));
-    assert.equal(db.prepare("SELECT status FROM audit_events WHERE action='UPDATE_LINKED_PULL_REQUEST' AND status=202").get()?.status, 202);
-    for (const userRole of ["read_only", "reviewer", "admin", "owner"] as const) {
-      assert.equal(tenantRoleAllowsRequest(userRole, "POST", "/api/repro-runs/run/merge-pull-request"), true);
-    }
+    assert.equal(calls, 3);
+    assert.equal(db.prepare("SELECT actor FROM audit_events WHERE status=200").get()?.actor, "alex-gh");
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); db.close(); }
 });
 
@@ -137,38 +125,6 @@ test("readiness refuses inconsistent heads and unavailable GitHub review decisio
     await assert.rejects(linkedPullRequestReadiness(config, installation, url, sha), /auto_merge_head_moved/);
     github.state.graphqlStatus = 500;
     await assert.rejects(linkedPullRequestReadiness(config, installation, url, sha), /manual_pr_readiness_unavailable/);
-  } finally { restore(); }
-});
-
-test("updating binds the observed head and leaves linked verification stale until reverified", async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
-  try {
-    github.state.pr.mergeable_state = "behind";
-    assert.deepEqual(await updateLinkedPullRequestBranch(config, installation, url, sha), { status: "updating" });
-    assert.deepEqual(github.state.updates, [{ expected_head_sha: sha }]);
-    assert.deepEqual(github.state.tokens.at(-1)?.permissions, { contents: "write", pull_requests: "write" });
-    const result = await linkedPullRequestReadiness(config, installation, url, sha);
-    assert.equal(result.linkedHeadMatches, false);
-    assert.equal(result.canMerge, false); // GitHub still reports the branch as behind.
-    github.state.pr.mergeable_state = "clean";
-    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).canMerge, true);
-    assert.equal((await linkedPullRequestReadiness(config, installation, url, sha)).linkedHeadMatches, false);
-    assert.equal(github.state.merges.length, 0);
-  } finally { restore(); }
-});
-
-for (const scenario of ["stale", "conflicts", "fork", "closed", "permission", "rejected"] as const) test(`branch update refuses ${scenario}`, async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
-  try {
-    github.state.pr.mergeable_state = "behind";
-    if (scenario === "stale") github.state.pr.head.sha = "b".repeat(40);
-    if (scenario === "conflicts") github.state.pr.mergeable_state = "dirty";
-    if (scenario === "fork") github.state.pr.head.repo = { id: 999 };
-    if (scenario === "closed") github.state.pr.state = "closed";
-    if (scenario === "permission") github.state.updateStatus = 403;
-    if (scenario === "rejected") github.state.updateStatus = 422;
-    await assert.rejects(updateLinkedPullRequestBranch(config, installation, url, sha));
-    assert.equal(github.state.pr.head.sha, scenario === "stale" ? "b".repeat(40) : sha);
   } finally { restore(); }
 });
 
@@ -240,11 +196,28 @@ test("readiness exposes named checks and legacy statuses with required flags and
   } finally { restore(); }
 });
 
+function installPersonalGitHub(github: ReturnType<typeof fakeMergeGitHub>) {
+  const restore = github.install(), fakeFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/user" || path === "/graphql" || path.endsWith("/pulls/42"))
+      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer personal");
+    if (path === "/user") return Response.json({ login: "alex" });
+    return fakeFetch(input, init);
+  };
+  return restore;
+}
+
+function change(sha: string, transition: GitHubPrStateChange) {
+  return githubUserReview({ app: config, apiUrl: config.apiUrl, clientId: "test", clientSecret: "test" },
+    { kind: "state", login: "alex", token: "personal", installationId: installation, url, sha, ...transition });
+}
+
 for (const from of ["open", "draft", "closed"] as const) for (const to of ["open", "draft", "closed"] as const) test(`PR state ${from} to ${to} is applied or idempotent`, async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
+  const github = fakeMergeGitHub(), restore = installPersonalGitHub(github);
   try {
     github.state.pr.state = from === "closed" ? "closed" : "open"; github.state.pr.draft = from === "draft";
-    assert.deepEqual(await setLinkedPullRequestState(config, installation, url, sha, { expectedState: from, state: to }), { state: to });
+    assert.deepEqual(await change(sha, { expectedState: from, state: to }), { state: to });
     assert.equal(github.state.pr.state, to === "closed" ? "closed" : "open");
     if (to !== "closed") assert.equal(github.state.pr.draft, to === "draft");
     if (from === to) assert.equal(github.state.graphql.length, 0);
@@ -252,19 +225,17 @@ for (const from of ["open", "draft", "closed"] as const) for (const to of ["open
 });
 
 test("PR state refuses merged PRs, moved commits, changed stages and GitHub permission failures", async () => {
-  const github = fakeMergeGitHub(), restore = github.install();
+  const github = fakeMergeGitHub(), restore = installPersonalGitHub(github);
   try {
-    github.state.tokenStatus = 422; await assert.rejects(setLinkedPullRequestState(config, installation, url, sha, { expectedState: "open", state: "closed" }), /permission_missing/);
-    github.state.tokenStatus = 201;
-    github.state.pr.merged = true; await assert.rejects(setLinkedPullRequestState(config, installation, url, sha, { expectedState: "open", state: "closed" }), /manual_state_merged/);
-    github.state.pr.merged = false; await assert.rejects(setLinkedPullRequestState(config, installation, url, "b".repeat(40), { expectedState: "open", state: "closed" }), /head_moved/);
-    await assert.rejects(setLinkedPullRequestState(config, installation, url, sha, { expectedState: "draft", state: "closed" }), /manual_state_changed/);
+    github.state.pr.merged = true; await assert.rejects(change(sha, { expectedState: "open", state: "closed" }), /Merged/);
+    github.state.pr.merged = false; await assert.rejects(change("b".repeat(40), { expectedState: "open", state: "closed" }), /commit changed/);
+    await assert.rejects(change(sha, { expectedState: "draft", state: "closed" }), /status changed/);
     assert.equal(github.state.graphql.length, 0);
     github.state.stateChangeFailure = "closePullRequest";
-    await assert.rejects(setLinkedPullRequestState(config, installation, url, sha, { expectedState: "open", state: "closed" }), /permission_missing/);
+    await assert.rejects(change(sha, { expectedState: "open", state: "closed" }), /denied/);
     assert.equal(github.state.pr.state, "open");
     github.state.pr.state = "closed"; github.state.stateChangeFailure = "convertPullRequestToDraft";
-    await assert.rejects(setLinkedPullRequestState(config, installation, url, sha, { expectedState: "closed", state: "draft" }), /permission_missing/);
+    await assert.rejects(change(sha, { expectedState: "closed", state: "draft" }), /denied/);
     assert.equal(github.state.pr.state, "open", "a partial reopen is preserved and reported rather than falsely claiming draft or rolling back another change");
   } finally { restore(); }
 });

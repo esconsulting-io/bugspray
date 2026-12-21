@@ -269,7 +269,7 @@ function AuthenticatedApp({ session, onSignOut }: { session: Session; onSignOut:
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/findings" element={<Dashboard />} />
-          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} canMerge={sessionCanViewAdmin(session)} />} />
+          <Route path="/findings/:id" element={<FindingPage canContribute={session.user?.role !== "read_only"} />} />
           <Route path="/pr-runs/:id" element={<PrRunPage />} />
           <Route path="/automatic-checks/:pr/:candidate" element={<AutomaticCheckPage />} />
           <Route path="/sessions" element={<SessionsPage />} />
@@ -937,7 +937,7 @@ function Dashboard() {
   );
 }
 
-function FindingPage({ canContribute, canMerge }: { canContribute: boolean; canMerge: boolean }) {
+function FindingPage({ canContribute }: { canContribute: boolean }) {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1353,7 +1353,7 @@ function FindingPage({ canContribute, canMerge }: { canContribute: boolean; canM
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 )}
-                <FindingPullRequests runs={detail.reproRuns} canMerge={canMerge} onMerged={() => setPrStatusRevision(value => value + 1)} />
+                <FindingPullRequests runs={detail.reproRuns} canMerge={canContribute} onMerged={() => setPrStatusRevision(value => value + 1)} />
               </div>
             </div>
           </div>

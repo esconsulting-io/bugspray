@@ -12,7 +12,8 @@ export const brokerPromptedSecretNames = [
   "CF_ACCESS_CLIENT_ID",
   "CF_ACCESS_CLIENT_SECRET"
 ] as const;
-export const brokerSecretNames: readonly string[] = [brokerSigningSecretName, ...brokerPromptedSecretNames];
+export const personalGitHubSecretNames = ["BUGSPRAY_GITHUB_USER_CLIENT_ID", "BUGSPRAY_GITHUB_USER_CLIENT_SECRET"] as const;
+export const brokerSecretNames: readonly string[] = [brokerSigningSecretName, ...brokerPromptedSecretNames, ...personalGitHubSecretNames];
 
 const externallyManagedFlag = "--externally-managed";
 
@@ -30,7 +31,7 @@ export function parseExternallyManagedSecrets(args: readonly string[]) {
     } else if (arg.startsWith(`${externallyManagedFlag}=`)) {
       lists.push(arg.slice(externallyManagedFlag.length + 1));
     } else {
-      throw new Error(`Unknown broker:secrets argument ${JSON.stringify(arg)}. The only option is ${externallyManagedFlag} NAME[,NAME...].`);
+      throw new Error(`Unknown broker:secrets argument ${JSON.stringify(arg)}. Use --personal-github-only or ${externallyManagedFlag} NAME[,NAME...].`);
     }
   }
   if (lists.length > 1) throw new Error(`Pass ${externallyManagedFlag} once with a comma-separated list.`);

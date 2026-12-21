@@ -156,7 +156,7 @@ type TabValue = "evidence" | "details" | "history" | "activity";
 // Page
 // ---------------------------------------------------------------------------
 
-export function FindingReviewPage({ canContribute, canMerge }: { canContribute: boolean; canMerge: boolean }) {
+export function FindingReviewPage({ canContribute }: { canContribute: boolean }) {
   const { id } = useParams();
   const navigate = useNavigate();
 
@@ -382,7 +382,6 @@ export function FindingReviewPage({ canContribute, canMerge }: { canContribute: 
                 detail={detail}
                 detailError={detailError}
                 canContribute={canContribute}
-                canMerge={canMerge}
                 members={members}
                 authProfiles={authProfiles}
                 settings={settings}
@@ -464,7 +463,6 @@ function FindingListRow({ finding, selected, now }: { finding: Finding; selected
 }
 
 type FindingPanelProps = {
-  canMerge: boolean;
   detail: FindingDetail;
   detailError: string;
   canContribute: boolean;
@@ -546,7 +544,7 @@ function FindingPanel(props: FindingPanelProps) {
           <acorn-heading size="xl">
             <h1 className="text-2xl font-medium leading-8 tracking-[-0.01em] text-[#171717]"><InlineCodeText>{detail.title}</InlineCodeText></h1>
           </acorn-heading>
-          <FindingPullRequests runs={detail.reproRuns} canMerge={props.canMerge} />
+          <FindingPullRequests runs={detail.reproRuns} canMerge={canContribute} />
           <div className="flex flex-wrap items-center gap-2">
             <acorn-select size="sm" fitContent controlled value={detail.status} onselect-change-request={(event: Event) => props.onStatus((event as SelectRequest).detail.value as FindingStatus)}>
               <label htmlFor="finding-review-status" className="sr-only">Status</label>

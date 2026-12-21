@@ -1,5 +1,5 @@
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
-import { setLinkedPullRequestState, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
+import { linkedPullRequestReadiness } from "./merge-risk-merge.js";
 import { registerApiMiddleware } from "./api-middleware.js";
 import { preflightLookup } from "./preflight-lookup.js";
 import { registerPrSuiteReportRoute } from "./pr-suite-report.js";
@@ -3529,18 +3529,10 @@ registerFindingPrReviewRoutes(app, {
 
 registerFindingPrMergeRoute(app, {
   store: createSqliteSuiteRegistryStore(db),
-  state: async (installationId, url, sha, change) => {
-    if (!GITHUB_CONFIG) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
-    return setLinkedPullRequestState(GITHUB_CONFIG, installationId, url, sha, change);
-  },
   readiness: async (installationId, url, sha) => {
     if (!GITHUB_CONFIG) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
     return linkedPullRequestReadiness(GITHUB_CONFIG, installationId, url, sha);
   },
-  update: async (installationId, url, sha) => {
-    if (!GITHUB_CONFIG) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
-    return updateLinkedPullRequestBranch(GITHUB_CONFIG, installationId, url, sha);
-  }
 });
 
 app.get("/api/repro-runs/:id/pull-request-status", async (req, res) => {

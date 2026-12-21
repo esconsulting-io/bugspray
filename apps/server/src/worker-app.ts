@@ -1,7 +1,7 @@
 import { registerFindingPrReviewRoutes } from "./finding-pr-review.js";
 import { githubUserReview } from "./github-user-review.js";
 import { registerFindingPrMergeRoute } from "./finding-pr-merge.js";
-import { setLinkedPullRequestState, linkedPullRequestReadiness, updateLinkedPullRequestBranch } from "./merge-risk-merge.js";
+import { linkedPullRequestReadiness } from "./merge-risk-merge.js";
 import { registerApiMiddleware } from "./api-middleware.js";
 import { resumeSchema, resumeStatement } from "./preflight-drift.js";
 import { suitePlanReportSource } from "./suite-plan-runtime.js";
@@ -4887,35 +4887,24 @@ function registerFindingRoutes(app: express.Express, env: BugsprayBindings, depe
     res.json(reproRun);
   }));
 
-  const linkedPrOperation = async (operation: "update" | "readiness", installationId: number, pullRequestUrl: string, expectedHeadSha: string) => {
-    const broker = await readIntegrationBrokerConfig(env);
-    if (broker) return brokerRequest(broker, `/internal/github/pull-request/${operation}`, env.BUGSPRAY_TENANT_ID,
-      { installationId, pullRequestUrl, expectedHeadSha });
-    const config = githubAppConfig(env);
-    if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
-    const action = operation === "update" ? updateLinkedPullRequestBranch : linkedPullRequestReadiness;
-    return action(config, installationId, pullRequestUrl, expectedHeadSha);
-  };
   registerFindingPrReviewRoutes(app, {
     store: createD1SuiteRegistryStore(env.DB), origin: env.QA_SUITE_PUBLIC_URL, key: env.BUGSPRAY_DATA_KEY,
     perform: async operation => {
       const broker = await readIntegrationBrokerConfig(env);
-      if (broker) return brokerRequest(broker, "/internal/github/user-review", env.BUGSPRAY_TENANT_ID, { operation });
+      if (broker) return brokerRequest(broker, "/internal/github/user-review", env.BUGSPRAY_TENANT_ID, { operation }, { preserveSafeClientErrors: true });
       return githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: githubAppConfig(env)?.apiUrl || "https://api.github.com", app: githubAppConfig(env) }, operation);
     }
   });
   registerFindingPrMergeRoute(app, {
     store: createD1SuiteRegistryStore(env.DB),
-    state: async (installationId, url, sha, change) => {
+    readiness: async (installationId, pullRequestUrl, expectedHeadSha) => {
       const broker = await readIntegrationBrokerConfig(env);
-      if (broker) return brokerRequest(broker, "/internal/github/pull-request/state", env.BUGSPRAY_TENANT_ID,
-        { installationId, pullRequestUrl: url, expectedHeadSha: sha, ...change });
+      if (broker) return brokerRequest(broker, "/internal/github/pull-request/readiness", env.BUGSPRAY_TENANT_ID,
+        { installationId, pullRequestUrl, expectedHeadSha });
       const config = githubAppConfig(env);
       if (!config) throw new HttpError(409, "The GitHub App is not configured for this deployment.");
-      return setLinkedPullRequestState(config, installationId, url, sha, change);
-    },
-    update: async (...args) => await linkedPrOperation("update", ...args) as { status: "updating" },
-    readiness: async (...args) => await linkedPrOperation("readiness", ...args) as import("../../shared/types.js").LinkedPullRequestReadiness
+      return linkedPullRequestReadiness(config, installationId, pullRequestUrl, expectedHeadSha);
+    }
   });
 
   app.get("/api/repro-runs/:id/pull-request-status", asyncRoute(async (req, res) => {

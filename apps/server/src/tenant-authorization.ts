@@ -9,9 +9,14 @@ const rank: Record<TenantRole, number> = {
   owner: 3
 };
 
-export function tenantRoleAllowsRequest(role: TenantRole, method: string, pathname: string) {
-  const required = requiredRole(method.toUpperCase(), pathname);
+export const minimumPrWriterRole: TenantRole = "reviewer";
+
+export function tenantRoleAtLeast(role: TenantRole, required: TenantRole) {
   return rank[role] >= rank[required];
+}
+
+export function tenantRoleAllowsRequest(role: TenantRole, method: string, pathname: string) {
+  return tenantRoleAtLeast(role, requiredRole(method.toUpperCase(), pathname));
 }
 
 function requiredRole(method: string, pathname: string): TenantRole {
@@ -32,7 +37,7 @@ function requiredRole(method: string, pathname: string): TenantRole {
   ) return "owner";
   // Personal GitHub authorization does not grant Bugspray administrator privileges.
   if (routePath.startsWith("/api/github-review/")) return "read_only";
-  if (method === "POST" && /^\/api\/repro-runs\/[^/]+\/merge-pull-request$/.test(routePath)) return "read_only";
+  if (method === "POST" && /^\/api\/repro-runs\/[^/]+\/(?:merge-pull-request|review-pull-request|pull-request-state)$/.test(routePath)) return minimumPrWriterRole;
   if (routePath.startsWith("/api/integrations/")) return "admin";
   const designRules = designRuleRole(method, routePath);
   if (designRules) return designRules;
