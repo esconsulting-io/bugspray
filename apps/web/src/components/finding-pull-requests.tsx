@@ -118,29 +118,10 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     if (mounted.current) window.location.assign(connection.url);
   }
 
-  async function changePrState(state: EditableGitHubPrState) {
-    if (pending.current || statusError || !readiness || !identity || readiness.pullRequestState === "merged") return;
-    pending.current = true; setBusy(true); setError("");
-    try {
-      if (!mergeContext) {
-        await connectGitHub();
-        return;
-      }
-      await api(`/api/repro-runs/${encodeURIComponent(run.id)}/pull-request-state`, { method: "POST", body: JSON.stringify({
-        expectedHeadSha: readiness.headSha, expectedPullRequestUrl: identity.url, expectedState: readiness.pullRequestState, state, reviewer: mergeContext.login
-      }) });
-    } catch (failure) {
-      if (mounted.current) setError(errorMessage(failure));
-    } finally {
-      pending.current = false;
-      if (mounted.current) { setBusy(false); refreshAfterAction(); }
-    }
-  }
-
   function closeConfirmation() { interacting.current = false; setConfirming(false); }
 
-  async function performMerge() {
-    if (pending.current || statusError || !readiness || !identity) return;
+  async function performPrAction(action: "merge" | EditableGitHubPrState) {
+    if (!canMerge || pending.current || statusError || !readiness || !identity || readiness.pullRequestState === "merged") return;
     pending.current = true;
     setBusy(true);
     setError("");
@@ -149,8 +130,16 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
         await connectGitHub();
         return;
       }
-      const result = await api<{ mergeResult: GitHubMergeResult }>(`/api/repro-runs/${encodeURIComponent(run.id)}/merge-pull-request`, {
-        method: "POST", body: JSON.stringify({ expectedHeadSha: readiness.headSha, expectedPullRequestUrl: identity.url, reviewer: mergeContext.login, method, bypassRules })
+      const target = { expectedHeadSha: readiness.headSha, expectedPullRequestUrl: identity.url, reviewer: mergeContext.login };
+      const base = `/api/repro-runs/${encodeURIComponent(run.id)}`;
+      if (action !== "merge") {
+        await api(`${base}/pull-request-state`, {
+          method: "POST", body: JSON.stringify({ ...target, expectedState: readiness.pullRequestState, state: action })
+        });
+        return;
+      }
+      const result = await api<{ mergeResult: GitHubMergeResult }>(`${base}/merge-pull-request`, {
+        method: "POST", body: JSON.stringify({ ...target, method, bypassRules })
       });
       if (mounted.current) {
         if (result.mergeResult.status === "failed") throw new Error(result.mergeResult.message || "GitHub refused the merge.");
@@ -167,7 +156,11 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
       }
     } finally {
       pending.current = false;
-      if (mounted.current) { setLoading(false); setBusy(false); }
+      if (mounted.current) {
+        setBusy(false);
+        if (action === "merge") setLoading(false);
+        else refreshAfterAction(); // Reopen can succeed even if a subsequent draft conversion fails.
+      }
     }
   }
 
@@ -199,7 +192,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
     <a className="inline-flex items-center gap-1 rounded px-0.5 text-slate-600 hover:text-slate-950" href={url} target="_blank" rel="noopener noreferrer">
       {label}<ExternalLink className="h-3 w-3" aria-hidden="true" />
     </a>
-    <PrState state={current?.pullRequestState ?? null} loading={!readiness && loading} disabled={busy || !!statusError} onChange={canMerge ? state => void changePrState(state) : undefined} />
+    <PrState state={current?.pullRequestState ?? null} loading={!readiness && loading} disabled={busy || !!statusError} onChange={canMerge ? state => void performPrAction(state) : undefined} />
     <PrDiff diff={current?.diff ?? null} url={identity?.url ?? url} />
     <PrChecks checks={current?.checks ?? null} details={current?.checkDetails ?? null} url={identity?.url ?? url} />
     <PrStatusHint content={current?.canMerge ? null : mergeDetail}>
@@ -234,7 +227,7 @@ function LinkedPullRequest({ run, canMerge, onMerged }: { run: ReproRun; canMerg
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-200 px-5 py-4">
         <Button ref={cancelRef} variant="secondary" disabled={busy} onClick={closeConfirmation}>Cancel</Button>
-        <Button data-testid="confirm-merge-linked-pr" disabled={busy} onClick={() => void performMerge()}>{busy ? "Working…" : !mergeContext ? "Connect GitHub" : mergeMethodLabels[method]}</Button>
+        <Button data-testid="confirm-merge-linked-pr" disabled={busy} onClick={() => void performPrAction("merge")}>{busy ? "Working…" : !mergeContext ? "Connect GitHub" : mergeMethodLabels[method]}</Button>
       </div>
     </AFModal>
   </div>;
