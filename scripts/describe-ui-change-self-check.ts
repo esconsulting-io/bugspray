@@ -413,7 +413,7 @@ try {
   ]);
   assert.equal(mapped.change.targets?.find(target => target.region === "question-editor")?.declaredIn, "src/lib/routed-views.ts");
   // The Table on a changed line in an unmapped file is a gap; the Drawer is in a mapped file, so it is not.
-  assert.deepEqual(mapped.change.contextGaps, [{ component: "Table", file: "src/cost/CostOverview.vue", line: 5, missing: "No region in the app map lists this file." }]);
+  assert.deepEqual(mapped.change.contextGaps, [{ component: "Table", file: "src/cost/CostOverview.vue", line: 5, missing: "No region or shared definition in the app map lists this file." }]);
   // Through the engine: the save rule lands on the mode that owns the save, the hand-off rule on the other.
   const mapRules = manifest([
     rule("drawers/floating-save-bar", { regions: [{ kind: "drawer", facts: { saves: "itself" } }] }),
@@ -425,6 +425,13 @@ try {
   // The same change without the map keeps every region rule.
   const withoutMap = { ...mapped.change, appMap: undefined, targets: undefined, contextGaps: undefined };
   assert.deepEqual(selectedIds([mapRules], withoutMap), ["collections/filters", "drawers/floating-save-bar", "drawers/hand-off", "reports/axis"]);
+
+  // A Table in a shared definition's file reaches its consumers as targets and is not a gap.
+  const sharedTableMap = { ...appMap, shared: [...appMap.shared, { id: "question-table", name: "Question table", kind: "table", files: ["src/lab/QuestionTable.vue"], consumers: ["questions-collection"] }] };
+  const sharedTable = describe(repo({ ...mapBase, ".bugspray/app-map.json": JSON.stringify(sharedTableMap), "src/lab/QuestionTable.vue": drawer("<p>x</p>") },
+    { "src/lab/QuestionTable.vue": drawer("<AcornTable />") }));
+  assert.deepEqual(sharedTable.change.targets?.map(target => [target.region, target.via?.shared ?? null]), [["questions-collection", "question-table"]]);
+  assert.equal(sharedTable.change.contextGaps, undefined, "a component in a shared definition's file is not a context gap");
 
   const broken = describe(repo({ ...mapBase, ".bugspray/app-map.json": JSON.stringify({ ...appMap, regions: [{ ...appMap.regions[1], parent: "nowhere" }] }) },
     { "src/lab/EvaluationSetEditor.vue": drawer("<AcornDrawer>new</AcornDrawer>") }));

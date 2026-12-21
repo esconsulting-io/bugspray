@@ -53,8 +53,8 @@
 //   files and consumer region ids; optional significant component names). appMap is { path, regions }. targets lists
 //   every region a changed file belongs to, one entry per mode when the region has modes (facts merged), plus every
 //   consumer of a shared definition whose file changed (with `via`). contextGaps lists significant components
-//   (default: tables, tabs, drawers, dialogs, filter bars, forms, collections) on changed lines in files no region
-//   lists. Without a map these keys are absent and Bugspray sets region conditions aside. An invalid map is reported
+//   (default: tables, tabs, drawers, dialogs, filter bars, forms, collections) on changed lines in files no region or
+//   shared definition lists. Without a map these keys are absent and Bugspray sets region conditions aside. An invalid map is reported
 //   on stderr and treated as absent, so a broken map never blocks a review.
 //
 // Dependency-free so it runs from the installed plugin directory in any repository.
@@ -304,7 +304,8 @@ export function describeContext(map, changedFiles, locations) {
     if (!file) continue;
     for (const consumer of shared.consumers) add(byId.get(consumer), file, { shared: shared.id, name: shared.name });
   }
-  const mapped = new Set(map.regions.flatMap(region => region.files));
+  // A shared definition's files reach every consumer, so a component in one is accounted for, not a gap.
+  const mapped = new Set([...map.regions, ...(map.shared ?? [])].flatMap(entry => entry.files));
   const significant = new Set(map.significant ?? DEFAULT_SIGNIFICANT_COMPONENTS);
   const gaps = [];
   for (const [component, found] of [...locations].sort(([a], [b]) => compare(a, b))) {
@@ -314,7 +315,7 @@ export function describeContext(map, changedFiles, locations) {
       // A region rendered from the same directory is the likeliest owner; with none, say nothing rather than guess.
       const directory = path.posix.dirname(location.file);
       const neighbour = map.regions.find(region => region.files.some(file => path.posix.dirname(file) === directory));
-      gaps.push({ component, file: location.file, line: location.line, missing: "No region in the app map lists this file.",
+      gaps.push({ component, file: location.file, line: location.line, missing: "No region or shared definition in the app map lists this file.",
         ...(neighbour ? { likelyOwner: neighbour.id } : {}) });
     }
   }
