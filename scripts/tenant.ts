@@ -1,3 +1,4 @@
+import { verifyTenantHealth } from "./tenant-health.js";
 import { reportCommandFailure } from "./command-line.js";
 import { assertTenantReleaseEligible, releasePolicySchema, migrationReviewsSchema } from "./tenant-policy.js";
 import { tenantManifestPath } from "./operations-paths.js";
@@ -397,7 +398,7 @@ async function verifyTenant(id: string) {
   if (Boolean(accessClientId) !== Boolean(accessClientSecret)) {
     throw new Error("CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET must be provided together for verification.");
   }
-  const response = await fetch(`${manifest.publicUrl}/api/health`, {
+  await verifyTenantHealth(id, expectedRelease, () => fetch(`${manifest.publicUrl}/api/health`, {
     headers: accessClientId ? {
       "User-Agent": "Bugspray-CI/1.0",
       "Accept": "application/json",
@@ -406,14 +407,7 @@ async function verifyTenant(id: string) {
     } : undefined,
     redirect: "manual",
     signal: AbortSignal.timeout(15_000)
-  });
-  const body = await response.json().catch(() => null) as { ok?: unknown; releaseSha?: unknown; tenantId?: unknown } | null;
-  if (
-    !response.ok || !body || body.ok !== true || body.tenantId !== id || body.releaseSha !== expectedRelease ||
-    response.headers.get("x-bugspray-tenant") !== id
-  ) {
-    throw new Error(`Tenant verification failed for ${id}: ${response.status} ${JSON.stringify(body)}`);
-  }
+  }));
   console.log(`${id} is healthy at ${manifest.publicUrl}, returned the expected tenant identity, and is running ${expectedRelease}.`);
 }
 

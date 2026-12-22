@@ -49,7 +49,7 @@ export function listedTags(stdout: string) {
 
 export type ImageCommandRunner = (command: string, args: string[], options?: { capture?: boolean; input?: string }) => string;
 
-export function publishReleaseImage(accountId: string, sha: string, run: ImageCommandRunner, dockerfile: () => string) {
+export function publishReleaseImage(accountId: string, sha: string, run: ImageCommandRunner, dockerfile?: () => string) {
   const ref = containerImageReference(accountId, sha);
   const exists = () => listedTags(run("pnpm", [
     "exec", "wrangler", "containers", "images", "list", "--json", "--filter", `^${accountId}/${containerRepository}$`
@@ -58,6 +58,7 @@ export function publishReleaseImage(accountId: string, sha: string, run: ImageCo
     console.error(`Runner image ${ref} already exists; skipping build.`);
     return ref;
   }
+  if (!dockerfile) throw new Error(`Missing runner image ${ref}. Release the canary in this account first.`);
   const localTag = `${containerRepository}:${sha}`;
   console.error(`Building runner image ${localTag} from Dockerfile.repro.`);
   // Mirrors wrangler deploy's own build: piped Dockerfile, repository-root context and .dockerignore.
@@ -72,7 +73,8 @@ export function publishReleaseImage(accountId: string, sha: string, run: ImageCo
 async function main() {
   const args = process.argv.slice(2);
   const [id, ...extra] = args[0] === "--" ? args.slice(1) : args;
-  if (!id || extra.length) throw new Error("Usage: pnpm release:image -- <tenant-id>");
+  const reuseOnly = extra.length === 1 && extra[0] === "--reuse-only";
+  if (!id || (extra.length && !reuseOnly)) throw new Error("Usage: pnpm release:image -- <tenant-id> [--reuse-only]");
   const manifest = JSON.parse(readFileSync(tenantManifestPath(id), "utf8")) as { id?: unknown; accountId?: unknown };
   if (manifest.id !== id || typeof manifest.accountId !== "string" || !accountPattern.test(manifest.accountId)) {
     throw new Error(`Tenant manifest ${id} has no valid id/accountId.`);
@@ -94,7 +96,7 @@ async function main() {
     if (result.status !== 0) throw new Error(`${command} ${commandArgs.slice(0, 4).join(" ")} failed with exit code ${result.status}.`);
     return result.stdout || "";
   };
-  const ref = publishReleaseImage(accountId, sha, run, () => readFileSync(path.join(repositoryRoot, "Dockerfile.repro"), "utf8"));
+  const ref = publishReleaseImage(accountId, sha, run, reuseOnly ? undefined : () => readFileSync(path.join(repositoryRoot, "Dockerfile.repro"), "utf8"));
   console.log(ref);
 }
 
