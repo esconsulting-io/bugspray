@@ -634,3 +634,52 @@ test("reopening a PR without a personal session starts OAuth and never writes as
     assert.equal(writes, 0);
   });
 });
+
+test("both Settings views reconnect the chosen GitHub account without running the installer", { timeout: 60000 }, async () => {
+  await withCatalogServer(async base => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      if (process.env.BUGSPRAY_RECONNECT_COVERAGE) await page.coverage.startJSCoverage({ resetOnNavigation: false });
+      const settings = { ...await (await fetch(base + "/api/settings")).json() as object, githubAppAvailable: true,
+        githubReconnectAvailable: true, githubConnected: false };
+      const org = { id: 42, account: "example-org" };
+      let reconnects = 0, repositoryLoads = 0, refused = false;
+      await page.route("**/api/settings", route => route.fulfill({ json: settings }));
+      await page.route("**/api/integrations/github/installations", route => route.fulfill({ json: { installations: [{ id: 7, account: "personal" }, org] } }));
+      await page.route("**/api/integrations/github/reconnect", route => {
+        assert.equal(route.request().method(), "POST");
+        assert.deepEqual(route.request().postDataJSON(), org);
+        if (!refused) {
+          refused = true;
+          return route.fulfill({ status: 409, json: { error: "Installation unavailable" } });
+        }
+        reconnects++;
+        return route.fulfill({ json: { ...settings, githubConnected: true, githubAccount: org.account } });
+      });
+      await page.route("**/api/integrations/github/repositories", route => {
+        repositoryLoads++;
+        return route.fulfill({ json: { repositories: [{ id: 10, fullName: "example-org/site" }] } });
+      });
+      for (const path of ["/settings", "/next/settings?section=integrations"]) {
+        await page.goto(base + path);
+        const reconnect = page.getByRole("button", { name: "Reconnect example-org" });
+        await expect(page.getByRole("button", { name: "Reconnect personal" })).toBeVisible();
+        await expect(page.getByRole("button", { name: /Install (GitHub app|for another account)/ })).toBeVisible();
+        if (!refused) {
+          await reconnect.click();
+          await expect(page.getByText("Installation unavailable")).toBeVisible();
+          await expect(reconnect).toBeEnabled();
+        }
+        await reconnect.click();
+        await expect(page.getByText(/Reconnected example-org/)).toBeVisible();
+        await expect(reconnect).toHaveCount(0);
+        await expect.poll(() => repositoryLoads).toBe(reconnects);
+        assert.equal(page.url(), base + path);
+      }
+      assert.equal(reconnects, 2);
+      if (process.env.BUGSPRAY_RECONNECT_COVERAGE) await fs.writeFile(process.env.BUGSPRAY_RECONNECT_COVERAGE,
+        JSON.stringify((await page.coverage.stopJSCoverage()).filter(entry => /\/(App.tsx|settings-state.ts|next\/settings.tsx)$/.test(entry.url))));
+    } finally { await browser.close(); }
+  }, false, true);
+});

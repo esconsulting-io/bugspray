@@ -135,6 +135,27 @@ export function useSettingsState({
   const [success, setSuccess] = useState(initialSuccess);
   const [prPreviewUrlTemplateError, setPrPreviewUrlTemplateError] = useState("");
   const [linearTeams, setLinearTeams] = useIntegrationOptions<LinearTeam>(Boolean(settings?.linearConnected), "/api/integrations/linear/teams", "teams", setError);
+  const [githubInstallations] = useIntegrationOptions<{ id: number; account: string }>(
+    Boolean(settings?.githubReconnectAvailable && !settings.githubConnected),
+    "/api/integrations/github/installations", "installations", setError
+  );
+  const [reconnecting, setReconnecting] = useState(false);
+  async function reconnectGitHub(installation: { id: number; account: string }) {
+    if (reconnecting) return;
+    setReconnecting(true);
+    setSuccess("");
+    setError("");
+    try {
+      const next = await api<Settings>("/api/integrations/github/reconnect", { method: "POST", body: JSON.stringify(installation) });
+      setPersistedSettings(next);
+      setSuccess(`Reconnected ${next.githubAccount}. Select a repository to finish setup.`);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setReconnecting(false);
+    }
+  }
+
   const [githubRepositories, setGithubRepositories] = useIntegrationOptions<GitHubRepository>(
     Boolean(settings?.githubConnected && settings.githubAppAvailable),
     "/api/integrations/github/repositories",
@@ -239,6 +260,7 @@ export function useSettingsState({
     prPreviewUrlTemplateError,
     linearTeams,
     githubRepositories,
+    githubReconnect: { installations: githubInstallations, busy: reconnecting || saveStatus === "saving", reconnect: reconnectGitHub },
     slackChannels,
     disconnectIntegration
   };

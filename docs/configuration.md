@@ -36,6 +36,12 @@ Leave these unset for a local inbox. Configuring credentials alone does not choo
 
 Linear requests issue creation/write access. Slack needs `chat:write`, `files:write`, `channels:read`, `groups:read`, `users:read`, and `users:read.email`. Reconnect existing installations to grant the user permissions required by finding actions. Basic GitHub issue linking uses Issues read/write; linked PR status needs Pull requests read. The optional PR gate additionally needs Checks read/write, Pull requests read/write and Contents read. Personal finding merges need Contents write in the GitHub App user authorization and the connected person’s repository permissions. Updating a linked PR branch also needs Pull requests write; fork branches must be updated on GitHub. Readiness uses GitHub’s aggregate merge and review decisions. Manual merges confirm the current GitHub head; they do not require the finding’s linked verification commit to match. Automatic merges keep their existing verification and protection policy. Grant only the capabilities your installation uses.
 
+### Reconnect an existing GitHub installation
+
+Disconnecting in Settings clears the workspace selection and automatic issue creation. The GitHub App stays installed. On hosted deployments a workspace administrator can select **Reconnect** beside a previously linked account in Settings, then select a repository. Re-enable automatic issue creation only if desired. To connect a different account, use the GitHub installer. Reconnection uses the installation and works without personal OAuth.
+
+Deploy the integration broker before updating tenant Workers. Reconnection requires an existing broker mapping for the workspace and a matching active installation on GitHub.
+
 ### Tenant-owned internal Slack apps
 
 A hosted tenant may use an app created in its own Slack workspace while keeping the shared integration broker. This changes the Slack app registration and credentials; Bugspray still runs on the operator's Cloudflare deployment. The workspace administrator must approve that external service and the requested scopes.
