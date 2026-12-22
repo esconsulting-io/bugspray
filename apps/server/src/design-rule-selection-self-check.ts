@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { designRuleManifestSchema, type DesignRule } from "../../shared/design-rules.js";
 import { uiReviewEvidenceSchema, type UiReviewEvidence } from "../../shared/ui-review.js";
-import { globToRegExp, selectDesignRules, type LoadedManifest } from "./design-rule-selection.js";
+import { deferByPass, globToRegExp, selectDesignRules, type LoadedManifest } from "./design-rule-selection.js";
 import { buildClefRequest, evaluateCanonicalProbe, reviewUi, selectUiRules } from "./ui-review.js";
 import { loadProjectManifests, UiReviewManifestError } from "./ui-review-manifests.js";
 import { fixtureManifestCommit, fixtureManifestSource, uiReviewFixtureManifest, uiReviewFixtureManifestProjects } from "./ui-review-fixture.js";
@@ -36,6 +36,22 @@ assert.deepEqual(row.instructions.observations, ["row-opens-record.record-detail
 assert.match(String(row.instructions.call), /probes\.run\("row-opens-record"/);
 assert.equal(row.source.url, `https://github.com/esconsulting-io/agentflow-ui-neutral/blob/${fixtureManifestCommit}/context/product-design/examples/workflows/collection-detail.md#keep-the-path-usable-with-keyboard-and-limited-space`);
 assert.equal(table.probe[0].instructions.canonical, true, "no-horizontal-overflow has a Bugspray helper");
+// Every selected rule carries its pass: probes by their probe (no-horizontal-overflow at the helper's default 360px is phone,
+// row-opens-record micro), other tiers shape, and a declared pass wins. deferByPass keeps the requested passes in the tiers.
+assert.deepEqual(table.probe.map(rule => rule.pass), ["phone", "micro", "shape"]);
+assert.deepEqual([table.lint[0].pass, table.agent[0].pass, table.judge[0].pass], ["shape", "shape", "shape"]);
+const declared = selectDesignRules([{ ...loaded, manifest: { ...loaded.manifest, rules: loaded.manifest.rules.map(rule =>
+  rule.id === "workflows/inventory-required-behaviors-first" ? { ...rule, pass: "keyboard" as const } : rule) } }], { changedFiles: ["src/views/Catalog.vue"], components: ["Table", "Button"], surfaces: ["table"] });
+assert.equal(declared.agent[0].pass, "keyboard");
+const shapeOnly = deferByPass(declared, ["shape"]);
+assert.deepEqual(shapeOnly.deferred.map(rule => [rule.id, rule.pass]).sort(),
+  [["layout/no-workspace-horizontal-overflow", "phone"], ["workflows/actionable-row-opens-record", "micro"], ["workflows/inventory-required-behaviors-first", "keyboard"]]);
+assert.deepEqual([ids(shapeOnly.selection.probe), ids(shapeOnly.selection.agent)], [["workflows/irreversible-action-requires-confirmation"], []]);
+assert.deepEqual(shapeOnly.selection.considerations.filter(rule => rule.explanation.deferredPass).map(rule => [rule.ruleId, rule.explanation.deferredPass]).sort(),
+  [["layout/no-workspace-horizontal-overflow", "phone"], ["workflows/actionable-row-opens-record", "micro"], ["workflows/inventory-required-behaviors-first", "keyboard"]]);
+assert.equal(deferByPass(declared, ["shape", "phone", "keyboard", "micro"]).deferred.length, 0);
+assert.deepEqual(deferByPass(declared, ["phone"], rule => rule.id === "workflows/actionable-row-opens-record").selection.probe.map(rule => rule.id),
+  ["layout/no-workspace-horizontal-overflow", "workflows/actionable-row-opens-record"], "a kept rule (dismissed by the agent) stays whatever its pass");
 // appliesTo conditions are OR-ed: any listed component, surface, path or style change selects the rule.
 const buttonOnly = selectDesignRules([loaded], { changedFiles: ["src/views/Profile.vue"], components: ["Button"] });
 assert.deepEqual(buttonOnly.probe.find(rule => rule.id === "workflows/irreversible-action-requires-confirmation")?.matchedBy, ["component:Button"]);

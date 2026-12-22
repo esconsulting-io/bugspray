@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { canonicalProbes, type CanonicalProbeId } from "./canonical-probes.js";
+import { checkPassSchema, pageSettingsRequestSchema, passesRequestSchema, type CheckPass, type PageSetting } from "./check-passes.js";
 import { catalogRequestId, catalogVersion } from "./catalog.js";
 import { evidenceImageFields, evidenceKeySchema as evidenceKey, evidenceViewportSchema } from "./ui-review.js";
 
@@ -69,7 +70,7 @@ export type CheckMethod = z.infer<typeof checkMethodSchema>;
 export const checkMethodLabels: Record<CheckMethod, string> = {
   screenshot: "Seen in a screenshot", interaction: "Bugspray clicks through", phone: "Checked at phone size", wording: "Agent reads the wording"
 };
-export const PHONE_MAX_WIDTH = 480;
+export { PHONE_MAX_WIDTH } from "./check-passes.js";
 
 const name = z.string().trim().min(1, "Enter a name.").max(80);
 const sentence = z.string().trim().min(1).max(400);
@@ -95,7 +96,12 @@ export const checklistPointSchema = z.strictObject({
    * Interaction points only: the canonical Bugspray probe helper whose stamped run proves this point. Without one the
    * point is always unverified, because no other click-through can stand in for it.
    */
-  probe: probeIdSchema.optional()
+  probe: probeIdSchema.optional(),
+  /**
+   * The check pass this point runs in (shape, phone, keyboard or micro). Without one it follows the method and probe:
+   * phone points are phone, focus and keyboard probes keyboard, row and disabled-control probes micro, the rest shape.
+   */
+  pass: checkPassSchema.optional()
 }).refine(point => point.probe === undefined || point.method === "interaction", { path: ["probe"], message: "Only click-through points name a probe." });
 
 /** What each canonical probe tries, in words a product person can pick from. */
@@ -208,7 +214,7 @@ export type AddBlueprintExample = z.infer<typeof addBlueprintExampleSchema>;
 
 /**
  * Changes a blueprint's own wording and checklist without resending its content (the MCP path for authors). Points are
- * matched by ID: a known ID changes only the fields given (null clears probe or exampleId), a new ID adds a point at the
+ * matched by ID: a known ID changes only the fields given (null clears probe, pass or exampleId), a new ID adds a point at the
  * end and needs text, method and required. removePoints drops points and unlinks examples that showed them. alternatives
  * links other blueprints by ID (rewording a link that exists) and removeAlternatives unlinks them. Inherited points and
  * links are edited on the parent. Lands in the draft like addBlueprintExampleSchema; publish: true publishes it.
@@ -224,6 +230,7 @@ export const editBlueprintFields = z.strictObject({
     method: checkMethodSchema.optional(),
     required: z.boolean().optional(),
     probe: probeIdSchema.nullable().optional(),
+    pass: checkPassSchema.nullable().optional(),
     exampleId: blueprintItemIdSchema.nullable().optional()
   })).max(20).refine(distinctIds, "Name each point once.").optional(),
   removePoints: z.array(blueprintItemIdSchema).max(20).optional(),
@@ -268,7 +275,14 @@ export const submitBlueprintCheckSchema = z.strictObject({
     probe: z.strictObject({ id: evidenceKey, version: z.number().int().positive(), facts: z.record(z.string(), z.union([z.boolean(), z.number(), z.string().max(200)])) }),
     before: z.boolean().nullable(),
     after: z.boolean().nullable()
-  })).max(24).optional()
+  })).max(24).optional(),
+  /**
+   * The check passes to run: shape, phone, keyboard, micro, refine (keyboard and micro) or all. Omitted runs every pass.
+   * Points in other passes come back deferred and are not graded, even when evidence for them was sent.
+   */
+  passes: passesRequestSchema.optional(),
+  /** Where the page is used: desk, phone, wall. Omitted means desk and phone. Without phone, phone points are not applicable. */
+  settings: pageSettingsRequestSchema.optional()
 });
 export type SubmitBlueprintCheck = z.infer<typeof submitBlueprintCheckSchema>;
 
@@ -344,17 +358,25 @@ export type BlueprintDetail = {
 
 export type BlueprintRevision = { id: string; sequence: number; publishedAt: string; publishedBy: string; note: string | null; changes: BlueprintChange[] };
 
-export type CheckOutcome = "pass" | "fail" | "unverified";
+/**
+ * deferred: the point's pass was not requested, so it was not graded (deferredPass names the pass). not_applicable: a
+ * phone point on a page that is not used on phones.
+ */
+export type CheckOutcome = "pass" | "fail" | "unverified" | "deferred" | "not_applicable";
 export type BlueprintPointResult = {
   pointId: string;
   pointText: string;
   method: CheckMethod;
   required: boolean;
+  /** The check pass the point belongs to. Results stored before passes existed have none. */
+  pass?: CheckPass;
   outcome: CheckOutcome;
+  /** deferred only: the pass to run to grade it. */
+  deferredPass?: CheckPass;
   /** fail: what the screenshot shows now, and what it should be. */
   now: string | null;
   shouldBe: string | null;
-  /** unverified: what evidence was missing, e.g. "The agent only sent a desktop screenshot." */
+  /** unverified: what evidence was missing, e.g. "The agent only sent a desktop screenshot." deferred and not_applicable: why it wasn't graded. */
   reason: string | null;
   imageId: string | null;
   region: ImageRegion | null;
@@ -367,6 +389,17 @@ export type BlueprintCheckSummary = {
   outdated: boolean;
   screen: BlueprintScreenRef;
   counts: Record<CheckOutcome, number>;
+  /** The passes this check ran and where the page is used (checks stored before passes ran every pass for desk and phone). */
+  passesRun: CheckPass[];
+  settings: PageSetting[];
+  /** Points whose pass was not run, so they still need checking before the screen is ready to ship. */
+  deferredPointIds: string[];
+  /** Every required point in the requested passes passed (deferred and not applicable points are ignored). */
+  handoffReady: boolean;
+  /** Every required shape point passed. */
+  shapeReady: boolean;
+  /** Every required point that applies passed and no point is deferred: ready to merge to the default branch. */
+  shipReady: boolean;
   createdAt: string;
   /** A reviewer sent this check back to the agent: address the note, then check the screen again. */
   returned: { note: string; by: string; at: string } | null;
@@ -377,8 +410,6 @@ export type BlueprintCheck = BlueprintCheckSummary & {
   source: { agent: string; sessionId: string | null } | null;
   images: { id: string; label: string; viewport: { width: number; height: number }; url: string }[];
   results: BlueprintPointResult[];
-  /** Ready to hand off: every required point passed. */
-  handoffReady: boolean;
 };
 /** A page of GET /api/blueprints/:id/checks, newest first. */
 export type BlueprintChecksPage = { items: BlueprintCheckSummary[]; nextCursor: string | null };
@@ -417,4 +448,8 @@ export type BlueprintJudgeDecision = {
 };
 export type BlueprintJudge = (request: BlueprintJudgeRequest) => Promise<BlueprintJudgeDecision>;
 /** Implemented in apps/server/src/blueprint-check.ts. Decisions below minConfidence are unverified. */
-export type EvaluateBlueprintCheck = (input: { content: ResolvedBlueprintContent; evidence: SubmitBlueprintCheck; minConfidence: number }, judge: BlueprintJudge) => Promise<BlueprintPointResult[]>;
+export type EvaluateBlueprintCheck = (input: {
+  content: ResolvedBlueprintContent; evidence: SubmitBlueprintCheck; minConfidence: number;
+  /** Resolved from evidence.passes and evidence.settings when omitted. */
+  passes?: CheckPass[]; settings?: PageSetting[];
+}, judge: BlueprintJudge) => Promise<BlueprintPointResult[]>;

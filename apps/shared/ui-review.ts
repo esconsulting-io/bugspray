@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { passesRequestSchema } from "./check-passes.js";
 import { clefMinConfidenceSchema, repositoryNameSchema, ruleSetNameSchema } from "./design-rule-sets.js";
 import { expectedTransition, manifestRequestSchema, observedStateSchema, ruleSelectionChangeSchema } from "./design-rules.js";
 
@@ -112,6 +113,9 @@ export const uiReviewInputSchema = z.strictObject({
   manifests: manifestRequests.optional(),
   // The traceId select_ui_rules returned; review_ui appends its evidence and verdicts to that trace.
   traceId: uiRuleTraceIdSchema.optional(),
+  // The check passes to grade, as in select_ui_rules. With a traceId they must be the trace's passes (omit them to use
+  // the trace's); without one, omitted grades every pass. Rules in other passes come back deferred and are not graded.
+  passes: passesRequestSchema.optional(),
   // The lint step's result, per tool: the linter rule names it reported (empty when clean). Grades the lint rules
   // that tool covers as pass or fail, reported by the agent; a tool left out keeps its rules delegated.
   lint: z.array(z.strictObject({
@@ -136,7 +140,10 @@ export const selectUiRulesInputSchema = z.strictObject({
   project: key,
   repository: linkedRepository,
   change: ruleSelectionChangeSchema,
-  manifests: manifestRequests.optional()
+  manifests: manifestRequests.optional(),
+  // The check passes to select rules for: shape, phone, keyboard, micro, refine (keyboard and micro) or all. Omitted
+  // selects every pass. Rules in other passes come back under deferred, not in the tiers to run.
+  passes: passesRequestSchema.optional()
 });
 
 const rule = z.strictObject({

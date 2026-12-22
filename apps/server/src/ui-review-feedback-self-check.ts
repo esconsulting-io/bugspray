@@ -7,6 +7,7 @@ import { createUiReviewCapture } from "./ui-review-browser.js";
 import { copyExamples, copyRuleManifest, summarizeCalibration } from "./ui-review-copy-examples.js";
 import { createUiReviewProbes } from "./ui-review-probes.js";
 import { reviewUi, type ClefInvoker } from "./ui-review.js";
+import { buildUiReviewFeedback } from "./ui-review-feedback.js";
 
 /**
  * The whole copy-review workflow on a fixture screen: capture each example with readCopy, check the evidence is
@@ -204,6 +205,14 @@ Unfinished checks
   assert.match(calibration.note, /must not be used to change the threshold/);
   assert.deepEqual(calibration.rows.find(row => row.threshold === 0.7), { threshold: 0.7, agreed: 8, wrong: 0, undecided: 0 });
   assert.deepEqual(calibration.rows.find(row => row.threshold === 0.6), { threshold: 0.6, agreed: 7, wrong: 1, undecided: 0 });
+  // A rule deferred to a later check pass gets its own short section: never a change to make or an unfinished check.
+  const deferredOnly = buildUiReviewFeedback({ results: [{ id: "composition/dismissal-returns-focus", verdict: "deferred", deferredPass: "keyboard", priority: "P1",
+    summary: "Focus returns to the control that opened a closed surface.", reference: "AC-007", ruleSet: { name: "acorn-ui" }, revisionId: "rev-1" }],
+  delegated: undefined, ruleText: { feedback: new Map(), explanations: new Map() }, reviewer: undefined, notices: [] });
+  assert.deepEqual([deferredOnly.bigThingsToFix, deferredOnly.smallThingsToImprove, deferredOnly.unfinishedChecks], [[], [], []]);
+  assert.deepEqual(deferredOnly.deferredChecks, [{ pass: "keyboard", fixType: "Interaction", title: "Focus returns to the control that opened a closed surface",
+    details: { rules: [{ reference: "AC-007", ruleId: "composition/dismissal-returns-focus", ruleSet: "acorn-ui", revisionId: "rev-1" }] } }]);
+  assert.equal(deferredOnly.text, "No changes recommended by the completed checks.\n\nDeferred to a later pass\n\n* keyboard pass — Focus returns to the control that opened a closed surface [AC-007]");
   console.log("ui review feedback self-check passed");
 } finally {
   await browser.close();

@@ -24,6 +24,21 @@ Connect using the [agent setup guide](/guides/ai-agents). Streamable HTTP lives 
 
 This is a task map, not an exhaustive static schema. Discover the complete list and argument descriptions through your client. Suite registry CLI operations are not exposed as general registry MCP tools.
 
+## Check passes
+
+`check_blueprint`, `select_ui_rules` and `review_ui` take an optional `passes` array. Each blueprint checklist point and design rule belongs to one pass, and a call grades only the passes it names. Omitted `passes` runs every pass, as before passes existed.
+
+| Pass | Points and rules in it |
+| --- | --- |
+| `shape` | `screenshot` and `wording` points; lint, judge and agent rules; probes not listed below |
+| `phone` | `phone` points; `no-horizontal-overflow` at a width target of 480 pixels or less (the helper's default is 360) |
+| `keyboard` | `keyboard-opens-record`, `dismiss-returns-focus`, `dialog-restores-focus` and `focus-indicator-visible` |
+| `micro` | `row-opens-record`, `disabled-when-unavailable`, `return-preserves-context`, `pending-action-blocks-repeat` and `drawer-header-scroll-fade` |
+
+`refine` means `keyboard` and `micro`; `all` means every pass. Shorthands and passes can be mixed and are returned in the canonical order above as `passesRun`. A checklist point or a design rule can declare `pass` (one of the four), which wins over the table. Any other value is refused with an error naming the valid passes. The derivation is `checkPassOf` in `apps/shared/check-passes.ts`.
+
+A point or rule outside the requested passes is **deferred**: it comes back with `deferredPass` and is never graded, even when its evidence was sent. Deferred is not `not_applicable`: the check is still owed by a later pass. Agents run `shape` while iterating, and `shape` with `refine` (plus `phone` when the page is used on phones) before merging.
+
 ## Review an uncommitted UI change
 
 Start the app in your development workspace and use your local Playwright browser to exercise the changed flow. Submit the evidence through your authenticated hosted Bugspray connection. The app can stay on localhost with uncommitted changes. Bugspray reads only the submitted evidence and never reaches the app.
@@ -78,7 +93,7 @@ await client.callTool({ name: "select_ui_rules", arguments: {
 
 `select_ui_rules` and `review_ui` take an optional top-level `repository`: the `owner/name` whose project link named `project`. It is not `manifests[].repository`, which names the repository a rule set is bound to. Bugspray records each repository, lowercased, with when it was last seen against the project; `list_ui_review_projects` returns up to 10 as `repositories`, most recent first, and Settings → UI review shows them. An unknown `project` is refused with an error that names `.bugspray/ui-review.json` and lists the available keys.
 
-The response groups the selected rules by tier and returns a `traceId` for the [rule trace](#rule-traces) it recorded. Each rule includes `ruleSet`, `revisionId`, its source URL, `matchedBy`, and instructions.
+The response groups the selected rules by tier and returns a `traceId` for the [rule trace](#rule-traces) it recorded. Each rule includes `ruleSet`, `revisionId`, its `pass`, its source URL, `matchedBy`, and instructions. With `passes`, rules in other passes are left out of the tiers, the lint step and `collect`, and listed in `deferred` as `[{ ruleId, reference?, ruleSet, revisionId, pass }]`; `passesRun` names the passes selected. The trace records the passes and marks each deferred rule.
 
 The lint tier is one step, `lint`: `commands` holds one command per linter over every file its rules cover, `upgrades` lists package upgrades to run first, and `rules` counts the lint rules covered. Run each command once. `tiers.lint` lists the covered rules without commands of their own.
 
@@ -161,7 +176,7 @@ Before calling Clef, `review_ui` checks that each example has every `requiredTex
 
 ### Review
 
-`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Two optional inputs carry what the agent did itself, and each becomes a verdict marked `reportedBy: "agent"`:
+`review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any, and optional `passes`. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. With a trace, `review_ui` grades the trace's passes: omit `passes` or send the same ones; different passes are refused with a 400 error. Without a trace, `review_ui` starts a new trace for the passes it was given (every pass when omitted). The response carries `passesRun`. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Two optional inputs carry what the agent did itself, and each becomes a verdict marked `reportedBy: "agent"`:
 
 - `lint`: `[{ tool, failingRules }]`, the linter rule names each run reported, or an empty list when it was clean. The lint rules that tool covers pass or fail. A tool left out keeps its rules delegated, and an `upgrade_required` rule stays unverified.
 - `dismissed`: `[{ ruleId, ruleSet?, reason }]` for probe, judge and agent rules the change cannot affect. Each is recorded `not_applicable` with the reason and is not evaluated. A lint rule cannot be dismissed: the linter decides. A dismissal that names no selected rule comes back as a notice.
@@ -176,7 +191,8 @@ Every result and delegated rule carries `ruleSet` and `revisionId`. Each result 
   - `check_unavailable`: Bugspray could not run the check: no helper for the probe, a lint rule whose package needs an upgrade, Clef unavailable, timed out or malformed, or more examples than one review judges.
 
   Reasons state the known cause and the numbers only. Bugspray does not explain why Clef was uncertain.
-- `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false, or a rule the agent dismissed.
+- `not_applicable`: a staged judge rule whose `appliesWhen` condition Clef judged false, or a rule the agent dismissed (whatever its pass).
+- `deferred`: a rule outside the requested passes, with `deferredPass` and the reason "Deferred to the `<pass>` pass." It is not evaluated, and the trace records no evidence or verdict for it.
 
 Two more optional inputs shape the feedback:
 
@@ -184,7 +200,7 @@ Two more optional inputs shape the feedback:
 
 #### Feedback
 
-`feedback` puts every recommended change from completed checks in plain language, ahead of `results`. `feedback.text` is ready to paste, and the same content is structured under `bigThingsToFix`, `smallThingsToImprove` and `unfinishedChecks`:
+`feedback` puts every recommended change from completed checks in plain language, ahead of `results`. `feedback.text` is ready to paste, and the same content is structured under `bigThingsToFix`, `smallThingsToImprove`, `unfinishedChecks` and `deferredChecks`:
 
 ```text
 Big things to fix
@@ -211,6 +227,7 @@ Unfinished checks
 - **Fix type:** the rule's `feedback.fixType`, else its ID's area (`information-clarity` is Copy, `layout` is Layout, `workflows` is Actions, `composition` is Interaction). An unmapped area is shown under its own name.
 - **Current → recommended:** judge rules quote each failing example's exact wording and location. Probe rules describe what the canonical helper observed. The recommendation is the rule's `feedback.recommended`, a canonical probe's fix, the rule's plain-English `explanation`, or its summary, in that order. Manifests can set `feedback: { title, fixType?, recommended? }` on any rule.
 - Duplicate findings merge into one item that lists every location. Empty groups are omitted. Passing checks never appear.
+- Deferred checks come last, under **Deferred to a later pass**, one line each: `* <pass> pass — <title> [reference]`. They are never listed as changes or as unfinished checks. `deferredChecks` holds `{ pass, fixType, title, details }` for each.
 - Unfinished checks list each unverified rule or example with its reason, plus delegated lint and agent checks still waiting for you. Items from `reviewerRecommendations` are marked "(reviewer recommendation)". A reviewer rewrite that cites a failed rule at the same location as an automated finding joins that finding as a "Reviewer's recommended copy" line instead of repeating it. Unfinished-check lines use plain explanations; the technical `reason` stays under each check's `details`.
 - Rule IDs, rule sets, revisions, verdicts and Clef scores stay in `results`. Each feedback item names its rules only under `details`.
 
@@ -218,13 +235,13 @@ Clef receives only each example's required text and measured control states, as 
 
 ### Rule traces
 
-A rule trace records, for one screen, why `select_ui_rules` recommended or skipped each considered rule and what `review_ui` did with it afterwards. Each rule row has an outcome: `recommended` (its `appliesTo` matched, or it has none), `explicit` (named in `ruleIds`), `no_match` (no condition matched) or `duplicate` (an earlier set in precedence order has the same rule ID). Each row lists the conditions checked, with evidence such as `component Button, KnowledgeBaseList.vue:42, <AcornButton>` or what was compared on a miss. The row's timeline adds `review_ui` events: the evidence IDs received, each verdict with a short reason and, for judge rules, Clef's choice and confidence, or the hand-back of lint and agent rules. People can browse traces in Bugspray under **Design rules → Rule traces**.
+A rule trace records, for one screen and the `passes` it ran (every pass for a trace that predates passes), why `select_ui_rules` recommended or skipped each considered rule and what `review_ui` did with it afterwards. Each rule row has an outcome: `recommended` (its `appliesTo` matched, or it has none), `explicit` (named in `ruleIds`), `no_match` (no condition matched) or `duplicate` (an earlier set in precedence order has the same rule ID). Each row lists the conditions checked, with evidence such as `component Button, KnowledgeBaseList.vue:42, <AcornButton>` or what was compared on a miss. The row's timeline adds `review_ui` events: the evidence IDs received, each verdict with a short reason and, for judge rules, Clef's choice and confidence, or the hand-back of lint and agent rules. People can browse traces in Bugspray under **Design rules → Rule traces**.
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `list_ui_rule_traces` | Optional `screen` (exact name), `project`, `rule` (traces that considered that rule ID), `ruleSet` (set key) and `outcome` (`recommended` or `skipped`), which both need `rule`, `limit` (1 to 100), `cursor` | Trace summaries, newest first, with counts of considered, recommended and failed rules, plus `nextCursor` and the screens and projects that have traces |
 | `get_ui_rule_trace` | `traceId` | The trace: its screen, the `change` with detections, and every considered rule with its `summary`, `ruleExplanation` (the rule's own `explanation` as it was when traced, when it has one), `explanation` (why it was or was not recommended), latest verdict and timeline |
-| `explain_rule_for_trace` | `traceId`, `ruleId`, optional `ruleSet` when the ID appears in several sets | Why the rule matched, or which conditions were checked and why none matched; for a duplicate, the rule that hid it. `rule` carries the `summary` and any `ruleExplanation` |
+| `explain_rule_for_trace` | `traceId`, `ruleId`, optional `ruleSet` when the ID appears in several sets | Why the rule matched, or which conditions were checked and why none matched; for a duplicate, the rule that hid it. For a rule deferred by the trace's passes, `explanation.deferredPass` names the pass and its summary ends "Deferred to the `<pass>` pass." `rule` carries the `summary` and any `ruleExplanation` |
 
 Use `explain_rule_for_trace` to answer "why not?" for a rule instead of re-deriving selection by hand.
 
@@ -330,7 +347,7 @@ If the shortlist has no convincing match, retry with `includeLibrary: true`. Thi
 
 ### `get_blueprint`
 
-Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (`version` is what the authoring tools take as `expectedVersion`): the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
+Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (`version` is what the authoring tools take as `expectedVersion`): the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`, `probe` and `pass`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
 
 ### `check_blueprint`
 
@@ -343,6 +360,8 @@ Input (`submitBlueprintCheckSchema`):
 | `screenshots` | 1–4 of `{ id, label, viewport: { width, height }, contentType, base64 }` (PNG, JPEG or WebP, each at most 2 MiB decoded). `viewport` is the browser viewport the screenshot was taken at |
 | `text` | Optional, up to 16 `{ id, text }` entries of visible copy for `wording` points |
 | `observations` | Optional, up to 24 `{ pointId, probe: { id, version, facts }, before, after }` from the canonical probe helpers, for `interaction` points |
+| `passes` | Optional [check passes](#check-passes) to grade: `shape`, `phone`, `keyboard`, `micro`, `refine` or `all`. Omitted grades every pass |
+| `settings` | Optional settings the page is used in: `desk`, `phone`, `wall`. Omitted means `["desk", "phone"]`. Without `phone`, phone-pass points are `not_applicable` with the reason that the page is not used on phones, and never count against readiness |
 
 Each checklist point is graded by its `method`:
 
@@ -353,18 +372,26 @@ Each checklist point is graded by its `method`:
 
 Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
 
-Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
+A point outside the requested passes is `deferred` with `deferredPass`, and is not graded even when its evidence was sent. `not_applicable` wins over `deferred`.
+
+Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`, `deferred`, `not_applicable`), `images` (with URLs), `passesRun`, `settings`, `deferredPointIds`, the readiness flags and `results`:
+
+- `handoffReady`: every required point in the requested passes passed.
+- `shapeReady`: every required `shape` point passed.
+- `shipReady`: every required point that applies passed, and no point is deferred. A screen merges when its latest check is `shipReady`.
+
+Each result has `pointId`, `pointText`, `method`, `required`, `pass` and `outcome` (`pass`, `fail`, `unverified`, `deferred` or `not_applicable`). A `deferred` result has `deferredPass` and a `reason`; a `not_applicable` result has a `reason`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
 
 When the user asks for a grade, agents report the check (and any `review_ui` results) in the grading format from the `build-with-blueprints` skill's [When asked for a grade](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints/SKILL.md#when-asked-for-a-grade) section: a review boundary, the blueprint result labelled Bugspray check or Manual review, then one section per area with numbered findings labelled by where each rule applies. The `check_blueprint` tool description carries the same format for agents without the skill.
 
 ### `list_blueprint_checks`
 
-Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
+Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`. Each summary carries the check's `passesRun`, `settings`, `deferredPointIds`, `counts`, `handoffReady`, `shapeReady` and `shipReady`, so an agent can find the screens with deferred points before merging. A check stored before passes reads as having run every pass for desk and phone, with `handoffReady` as both other flags; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
 
 Each item also has:
 
 - `returned`: `{ note, by, at }` when a reviewer sent the check back to the agent from the check page, otherwise `null`. A newer note replaces the earlier one.
-- `movedTo`: `{ checkId, blueprint }` when a reviewer re-checked the screen against a different blueprint, otherwise `null`. Bugspray grades the same screenshots, wording and observations against that blueprint's published revision and stores the result as a new check.
+- `movedTo`: `{ checkId, blueprint }` when a reviewer re-checked the screen against a different blueprint, otherwise `null`. Bugspray grades the same screenshots, wording and observations against that blueprint's published revision, for the same passes and settings, and stores the result as a new check.
 
 Before handing off, an agent lists the checks for its screen (`{ blueprintId, route, repository }`). If the latest check has `returned`, it addresses `returned.note` and calls `check_blueprint` again. If it has `movedTo`, it follows `movedTo.blueprint` from then on. Sending a check back and re-checking it are reviewer actions in the web app (`POST /api/blueprint-checks/:id/return` and `/recheck`), not MCP tools.
 

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { checkPassSchema } from "./check-passes.js";
 import { contextGapSchema, MAX_APP_MAP_REGIONS, regionFactsSchema, regionKindSchema, reviewTargetSchema } from "./app-map.js";
 import { componentNameSchema, packageNameSchema, releaseVersionSchema, surfaceKeySchema } from "./ui-change-detection.js";
 
@@ -52,6 +53,10 @@ const base = {
   ])
     .refine(value => !value.split("#")[0].split("/").includes(".."), "Rule sources stay inside the manifest directory."),
   priority: z.enum(["P0", "P1", "P2", "P3"]),
+  // Extension: the check pass the rule runs in (shape, phone, keyboard or micro). Without it a probe rule follows its
+  // probe (focus and keyboard probes keyboard, row and disabled-control probes micro, a narrow-width probe phone) and
+  // every other rule is shape. A rule outside the passes a request names is deferred, not graded.
+  pass: checkPassSchema.optional(),
   appliesTo: appliesToSchema.nullish().transform(value => value ?? undefined),
   // Extension: how a failure reads in review_ui's plain-language feedback. Without it the feedback uses the
   // summary as the title and recommendation, and derives the fix type from the rule ID's area.

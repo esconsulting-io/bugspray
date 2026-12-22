@@ -32,6 +32,7 @@ export function blueprintChanges(before: BlueprintContent | null, after: Bluepri
     if (old.text !== point.text) add("checklist", `Reworded ${label}.`);
     if (old.method !== point.method) add("checklist", `${label[0].toUpperCase()}${label.slice(1)} is now checked this way: ${checkMethodLabels[point.method]}.`);
     if (old.required !== point.required) add("checklist", `Made ${label} ${point.required ? "required" : "optional"}.`);
+    if (old.pass !== point.pass) add("checklist", point.pass ? `Moved ${label} to the ${point.pass} pass.` : `${label[0].toUpperCase()}${label.slice(1)} now follows its check method's pass.`);
     if (old.exampleId !== point.exampleId) add("checklist", `Changed the example for ${label}.`);
   });
   const kept = new Set(after.checklist.map(point => point.id));

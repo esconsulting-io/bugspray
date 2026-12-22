@@ -3,6 +3,7 @@ import {
   type DesignRule, type DesignRuleManifest, type RuleSelectionChange
 } from "../../shared/design-rules.js";
 import type { ReviewTarget } from "../../shared/app-map.js";
+import { deferredReason, rulePassOf, type CheckPass } from "../../shared/check-passes.js";
 import type { RuleSetRef } from "../../shared/design-rule-sets.js";
 import { compareVersions, upgradeCommand } from "../../shared/ui-change-detection.js";
 import type { ConditionCheck, RuleExplanation, TraceRuleRef } from "../../shared/ui-rule-traces.js";
@@ -39,6 +40,8 @@ export type SelectedRule = {
   revisionId: string | null;
   source: RuleSource;
   matchedBy: string[];
+  // The check pass the rule runs in (its declared pass, or derived from its probe; lint, judge and agent rules are shape).
+  pass: CheckPass;
   // Only set when the installed lint package is older than the rule's introducedIn (or missing): it cannot report the rule.
   status?: "upgrade_required";
   instructions: Record<string, unknown>;
@@ -48,6 +51,8 @@ export type SelectedRule = {
  * manifest identity (RuleSource.manifest).
  */
 export type RuleConsideration = TraceRuleRef & Pick<DesignRule, "enforcement" | "priority" | "summary"> & {
+  // The rule's check pass, as selectDesignRules derived it.
+  pass?: CheckPass;
   // The rule's own plain-English explanation (DesignRule.explanation). `explanation` is why it was or was not recommended.
   ruleExplanation?: string;
   explanation: RuleExplanation;
@@ -76,7 +81,7 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
       const reference = loaded.references?.[rule.id];
       const ref = { ruleSet: loaded.ruleSet ?? null, revisionId: loaded.revisionIds?.[rule.id] ?? null, ...(reference ? { reference } : {}) };
       const match = matchRule(rule, change);
-      const consideration = { ruleId: rule.id, ...ref, source: manifest, enforcement: rule.enforcement, priority: rule.priority, summary: rule.summary,
+      const consideration = { ruleId: rule.id, ...ref, source: manifest, enforcement: rule.enforcement, priority: rule.priority, summary: rule.summary, pass: rulePassOf(rule),
         ...(rule.explanation ? { ruleExplanation: rule.explanation } : {}) };
       // The first manifest listed wins a duplicated ID, so an app manifest cannot shadow a shared rule silently.
       const winner = seen.get(rule.id);
@@ -106,6 +111,7 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
         ...ref,
         source: ruleSource(loaded, rule.source, manifest),
         matchedBy: reasons,
+        pass: consideration.pass,
         ...(upgrade?.status ? { status: upgrade.status } : {}),
         instructions
       });
@@ -116,6 +122,35 @@ export function selectDesignRules(manifests: LoadedManifest[], change: RuleSelec
   }
   return selection;
 }
+
+/** A rule select_ui_rules or review_ui leaves for a later pass, as both list it. */
+export type DeferredRule = { ruleId: string; reference?: string; ruleSet: RuleSetRef | null; revisionId: string | null; pass: CheckPass };
+
+/**
+ * Splits a selection by check pass: the tiers keep only rules in `passes`, and every other selected rule is deferred.
+ * Each deferred rule's consideration gains deferredPass and says so in its summary, so the trace explains the deferral.
+ * `keep` holds rules graded regardless of their pass (rules the agent dismissed, which are not applicable).
+ */
+export function deferByPass<T extends Omit<RuleSelection, "considered" | "skipped">>(selection: T, passes: readonly CheckPass[],
+  keep: (rule: SelectedRule) => boolean = () => false): { selection: T; deferred: SelectedRule[] } {
+  const deferred: SelectedRule[] = [];
+  const tiers = Object.fromEntries((["lint", "probe", "judge", "agent"] as const).map(tier => [tier, selection[tier].filter(rule => {
+    if (passes.includes(rule.pass) || keep(rule)) return true;
+    deferred.push(rule);
+    return false;
+  })]));
+  const passOf = new Map(deferred.map(rule => [traceKey(rule), rule.pass]));
+  const considerations = selection.considerations.map(rule => {
+    const pass = rule.explanation.outcome === "duplicate" ? undefined : passOf.get(`${rule.ruleId}@${rule.ruleSet?.id ?? rule.source}`);
+    return pass ? { ...rule, explanation: { ...rule.explanation, deferredPass: pass, summary: `${rule.explanation.summary} ${deferredReason(pass)}` } } : rule;
+  });
+  return { selection: { ...selection, ...tiers, considerations }, deferred };
+}
+const traceKey = (rule: SelectedRule) => `${rule.id}@${rule.ruleSet?.id ?? rule.source.manifest}`;
+
+/** How select_ui_rules and review_ui list a deferred rule. */
+export const deferredEntry = (rule: SelectedRule): DeferredRule =>
+  ({ ruleId: rule.id, ...(rule.reference ? { reference: rule.reference } : {}), ruleSet: rule.ruleSet, revisionId: rule.revisionId, pass: rule.pass });
 
 /**
  * Checks every appliesTo condition against the change. `reasons` and `files` drive selection; `conditions` say what

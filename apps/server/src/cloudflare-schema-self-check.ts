@@ -105,6 +105,8 @@ const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0
 const traceRuleExplanationMigration = await readFile(path.join(rootDir, "migrations/0066_ui_rule_trace_rule_explanation.sql"), "utf8");
 const blueprintsMigration = await readFile(path.join(rootDir, "migrations/0067_blueprints.sql"), "utf8");
 const blueprintCheckActionsMigration = await readFile(path.join(rootDir, "migrations/0068_blueprint_check_actions.sql"), "utf8");
+const blueprintCheckPassesMigration = await readFile(path.join(rootDir, "migrations/0078_blueprint_check_passes.sql"), "utf8");
+const traceCheckPassesMigration = await readFile(path.join(rootDir, "migrations/0079_ui_rule_trace_passes.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -725,6 +727,38 @@ assert.deepEqual({ ...database.prepare("SELECT evidence_json, returned_note, ret
 database.prepare(`UPDATE blueprint_checks SET evidence_json = '{"text":[]}', returned_note = 'Fix the list.', returned_by = 'Andy', returned_at = ?, moved_to_check_id = 'bpc_schema03'
   WHERE id = 'bpc_schema02'`).run(timestamp);
 assert.throws(() => database.prepare("UPDATE blueprint_checks SET evidence_json = 'not json' WHERE id = 'bpc_schema02'").run(), "stored evidence is JSON");
+
+// 0078 adds check passes: older checks and results keep their rows with null passes, settings and readiness, and zero
+// deferred and not-applicable counts; results take the two new outcomes and a constrained point pass.
+database.prepare(`INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, region_json)
+  VALUES ('bpc_schema02', 'open-item', 0, 'Point.', 'screenshot', 1, 'fail', '{"x":1}')`).run();
+database.exec(blueprintCheckPassesMigration);
+assert.deepEqual({ ...database.prepare(`SELECT passes_json, settings_json, deferred_point_ids_json, deferred_count, not_applicable_count, shape_ready, ship_ready, handoff_ready
+  FROM blueprint_checks WHERE id = 'bpc_schema02'`).get() }, { passes_json: null, settings_json: null, deferred_point_ids_json: null, deferred_count: 0,
+  not_applicable_count: 0, shape_ready: null, ship_ready: null, handoff_ready: 1 }, "older checks read as having run every pass");
+assert.deepEqual({ ...database.prepare("SELECT point_id, outcome, region_json, point_pass FROM blueprint_check_results WHERE check_id = 'bpc_schema02'").get() },
+  { point_id: "open-item", outcome: "fail", region_json: '{"x":1}', point_pass: null }, "results stored before passes are kept");
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name = 'blueprint_check_results_before_passes'").get()?.count, 0);
+// The previous release's inserts still work.
+database.prepare(`INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, pass_count, fail_count, unverified_count, handoff_ready, principal, created_at)
+  VALUES ('bpc_schema03', 'bp_schema01', 'bpr_schema01', '/exceptions', 1, 0, 0, 1, 'mcp', ?)`).run(timestamp);
+const insertPassResult = database.prepare(`INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, point_pass)
+  VALUES ('bpc_schema03', ?, 0, 'Point.', 'phone', 1, ?, ?)`);
+insertPassResult.run("old-style", "pass", null);
+insertPassResult.run("deferred", "deferred", "phone");
+insertPassResult.run("desk-only", "not_applicable", "phone");
+assert.throws(() => insertPassResult.run("bad-pass", "pass", "refine"), "a stored point pass is one of the four passes");
+assert.throws(() => insertPassResult.run("bad-outcome", "skipped", "shape"), "check outcomes are still constrained");
+assert.throws(() => database.prepare("UPDATE blueprint_checks SET passes_json = 'shape' WHERE id = 'bpc_schema03'").run(), "passes are JSON");
+assert.throws(() => database.prepare("UPDATE blueprint_checks SET ship_ready = 2 WHERE id = 'bpc_schema03'").run(), "readiness is a flag");
+database.prepare("DELETE FROM blueprint_checks WHERE id = 'bpc_schema03'").run();
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM blueprint_check_results WHERE check_id = 'bpc_schema03'").get()?.count, 0, "rebuilt results still cascade");
+
+// 0079 records a trace's passes: older traces have none (they ran every pass); passes are JSON.
+database.exec(traceCheckPassesMigration);
+assert.equal(database.prepare("SELECT passes_json FROM ui_rule_traces WHERE id = 'trc_schema02'").get()?.passes_json, null);
+database.prepare(`UPDATE ui_rule_traces SET passes_json = '["shape"]' WHERE id = 'trc_schema02'`).run();
+assert.throws(() => database.prepare("UPDATE ui_rule_traces SET passes_json = 'shape' WHERE id = 'trc_schema02'").run(), "trace passes are JSON");
 
 database.close();
 

@@ -139,10 +139,11 @@ export const toneDot: Record<HealthTone, string> = {
 };
 
 /** How a screen's latest check reads in lists: outdated first, since its result no longer applies. */
-export function checkStatus(check: { outdated: boolean; counts: { pass: number; fail: number; unverified: number } }): { tone: HealthTone; label: string } {
+export function checkStatus(check: { outdated: boolean; counts: { pass: number; fail: number; unverified: number; deferred?: number } }): { tone: HealthTone; label: string } {
   if (check.outdated) return { tone: "neutral", label: "Outdated" };
   if (check.counts.fail > 0) return { tone: "danger", label: "Needs a fix" };
   if (check.counts.unverified > 0) return { tone: "warning", label: "Couldn't tell" };
+  if (check.counts.deferred) return { tone: "warning", label: "Later passes left" };
   return { tone: "success", label: "Passing" };
 }
 
