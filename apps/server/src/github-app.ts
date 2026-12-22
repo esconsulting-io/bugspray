@@ -160,11 +160,11 @@ export async function getGitHubInstallation(config: GitHubAppConfig, installatio
   const response = await githubFetch(config, `/app/installations/${installationId}`, {
     headers: { Authorization: `Bearer ${await createGitHubAppJwt(config)}` }
   });
-  const body = await response.json() as { id?: number; account?: { login?: string }; app_id?: number };
+  const body = await response.json() as { id?: number; account?: { login?: string }; app_id?: number; suspended_at?: string | null };
   if (body.id !== installationId || String(body.app_id) !== config.appId || !body.account?.login) {
     throw new GitHubApiError("GitHub did not return the expected app installation.");
   }
-  return { id: installationId, account: body.account.login };
+  return { id: installationId, account: body.account.login, suspended: Boolean(body.suspended_at) };
 }
 
 export async function listGitHubRepositories(config: GitHubAppConfig, installationId: number) {

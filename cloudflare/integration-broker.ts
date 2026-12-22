@@ -239,6 +239,13 @@ export default {
           }
         }
         if (url.pathname === "/internal/github/authorize") return await githubAuthorize(env, tenant, body);
+        if (url.pathname === "/internal/github/installations") {
+          const { results: installations } = await env.CONTROL_DB.prepare(
+            "SELECT installation_id AS id, account FROM broker_github_installations WHERE tenant_id = ? ORDER BY account COLLATE NOCASE, installation_id"
+          ).bind(tenant.id).all();
+          return json({ installations });
+        }
+        if (url.pathname === "/internal/github/reconnect") return await reconnectGitHub(env, tenant, body);
         if (url.pathname === "/internal/github/repositories") return await githubRepositories(env, tenant, body);
         if (url.pathname === "/internal/github/issues") return await githubIssue(env, tenant, body);
         if (url.pathname === "/internal/github/issues/update") return await githubIssueUpdate(env, tenant, body);
@@ -692,6 +699,19 @@ async function linearRevoke(env: BrokerBindings, tenant: BrokerTenant, body: Rec
   });
   await auditBestEffort(env, tenant.id, "DISCONNECT_LINEAR", String(body.workspaceId), 200);
   return json({ revoked: true });
+}
+
+/** Only restore an installation already assigned to the authenticated workspace. */
+async function reconnectGitHub(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {
+  const id = await tenantInstallation(env, tenant.id, body.installationId);
+  const installation = await getGitHubInstallation(githubConfig(env), id).catch(error => {
+    if (error.notFound) throw Object.assign(new Error("This GitHub installation is no longer available. Install the GitHub App again."), { status: 409 });
+    throw error;
+  });
+  if (installation.suspended || installation.account !== body.account) {
+    throw Object.assign(new Error("The GitHub installation is suspended or the account changed. Check the installation on GitHub."), { status: 409 });
+  }
+  return json({ id, account: installation.account });
 }
 
 async function githubRepositories(env: BrokerBindings, tenant: BrokerTenant, body: Record<string, unknown>) {

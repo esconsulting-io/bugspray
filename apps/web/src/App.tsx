@@ -2047,6 +2047,7 @@ function SettingsPage({ session }: { session: Session }) {
     prPreviewUrlTemplateError,
     linearTeams,
     githubRepositories,
+    githubReconnect,
     slackChannels,
     disconnectIntegration
   } = useSettingsState({ initialSuccess: connectedIntegrationMessage(new URLSearchParams(window.location.search)) });
@@ -2208,7 +2209,7 @@ function SettingsPage({ session }: { session: Session }) {
                 </Badge>
               </div>
               <p className="mt-1 text-xs leading-5 text-slate-500">
-                Install the Bugspray GitHub App with Issues access on only the repositories Bugspray should use.
+                Connect a GitHub installation, then choose which repository Bugspray should use.
               </p>
             </div>
             {settings.githubConnected ? (
@@ -2271,9 +2272,17 @@ function SettingsPage({ session }: { session: Session }) {
                 The deployment administrator must configure the GitHub App secrets before it can be connected.
               </p>
             ) : (
-              <Button type="button" onClick={() => window.location.assign("/api/integrations/github/install")}>
-                Connect GitHub
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                {githubReconnect.installations.map(item => (
+                  <Button key={item.id} type="button" disabled={githubReconnect.busy} onClick={() => void githubReconnect.reconnect(item)}>
+                    Reconnect {item.account}
+                  </Button>
+                ))}
+                <Button type="button" disabled={githubReconnect.busy} variant={githubReconnect.installations.length ? "secondary" : "primary"}
+                  onClick={() => window.location.assign("/api/integrations/github/install")}>
+                  {githubReconnect.installations.length ? "Install for another account" : "Connect GitHub"}
+                </Button>
+              </div>
             )}
           </div>
           </Card>

@@ -11,6 +11,7 @@ type SettingsAvailability = Pick<
   Settings,
   | "automaticReauthAvailable"
   | "githubAppAvailable"
+  | "githubReconnectAvailable"
   | "linearAppAvailable"
   | "localAuthBrowserAvailable"
   | "mcpActivityAvailable"

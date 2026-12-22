@@ -23,7 +23,7 @@ import { suitePlanJsonParser } from "./suite-plan-body.js";
 import { SUITE_PLAN_MAX_BYTES } from "../../shared/suite-plan-bridge.js";
 import { registerSuitePlanRoutes, dispatchSuitePlanRoute, suitePlanRoutePattern } from "./suite-plan-routes.js";
 import { registerSuitePlanningRoute, planningRouteInput } from "./suite-planning-routes.js";
-import { registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
+import { canManageSuiteDiscovery, registerSuiteDiscoveryRoutes } from "./suite-discovery-routes.js";
 import { createMergeRiskSettings, registerMergeRiskSettingsRoutes } from "./merge-risk-settings.js";
 import { registerInventoryReadRoute } from "./suite-inventory-routes.js";
 import { workerCandidateInventoryImports, workerSuiteDiscovery, workerSuitePlanningCoordinator, workerSuitePlanRuntime } from "./suite-inventory-provider.js";
@@ -1337,6 +1337,7 @@ async function getWorkerSettings(env: BugsprayBindings): Promise<Settings> {
     automaticReauthAvailable: true,
     linearAppAvailable: Boolean(broker || linearConfig(env)),
     githubAppAvailable: Boolean(broker || githubAppConfig(env)),
+    githubReconnectAvailable: Boolean(broker),
     slackAppAvailable: Boolean(broker || slackConfig(env))
   });
 }
@@ -2966,6 +2967,38 @@ function registerApplicationRoutes(
     await env.REPRO_QUEUE.send(runnerQueueMessage(env, job));
     await writeAuditEvent(env, responseActor(res), "VALIDATE_AUTH_PROFILE", `/api/auth-profiles/${profileId}`, 202);
     res.status(202).json(await getAuthProfile(profileId));
+  }));
+
+  async function githubReconnectBroker(res: express.Response) {
+    if (!canManageSuiteDiscovery(res.locals) || res.locals.bugsprayServiceToken)
+      throw new HttpError(403, "A workspace administrator must reconnect GitHub.");
+    const broker = await readIntegrationBrokerConfig(env);
+    if (!broker) throw new HttpError(409, "GitHub reconnection requires the integration broker.");
+    return broker;
+  }
+
+  app.get("/api/integrations/github/installations", asyncRoute(async (_req, res) => {
+    const broker = await githubReconnectBroker(res);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(await brokerRequest(broker, "/internal/github/installations", env.BUGSPRAY_TENANT_ID, {}));
+  }));
+
+  app.post("/api/integrations/github/reconnect", asyncRoute(async (req, res) => {
+    const broker = await githubReconnectBroker(res);
+    const { id, account } = req.body ?? {};
+    if (!Number.isSafeInteger(id) || id < 1 || typeof account !== "string" || !account || account.length > 100)
+      throw badRequest("Choose a GitHub installation.");
+    const verified = await brokerRequest<{ id: number; account: string }>(broker, "/internal/github/reconnect",
+      env.BUGSPRAY_TENANT_ID, { installationId: id, account }, { preserveSafeClientErrors: true });
+    if (verified.id !== id || verified.account !== account) throw new HttpError(409, "Refresh the GitHub installation list.");
+    // Never replace another admin's connection or let an outstanding installer callback overwrite this choice.
+    const updated = await run(env.DB, `UPDATE settings SET github_installation_id = ?, github_account = ?,
+      github_repository_id = NULL, github_repository = '', auto_create_github_issues = 0,
+      github_setup_state_hash = NULL, github_setup_state_expires_at = NULL
+      WHERE id = 1 AND github_installation_id IS NULL`, [id, verified.account]);
+    if (!updated.meta.changes) throw new HttpError(409, "GitHub is already connected. Reload Settings.");
+    await writeAuditEventBestEffort(env, responseActor(res), "RECONNECT_GITHUB", String(id), 200);
+    res.set("Cache-Control", "no-store").json(await getSettings());
   }));
 
   app.get("/api/integrations/github/install", asyncRoute(async (_req, res) => {

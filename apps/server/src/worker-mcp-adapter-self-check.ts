@@ -1898,6 +1898,52 @@ try {
   delete bindings.BUGSPRAY_BROKER_TOKEN;
   delete bindings.INTEGRATION_BROKER;
 }
+// Reconnecting must invalidate outstanding setup callbacks without restoring repository writes.
+{
+  const base = `http://127.0.0.1:${workerAddress.port}/api/integrations/github`;
+  const headers = { Origin: bindings.QA_SUITE_PUBLIC_URL, Cookie: mcpCookie, "Content-Type": "application/json" };
+  const choice = { id: 123, account: "example-org" };
+  const post = (body: unknown) => fetch(base + "/reconnect", { method: "POST", headers, body: JSON.stringify(body) });
+  Object.assign(bindings, {
+    BUGSPRAY_BROKER_PUBLIC_URL: "https://integrations.example.com",
+    BUGSPRAY_BROKER_PUBLIC_JWK: JSON.stringify({ ...personalGitHubKey, alg: "ES256", use: "sig" }),
+    BUGSPRAY_BROKER_TOKEN: "reconnect-broker-token-at-least-32-characters",
+    INTEGRATION_BROKER: { async fetch(request: Request) {
+      assert.equal(request.headers.get("X-Bugspray-Tenant"), bindings.BUGSPRAY_TENANT_ID);
+      const path = new URL(request.url).pathname;
+      if (path === "/internal/github/installations") return Response.json({ installations: [choice] });
+      assert.equal(path, "/internal/github/reconnect");
+      const body = await request.json() as { installationId: number };
+      if (body.installationId !== choice.id) return Response.json({ error: "Foreign installation" }, { status: 403 });
+      return Response.json(choice);
+    } }
+  });
+  try {
+    database.exec("UPDATE settings SET github_setup_state_hash='pending', github_setup_state_expires_at=9999999999999 WHERE id=1");
+    assert.deepEqual(await (await fetch(base + "/installations", { headers })).json(), { installations: [choice] });
+    assert.equal((await post({ id: -1 })).status, 400);
+    assert.equal((await post({ ...choice, id: 777 })).status, 403);
+    assert.equal((await post({ ...choice, account: "wrong" })).status, 409);
+    const reconnected = await post(choice);
+    assert.equal(reconnected.status, 200);
+    const saved = await reconnected.json() as Record<string, unknown>;
+    assert.equal(saved.githubAccount, choice.account);
+    assert.equal(saved.githubConnected, true);
+    assert.equal(saved.githubRepositoryId, null);
+    assert.equal(saved.autoCreateGitHubIssues, false);
+    assert.equal(database.prepare("SELECT github_setup_state_hash FROM settings WHERE id=1").get()?.github_setup_state_hash, null);
+    assert.equal((await post(choice)).status, 409);
+    assert.equal((await fetch(base, { method: "DELETE", headers })).status, 200);
+    assert.equal((await post(choice)).status, 200);
+    assert.equal((await fetch(base, { method: "DELETE", headers })).status, 200);
+  } finally {
+    delete bindings.BUGSPRAY_BROKER_PUBLIC_URL;
+    delete bindings.BUGSPRAY_BROKER_PUBLIC_JWK;
+    delete bindings.BUGSPRAY_BROKER_TOKEN;
+    delete bindings.INTEGRATION_BROKER;
+  }
+}
+
 const mcpActivityList = await fetch(`http://127.0.0.1:${workerAddress.port}/api/mcp-activity`, {
   headers: { Origin: bindings.QA_SUITE_PUBLIC_URL, Cookie: mcpCookie }
 });
