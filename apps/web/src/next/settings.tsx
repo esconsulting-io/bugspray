@@ -254,6 +254,7 @@ export function SettingsPage() {
         slackChannels={state.slackChannels}
         linearTeams={state.linearTeams}
         githubRepositories={state.githubRepositories}
+        githubReconnect={state.githubReconnect}
         prPreviewUrlTemplateError={state.prPreviewUrlTemplateError}
         onDisconnect={(provider) => void state.disconnectIntegration(provider)}
       />
@@ -287,12 +288,13 @@ export function SettingsPage() {
  * Integrations
  * -------------------------------------------------------------------------------------------- */
 
-function IntegrationsSection({ settings, onChange, slackChannels, linearTeams, githubRepositories, prPreviewUrlTemplateError, onDisconnect }: {
+function IntegrationsSection({ settings, onChange, slackChannels, linearTeams, githubRepositories, githubReconnect, prPreviewUrlTemplateError, onDisconnect }: {
   settings: Settings;
   onChange: (settings: Settings) => void;
   slackChannels: SlackChannel[];
   linearTeams: LinearTeam[];
   githubRepositories: GitHubRepository[];
+  githubReconnect: ReturnType<typeof useSettingsState>["githubReconnect"];
   prPreviewUrlTemplateError: string;
   onDisconnect: (provider: "github" | "linear" | "slack") => void;
 }) {
@@ -436,10 +438,19 @@ function IntegrationsSection({ settings, onChange, slackChannels, linearTeams, g
         <IntegrationPanel
           name="GitHub"
           icon={<GitHubIcon />}
-          summary={settings.githubAppAvailable ? "Not installed. Install the app to file issues and run suites on pull requests." : "Unavailable on this deployment."}
-          actions={settings.githubAppAvailable ? <AcornButton variant="primary" onClick={install("github")}>Install GitHub app</AcornButton> : <StatusBadge tone="neutral" label="Not installed" />}
+          summary={settings.githubAppAvailable ? "Connect an installation to file issues and run pull request checks." : "Unavailable on this deployment."}
+          actions={settings.githubAppAvailable ? <AcornButton variant={githubReconnect.installations.length ? "ghost" : "primary"} disabled={githubReconnect.busy} onClick={install("github")}>Install GitHub app</AcornButton> : <StatusBadge tone="neutral" label="Not installed" />}
           inactive
         >
+          {githubReconnect.installations.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {githubReconnect.installations.map(item => (
+                <AcornButton key={item.id} variant="primary" disabled={githubReconnect.busy} onClick={() => void githubReconnect.reconnect(item)}>
+                  Reconnect {item.account}
+                </AcornButton>
+              ))}
+            </div>
+          )}
           {settings.githubAppAvailable
             ? <PrPreviewUrlRow value={settings.prPreviewUrlTemplate} disabled />
             : <WarningAlert>The deployment administrator must configure the GitHub App secrets before it can be connected.</WarningAlert>}

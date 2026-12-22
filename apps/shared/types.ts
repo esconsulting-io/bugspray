@@ -459,6 +459,7 @@ export type Settings = {
   linearTeamName: string;
   autoCreateLinearIssues: boolean;
   githubAppAvailable: boolean;
+  githubReconnectAvailable?: boolean;
   githubConnected: boolean;
   githubAccount: string;
   githubRepositoryId: number | null;

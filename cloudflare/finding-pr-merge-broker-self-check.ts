@@ -4,6 +4,33 @@ import { mergeRiskBroker } from "./merge-risk-broker-fixture.js";
 import { fakeMergeGitHub } from "../apps/server/src/merge-risk-merge-fixture.js";
 import { MERGE_RISK_INSTALLATION as installation, MERGE_RISK_REPOSITORY as repository, MERGE_RISK_CANDIDATE as sha } from "../apps/server/src/merge-risk-fixture.js";
 
+test("reconnect lists only tenant-owned installations and verifies the selected account with GitHub", async () => {
+  const { call, database, env } = await mergeRiskBroker([]);
+  const original = globalThis.fetch;
+  let calls = 0, status = 200, suspended = false;
+  globalThis.fetch = async input => {
+    calls++;
+    assert.equal(String(input), env.GITHUB_API_URL + "/app/installations/555");
+    return Response.json({ id: 555, account: { login: "esconsulting" }, app_id: env.BUGSPRAY_GITHUB_APP_ID,
+      suspended_at: suspended ? "2026-01-01" : null }, { status });
+  };
+  try {
+    const result = await call("installations", null);
+    const rows = result.body.installations as { id: number; account: string }[];
+    assert.deepEqual(rows.map(row => row.id).sort(), [installation, 555].sort());
+    assert.ok(rows.every(row => row.account === "esconsulting"));
+    const reconnect = (id = 555, account = "esconsulting") => call("reconnect", null, "esconsulting", { installationId: id, account });
+    assert.equal((await reconnect(777)).status, 403);
+    assert.equal(calls, 0);
+    assert.deepEqual(await reconnect(), { status: 200, body: { id: 555, account: "esconsulting" } });
+    assert.equal((await reconnect(555, "different")).status, 409);
+    suspended = true;
+    assert.equal((await reconnect()).status, 409);
+    status = 404;
+    assert.equal((await reconnect()).status, 409);
+  } finally { globalThis.fetch = original; database.close(); }
+});
+
 test("branch metadata broker enforces tenant installation ownership without exposing installation merges", async () => {
   const { database, call } = await mergeRiskBroker([]);
   const github = fakeMergeGitHub(), restore = github.install();
