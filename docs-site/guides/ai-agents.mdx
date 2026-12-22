@@ -75,7 +75,7 @@ A repository names the UI review project it reviews against with a committed **p
 A workspace administrator creates the project and orders its rule sets in **Settings → UI review**. Rules are edited on the **Design rules** page (`/next/rules`) or from an agent with the [design rule MCP tools](/reference/mcp#edit-rules-from-an-agent).
 </Step>
 <Step title="Commit the project link">
-Copy the snippet shown in the project form into `.bugspray/ui-review.json` at the repository root and commit it:
+Copy the snippet shown in the project form into `.bugspray/ui-review.json` at the repository root and commit it. For an app in a subdirectory of its repository, such as `web/` in a monorepo, put it in that directory instead, with the app's `.bugspray/app-map.json` beside it; the review then describes only that app's files, relative to its directory:
 ```json
 {
   "version": 1,

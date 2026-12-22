@@ -1,9 +1,10 @@
 // describe-ui-change.mjs: the project link and origin repository it prints next to `change` (and the errors that
 // tell an agent exactly how to create the project link), project detection settings, the Acorn fallback (pinned to
-// the pre-settings golden output), lint package versions, and that its output selects the right rules.
+// the pre-settings golden output), lint package versions, apps at the repository root and in a subdirectory with
+// their own `.bugspray/`, and that its output selects the right rules.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,7 @@ import { selectUiRulesInputSchema } from "../apps/shared/ui-review.js";
 import { DEFAULT_SIGNIFICANT_COMPONENTS, MAX_APP_MAP_REGIONS } from "../apps/shared/app-map.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, MAX_APP_MAP_REGIONS as SCRIPT_MAX_REGIONS, appMapProblem, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
+import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, MAX_APP_MAP_REGIONS as SCRIPT_MAX_REGIONS, appMapProblem, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, projectRoot, readProjectLink, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs");
@@ -44,8 +45,8 @@ const repo = (base: Record<string, string>, head: Record<string, string>, projec
   write(directory, head);
   return directory;
 };
-const describe = (cwd: string, detection?: unknown) => {
-  const args = [script, "--base", "HEAD", "--cwd", cwd];
+const describe = (cwd: string, detection?: unknown, extra: string[] = []) => {
+  const args = [script, "--base", "HEAD", "--cwd", cwd, ...extra];
   if (detection !== undefined) {
     const file = path.join(scratch(), "detection.json");
     writeFileSync(file, JSON.stringify(detection));
@@ -59,7 +60,7 @@ const describe = (cwd: string, detection?: unknown) => {
   // e. Every output is a valid select_ui_rules change, and with the linked project a valid select_ui_rules input.
   assert.deepEqual(ruleSelectionChangeSchema.parse(change), change);
   selectUiRulesInputSchema.parse(output);
-  return { project: output.project, change, stderr: result.stderr };
+  return { project: output.project, repository: output.repository, change, stderr: result.stderr };
 };
 const pick = (change: Record<string, unknown>) => ({ changedFiles: change.changedFiles, components: change.components, surfaces: change.surfaces, styleChanged: change.styleChanged });
 const manifest = (rules: unknown[]): LoadedManifest => ({ repository: null, path: null, provenance: "submitted", manifest: designRuleManifestSchema.parse({ version: 1, owner: "fixture", rules }) });
@@ -97,7 +98,7 @@ function run(cwd: string) {
 }
 
 try {
-  // Found from a subdirectory: the git toplevel decides, not the cwd. Project and origin repository sit next to change.
+  // Found from a subdirectory without its own project link: the git toplevel decides, not the cwd. Project and origin repository sit next to change.
   // Without --detection the Acorn fallback warning names the linked project and the get_ui_change_detection call to make.
   const linked = repository({ files: linkFiles(JSON.parse(uiReviewProjectLinkSnippet("web-app"))), origin: "git@github.com:esconsulting-io/syncly-next.git" });
   const ok = run(path.join(linked, "src/views"));
@@ -438,6 +439,70 @@ try {
   assert.equal(broken.change.appMap, undefined);
   assert.equal(broken.change.targets, undefined);
   assert.match(broken.stderr, /app-map\.json: regions\[0\]\.parent names unknown region "nowhere"\. Continuing without the app map/);
+
+  // Apps in one repository: the platform at the root (its own link and map), web/ with its own .bugspray/ and
+  // lockfile, and apps/admin, a workspace member with a link but no lockfile, locked by the root's workspace.
+  const lintLock = (version: string) => `lockfileVersion: '9.0'\npackages:\n  '${ACORN_LINT_PACKAGE}@${version}':\n    resolution: {}\n`;
+  const region = (id: string, file: string) => ({ id, name: id, kind: "drawer", view: "/editor", files: [file] });
+  const monorepo = repo({
+    "package.json": JSON.stringify({ name: "platform", packageManager: "pnpm@9.12.0", devDependencies: { [ACORN_LINT_PACKAGE]: "^0.3.0" } }),
+    "pnpm-lock.yaml": lintLock("0.4.0"),
+    ".bugspray/app-map.json": JSON.stringify({ version: 1, regions: [region("platform-editor", "web/src/lab/EvaluationSetEditor.vue")] }),
+    "server/main.py": "print('a')\n",
+    "web/.bugspray/ui-review.json": JSON.stringify({ version: 1, project: "web" }),
+    "web/.bugspray/app-map.json": JSON.stringify({ version: 1, regions: [region("question-editor", "src/lab/EvaluationSetEditor.vue")] }),
+    "web/package.json": JSON.stringify({ name: "web", devDependencies: { [ACORN_LINT_PACKAGE]: "^0.6.0" } }),
+    "web/package-lock.json": JSON.stringify({ lockfileVersion: 3, packages: { "": {}, [`node_modules/${ACORN_LINT_PACKAGE}`]: { version: "0.6.1" } } }),
+    "web/src/lab/EvaluationSetEditor.vue": drawer("<AcornDrawer>old</AcornDrawer>"),
+    "apps/admin/.bugspray/ui-review.json": JSON.stringify({ version: 1, project: "admin" }),
+    "apps/admin/package.json": JSON.stringify({ name: "admin", devDependencies: { [ACORN_LINT_PACKAGE]: "^0.5.0" } }),
+    "apps/admin/src/Users.vue": drawer("<p>users</p>")
+  }, {
+    "server/main.py": "print('b')\n",
+    "web/src/lab/EvaluationSetEditor.vue": drawer("<AcornDrawer>new</AcornDrawer>"),
+    "web/src/new/Untracked.vue": drawer("<AcornTable />"),
+    "apps/admin/src/Users.vue": drawer("<AcornTable />")
+  }, "platform");
+
+  // From anywhere inside web/: its own project, with paths, the map, --screen-file and versions relative to web/.
+  const webRoot = realpathSync(path.join(monorepo, "web"));
+  assert.equal(projectRoot(path.join(monorepo, "web/src/lab")), webRoot);
+  assert.deepEqual(readProjectLink(path.join(monorepo, "web/src/lab")), { version: 1, project: "web" });
+  const web = describe(path.join(monorepo, "web/src/lab"), undefined, ["--screen", "/editor", "--screen-file", "src/lab/EvaluationSetEditor.vue"]);
+  assert.equal(web.project, "web");
+  assert.equal(web.repository, "example/platform", "the origin is the repository's, whichever app is described");
+  assert.deepEqual(web.change.changedFiles, ["src/lab/EvaluationSetEditor.vue", "src/new/Untracked.vue"], "only web/'s files, relative to web/");
+  assert.deepEqual(web.change.components, ["Drawer", "Table"]);
+  assert.deepEqual(web.change.screen, { name: "/editor", file: "src/lab/EvaluationSetEditor.vue" });
+  assert.ok(web.change.detections?.every(detection => detection.file.startsWith("src/")), JSON.stringify(web.change.detections));
+  assert.deepEqual(web.change.appMap, { path: ".bugspray/app-map.json", regions: 1 });
+  assert.deepEqual(web.change.targets?.map(target => target.region), ["question-editor"], "web/'s own map, not the root's");
+  // The new file is unmapped, so its components are gaps; the mapped editor's Drawer is not.
+  assert.deepEqual(web.change.contextGaps?.map(gap => [gap.component, gap.file]), [["Drawer", "src/new/Untracked.vue"], ["Table", "src/new/Untracked.vue"]]);
+  assert.deepEqual(web.change.lintPackages, [{ name: ACORN_LINT_PACKAGE, version: "0.6.1", source: "lockfile" }], "web/'s own lockfile");
+  assert.equal(web.change.packageManager, "npm");
+  // A repository-relative --screen-file is outside web/'s paths.
+  const outside = spawnSync(process.execPath, [script, "--base", "HEAD", "--cwd", webRoot, "--screen", "/editor", "--screen-file", "web/src/lab/EvaluationSetEditor.vue"], { encoding: "utf8" });
+  assert.notEqual(outside.status, 0);
+  assert.match(outside.stderr, /--screen-file web\/src\/lab\/EvaluationSetEditor\.vue is neither a changed file nor a file in the project at /);
+
+  // A workspace member without a lockfile reads the workspace's lockfile and package manager at the git toplevel.
+  const admin = describe(path.join(monorepo, "apps/admin"));
+  assert.equal(admin.project, "admin");
+  assert.deepEqual(admin.change.changedFiles, ["src/Users.vue"]);
+  assert.equal(admin.change.appMap, undefined, "the root's map belongs to the root's project");
+  assert.deepEqual(admin.change.lintPackages, [{ name: ACORN_LINT_PACKAGE, version: "0.4.0", source: "lockfile" }]);
+  assert.equal(admin.change.packageManager, "pnpm");
+
+  // From the root, or a directory without its own link: the root's project sees every file, repository-relative.
+  for (const cwd of [monorepo, path.join(monorepo, "server")]) {
+    assert.equal(projectRoot(cwd), realpathSync(monorepo));
+    const platform = describe(cwd);
+    assert.equal(platform.project, "platform");
+    assert.deepEqual(platform.change.changedFiles, ["apps/admin/src/Users.vue", "server/main.py", "web/src/lab/EvaluationSetEditor.vue", "web/src/new/Untracked.vue"]);
+    assert.deepEqual(platform.change.targets?.map(target => target.region), ["platform-editor"]);
+    assert.deepEqual(platform.change.lintPackages, [{ name: ACORN_LINT_PACKAGE, version: "0.4.0", source: "lockfile" }]);
+  }
 } finally {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 }

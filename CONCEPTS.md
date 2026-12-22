@@ -18,7 +18,7 @@ A **hypothetical replay** runs the same script against a candidate build to answ
 
 ## Project link vs. rule set repository file
 
-A repository's **project link** is the committed `.bugspray/ui-review.json` naming the UI review project it reviews against: only `version` (`1`) and `project`, the project key. It never carries rule text; rule sets and projects live in the workspace database. Agents pass its `project`, and the `repository` read from the `origin` remote, to `select_ui_rules` and `review_ui`, and Bugspray records each repository as last seen on that project.
+A repository's **project link** is the committed `.bugspray/ui-review.json` naming the UI review project it reviews against: only `version` (`1`) and `project`, the project key. It sits at the repository root, or in an app's own directory when the app lives in a subdirectory of its repository; the app's changed files and app map are then read relative to that directory. It never carries rule text; rule sets and projects live in the workspace database. Agents pass its `project`, and the `repository` read from the `origin` remote, to `select_ui_rules` and `review_ui`, and Bugspray records each repository as last seen on that project.
 
 A rule set's **repository file** is different: the optional `rules.json` a rule set is bound to, which an administrator imports the set from or exports it to. Export is a manual action, so the file is a read-only snapshot, never the source of truth.
 
