@@ -1,3 +1,4 @@
+import type { CheckPass } from "../../shared/check-passes.js";
 import type { DesignRule } from "../../shared/design-rules.js";
 import type { ReviewerRecommendation } from "../../shared/ui-review.js";
 import type { SelectedRule } from "./design-rule-selection.js";
@@ -7,7 +8,8 @@ import type { UnverifiedBecause } from "./ui-review.js";
  * review_ui's plain-language feedback: every recommended change from completed checks, grouped by impact (big
  * things to fix, small things to improve) and then fix type, as current → recommended. Rule IDs, verdicts, Clef
  * scores and evidence stay in `results`; an item points at its rules only under `details`. Unfinished checks are
- * listed apart with their known reason, and never become change requests.
+ * listed apart with their known reason, and never become change requests. Rules deferred to a later check pass are
+ * listed in their own short section: they were not graded, so they are neither changes nor unfinished checks.
  */
 type Statement = { kind: "copy" | "behavior" | "guidance"; text: string };
 type RuleRef = { reference?: string; ruleId: string; ruleSet: string | null; revisionId: string | null };
@@ -27,10 +29,13 @@ type UnfinishedCheck = {
   because: UnverifiedBecause | "waiting_for_lint" | "waiting_for_reviewer" | "unknown";
   explanation: string; needs?: string[]; details: { rules: RuleRef[]; reason?: string };
 };
+type DeferredCheck = { pass: CheckPass; fixType: string; title: string; details: { rules: RuleRef[] } };
 export type UiReviewFeedback = {
   bigThingsToFix: FeedbackGroup[];
   smallThingsToImprove: FeedbackGroup[];
   unfinishedChecks: UnfinishedCheck[];
+  // Rules left for a later pass, grouped in the text under "Deferred to a later pass".
+  deferredChecks: DeferredCheck[];
   // The same feedback as ready-to-paste text in the agreed format.
   text: string;
 };
@@ -137,6 +142,7 @@ export function buildUiReviewFeedback({ results, delegated, ruleText, reviewer, 
 }): UiReviewFeedback {
   const items: (FeedbackItem & { impact: "big" | "small"; fixType: string })[] = [];
   const unfinished: UnfinishedCheck[] = [];
+  const deferredChecks: DeferredCheck[] = [];
   const add = (item: (typeof items)[number]) => {
     const key = (other: (typeof items)[number]) => JSON.stringify([other.impact, other.fixType, other.title, other.source, other.current, other.recommended]);
     const existing = items.find(other => key(other) === key(item));
@@ -157,6 +163,10 @@ export function buildUiReviewFeedback({ results, delegated, ruleText, reviewer, 
   for (const result of results as Result[]) {
     const rule = describeRule(result, ruleText);
     const ref = refOf(result);
+    if (result.verdict === "deferred") {
+      deferredChecks.push({ pass: result.deferredPass as CheckPass, fixType: rule.fixType, title: rule.title, details: { rules: [ref] } });
+      continue;
+    }
     const examples = result.examples as Example[] | undefined;
     if (examples) {
       for (const example of examples) {
@@ -214,7 +224,7 @@ export function buildUiReviewFeedback({ results, delegated, ruleText, reviewer, 
     }
     return groups;
   };
-  const feedback = { bigThingsToFix: group("big"), smallThingsToImprove: group("small"), unfinishedChecks: unfinished };
+  const feedback = { bigThingsToFix: group("big"), smallThingsToImprove: group("small"), unfinishedChecks: unfinished, deferredChecks };
   return { ...feedback, text: renderFeedback(feedback) };
 }
 
@@ -227,7 +237,7 @@ function citation(rules: RuleRef[]) {
   return refs.length ? ` [${refs.join(", ")}]` : "";
 }
 
-export function renderFeedback({ bigThingsToFix, smallThingsToImprove, unfinishedChecks }: Omit<UiReviewFeedback, "text">) {
+export function renderFeedback({ bigThingsToFix, smallThingsToImprove, unfinishedChecks, deferredChecks }: Omit<UiReviewFeedback, "text">) {
   const lines: string[] = [];
   const section = (heading: string, groups: FeedbackGroup[]) => {
     if (!groups.length) return;
@@ -252,6 +262,12 @@ export function renderFeedback({ bigThingsToFix, smallThingsToImprove, unfinishe
       const needs = check.needs?.length ? ` Needs: ${check.needs.join(", ")}.` : "";
       lines.push(`* ${check.fixType} — ${check.title}${citation(check.details.rules)}${check.location ? ` (${check.location})` : ""}: ${becauseLabels[check.because]}. ${check.explanation}${needs}`);
     }
+    lines.push("");
+  }
+  if (deferredChecks.length) {
+    // Not graded in this review: never a change to make, and not an unfinished check of this pass.
+    lines.push("Deferred to a later pass", "");
+    for (const check of deferredChecks) lines.push(`* ${check.pass} pass — ${check.title}${citation(check.details.rules)}`);
     lines.push("");
   }
   const all = [...bigThingsToFix, ...smallThingsToImprove].flatMap(group => group.items);

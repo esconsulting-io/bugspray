@@ -43,6 +43,19 @@ export async function checkBlueprintTools(call: (name: string, args?: Record<str
   assert.equal(listed.items[0].id, checked.id); assert.equal(listed.items[0].returned, null);
   const invalid = await call("check_blueprint", { blueprintId, screen: { route: "https://example.com/x" }, screenshots: [] });
   assert.equal(invalid.isError, true);
+  // Check passes through the tools: a shape-only, desk-only check, its stored scope in the list, and a refused pass name.
+  assert.deepEqual([checked.passesRun, checked.settings], [["shape", "phone", "keyboard", "micro"], ["desk", "phone"]], "omitted passes and settings run everything");
+  const shape = content(await call("check_blueprint", { blueprintId, screen: { route: "/exceptions-shape", repository: "acme/ops" }, passes: ["shape"], settings: ["desk"],
+    screenshots: [{ id: "desktop", label: "Desktop", viewport: { width: 1280, height: 800 }, contentType: "image/png", base64: pngBase64() }] })) as BlueprintCheck;
+  assert.deepEqual([shape.passesRun, shape.settings], [["shape"], ["desk"]]);
+  assert.ok(shape.results.every(result => result.pass && (result.pass === "shape" ? !["deferred", "not_applicable"].includes(result.outcome)
+    : result.pass === "phone" ? result.outcome === "not_applicable" : result.outcome === "deferred" && result.deferredPass === result.pass)), JSON.stringify(shape.results));
+  const shapeListed = content(await call("list_blueprint_checks", { blueprintId, route: "/exceptions-shape", repository: "acme/ops" })) as BlueprintChecksPage;
+  assert.deepEqual([shapeListed.items[0].id, shapeListed.items[0].passesRun, shapeListed.items[0].deferredPointIds, shapeListed.items[0].shipReady],
+    [shape.id, ["shape"], shape.deferredPointIds, shape.shipReady]);
+  const badPass = await call("check_blueprint", { blueprintId, screen, passes: ["everything"],
+    screenshots: [{ id: "phone", label: "Phone", viewport: { width: 390, height: 844 }, contentType: "image/png", base64: pngBase64() }] });
+  assert.equal(badPass.isError, true); assert.match(JSON.stringify(badPass), /is not a check pass/);
   const suggested = content(await call("suggest_blueprint", { requestId: `suggest-${blueprintId}`, screen: { route: "/map" }, reason: "Nothing fits a full-screen map.",
     content: { name: "Full-screen map", kind: "workspace", useWhen: "People track vehicles on a live map.", checklist: [{ id: "legend", text: "A legend explains the markers.", method: "screenshot", required: true }], alternatives: [] } })) as BlueprintDetail;
   assert.equal(suggested.status, "suggested"); assert.equal(suggested.draft?.origin, "agent");

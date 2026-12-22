@@ -4,14 +4,19 @@ import {
   type EvaluateBlueprintCheck, type ImageRegion, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
 import { canonicalProbes, isCanonicalProbe, probeObservationId, type CanonicalProbeId } from "../../shared/canonical-probes.js";
+import {
+  checkPassOf, deferredReason, PHONE_NOT_USED_REASON, resolvePasses, resolveSettings, type CheckPass, type PageSetting
+} from "../../shared/check-passes.js";
 import type { DesignRule } from "../../shared/design-rules.js";
 import type { UiReviewEvidence } from "../../shared/ui-review.js";
 import { evaluateCanonicalProbe, evaluateWithClef, type ClefInvoker } from "./ui-review.js";
 
 /**
- * Grades a screen against a blueprint's published checklist. Every result is pass, fail or unverified; missing or
- * weak evidence is unverified, never a pass, and nothing the agent says about its own screen passes a point.
+ * Grades a screen against a blueprint's published checklist. Every graded result is pass, fail or unverified; missing
+ * or weak evidence is unverified, never a pass, and nothing the agent says about its own screen passes a point.
  *
+ * - Only points in the requested passes are graded (pointScope). A point in another pass is deferred, and a phone
+ *   point on a page not used on phones is not_applicable; neither reaches the judge, whatever evidence was sent.
  * - screenshot and wording points go to the judge (Clef in production); phone points go with only the screenshots
  *   whose viewport is at most PHONE_MAX_WIDTH wide.
  * - interaction points pass or fail only from observations a canonical Bugspray probe helper stamped, verified by
@@ -19,8 +24,42 @@ import { evaluateCanonicalProbe, evaluateWithClef, type ClefInvoker } from "./ui
  *   stamped run of an unrelated probe cannot pass it.
  * - A decision below minConfidence, or "unclear", is unverified.
  */
-export const evaluateBlueprintCheck: EvaluateBlueprintCheck = async ({ content, evidence, minConfidence }, judge) =>
-  mapLimit(content.checklist, JUDGE_CONCURRENCY, point => evaluatePoint(point, evidence, minConfidence, judge));
+export const evaluateBlueprintCheck: EvaluateBlueprintCheck = async ({ content, evidence, minConfidence, passes, settings }, judge) => {
+  const scope = { passes: passes ?? resolvePasses(evidence.passes), settings: settings ?? resolveSettings(evidence.settings) };
+  return mapLimit(content.checklist, JUDGE_CONCURRENCY, async point => {
+    const scoped = pointScope(point, scope);
+    if ("outcome" in scoped) return scoped;
+    return { ...await evaluatePoint(point, evidence, minConfidence, judge), pass: scoped.pass };
+  });
+};
+
+/**
+ * Whether a point is graded in this check: its pass (checkPassOf), or the result it gets without grading. A phone-pass
+ * point on a page whose settings leave out phone is not_applicable; a point whose pass was not requested is deferred.
+ */
+export function pointScope(point: ChecklistPoint, { passes, settings }: { passes: readonly CheckPass[]; settings: readonly PageSetting[] }):
+  { pass: CheckPass } | BlueprintPointResult {
+  const pass = checkPassOf(point);
+  const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required, pass, now: null, shouldBe: null, imageId: null, region: null };
+  if (pass === "phone" && !settings.includes("phone")) return { ...base, outcome: "not_applicable", reason: PHONE_NOT_USED_REASON };
+  if (!passes.includes(pass)) return { ...base, outcome: "deferred", deferredPass: pass, reason: deferredReason(pass) };
+  return { pass };
+}
+
+/**
+ * Readiness of a check's results. handoffReady: every required point in the requested passes passed (deferred and
+ * not_applicable points are ignored). shapeReady: every required shape point passed. shipReady: every required point
+ * that applies passed and no point, required or optional, is deferred: a pass that never ran was never checked.
+ */
+export function blueprintReadiness(results: BlueprintPointResult[]) {
+  const required = results.filter(result => result.required && result.outcome !== "not_applicable");
+  const passed = (items: BlueprintPointResult[]) => items.every(result => result.outcome === "pass");
+  return {
+    handoffReady: passed(required.filter(result => result.outcome !== "deferred")),
+    shapeReady: passed(required.filter(result => (result.pass ?? "shape") === "shape")),
+    shipReady: passed(required) && !results.some(result => result.outcome === "deferred")
+  };
+}
 
 /** Thrown by a judge that could not run at all (no model, timeout, unusable answer), as opposed to "couldn't tell". */
 export class BlueprintJudgeUnavailable extends Error {}
@@ -63,7 +102,7 @@ async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintChe
     // Prefer the wider screenshots for layout and wording; fall back to whatever was sent.
     : preferWide(evidence.screenshots);
   if (point.method === "phone" && !screenshots.length) {
-    return { ...base, ...unverified(`No phone-size screenshot was sent. Take one at ${PHONE_MAX_WIDTH} pixels wide or narrower and check again.`) };
+    return { ...base, ...unverified(`No phone-size screenshot was sent. Take one at ${PHONE_MAX_WIDTH} pixels wide or narrower and check again, or leave phone out of passes until the phone pass.`) };
   }
   const text = point.method === "wording" ? evidence.text ?? [] : [];
   if (point.method === "wording" && !text.length) {

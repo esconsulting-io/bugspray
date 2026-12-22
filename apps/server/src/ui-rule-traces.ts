@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { checkPasses, type CheckPass } from "../../shared/check-passes.js";
 import type { DesignRule } from "../../shared/design-rules.js";
 import {
   redactTraceText, traceRuleKey, traceSetKey,
@@ -20,6 +21,8 @@ export type TraceCreateInput = {
   change: UiRuleTrace["change"];
   /** In selection order: recommended and explicit first, then skipped. */
   considerations: RuleConsideration[];
+  /** The check passes the selection ran; omitted means every pass. */
+  passes?: CheckPass[];
 };
 /** One rule review_ui graded: the trace gains it (outcome explicit) if it was not considered, then its events. */
 export type TraceReviewInput = { consideration: RuleConsideration; events: TraceEventInput[]; verdict?: Verdict }[];
@@ -133,14 +136,14 @@ export function createUiRuleTraces(store: CatalogStore, options: { principal?: s
     ORDER BY CASE WHEN outcome IN ${recommendedOutcomes} THEN 0 ELSE 1 END, position`, [traceId]);
 
   const traces: UiRuleTraces = {
-    async create({ project, origin, screen, change, considerations }) {
+    async create({ project, origin, screen, change, considerations, passes }) {
       const traceId = id("trc"), at = now();
       const stored = { ...change, ...(change.detections ? { detections: redact(change.detections, 120) } : {}) };
       const commands: CatalogCommand[] = [{
-        sql: `INSERT INTO ui_rule_traces (id, project, origin, screen_name, screen_file, change_json, changed_file_count, considered_count, recommended_count, failed_count, principal, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+        sql: `INSERT INTO ui_rule_traces (id, project, origin, screen_name, screen_file, change_json, changed_file_count, considered_count, recommended_count, failed_count, principal, created_at, updated_at, passes_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
         values: [traceId, project, origin, screen ? redactTraceText(screen.name, 200) : null, screen?.file ?? null, JSON.stringify(stored), change.changedFiles.length,
-          considerations.length, considerations.filter(rule => isRecommended(rule.explanation.outcome)).length, principal, at, at]
+          considerations.length, considerations.filter(rule => isRecommended(rule.explanation.outcome)).length, principal, at, at, JSON.stringify(passes ?? checkPasses)]
       }];
       commands.push(...appendRows(traceId, "rules", considerations.map(rule => ruleRow(rule, rule.explanation.outcome, rule.explanation, at))));
       commands.push(...appendRows(traceId, "events", considerations.flatMap(rule => recommended(rule).map(event => eventRow(rule, event, at)))));
@@ -235,7 +238,8 @@ function summaryOf(row: CatalogRow): UiRuleTraceSummary {
   const counts = { considered: Number(row.considered_count), recommended: Number(row.recommended_count), failed: Number(row.failed_count) };
   return {
     id: String(row.id), project: String(row.project), origin: row.origin as UiRuleTraceSummary["origin"], createdAt: String(row.created_at), updatedAt: String(row.updated_at),
-    screen: name ? { name, ...(file ? { file } : {}) } : null, changedFiles: change.changedFiles, counts
+    screen: name ? { name, ...(file ? { file } : {}) } : null, changedFiles: change.changedFiles, counts,
+    passes: row.passes_json === null || row.passes_json === undefined ? [...checkPasses] : JSON.parse(String(row.passes_json)) as CheckPass[]
   };
 }
 

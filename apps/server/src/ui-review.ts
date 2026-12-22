@@ -3,6 +3,7 @@ import {
   canonicalProbes, isCanonicalProbe, probeObservationId,
   type DesignRule, type ProbeExpectation
 } from "../../shared/design-rules.js";
+import { deferredReason, resolvePasses, samePasses, type CheckPass } from "../../shared/check-passes.js";
 import { CLEF_APPLIES_THRESHOLD, DEFAULT_CLEF_MIN_CONFIDENCE, UI_REVIEW_PROJECT_LINK_PATH } from "../../shared/design-rule-sets.js";
 import type {
   SelectUiRulesInput, UiReviewEvidence, UiReviewInput, UiReviewManifestRequest, UiReviewObservation, UiReviewProjects, UiReviewRule
@@ -10,7 +11,7 @@ import type {
 import { traceRuleKey } from "../../shared/ui-rule-traces.js";
 import { CatalogError } from "./catalog-common.js";
 import {
-  lintStep, matchRule, selectDesignRules, type LintUpgrade, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule
+  deferByPass, deferredEntry, lintStep, matchRule, selectDesignRules, type LintUpgrade, type LoadedManifest, type RuleConsideration, type RuleSelection, type SelectedRule
 } from "./design-rule-selection.js";
 import type { DesignRules } from "./design-rule-types.js";
 import { writeStructuredError } from "./observability.js";
@@ -114,12 +115,13 @@ type JudgeSpec = {
 export async function reviewUi(input: UiReviewInput, configuration: UiReviewConfiguration, deps: UiReviewDependencies = {}) {
   const project = await resolveProject(configuration, input.project);
   const { evidence } = input;
-  if (input.traceId) await requireTrace(input.traceId, project.id, deps.traces);
+  const trace = input.traceId ? await requireTrace(input.traceId, project.id, deps.traces) : undefined;
+  const passes = reviewPasses(input, trace);
   const notices = [...project.notices, ...await recordRepository(project, input.repository, "review_ui")];
   const minConfidence = project.clefMinConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE;
   const judge = (spec: JudgeSpec) => evaluateJudge(spec, evidence, minConfidence, deps.invoke);
 
-  // Tenant-configured (legacy) rules, selected by evidence scope and focus.
+  // Tenant-configured (legacy) rules, selected by evidence scope and focus. They carry no pass, so they are shape.
   let configured: Record<string, unknown>[] = [];
   if (project.rules) {
     const inScope = project.rules.filter(rule => rule.scope === evidence.scope);
@@ -137,9 +139,10 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       criterion: rule.criterion,
       source: rule.source,
       method: rule.method,
+      pass: "shape",
       ...(rule.priority ? { priority: rule.priority } : {}),
       ...(rule.feedback ? { feedback: rule.feedback } : {}),
-      ...await evaluateConfiguredRule(rule, evidence, judge)
+      ...passes.includes("shape") ? await evaluateConfiguredRule(rule, evidence, judge) : deferredOutcome("shape")
     })));
   }
 
@@ -154,10 +157,12 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     const loaded = await project.load(input.manifests, deps.readManifest);
     notices.push(...loaded.notices);
     ruleSources = describeSources(loaded.manifests);
-    const chosen = input.ruleIds
+    const picked = input.ruleIds
       ? pickRules(loaded.manifests, input.ruleIds, input.change, notices)
       : selectDesignRules(loaded.manifests, input.change!);
-    const dismissals = matchDismissals(input.dismissed, chosen, notices);
+    // Dismissed rules are not applicable whatever their pass; every other rule outside the passes is deferred, not graded.
+    const dismissals = matchDismissals(input.dismissed, picked, notices);
+    const { selection: chosen, deferred } = deferByPass(picked, passes, rule => dismissals.has(rule));
     const lintReports = new Map((input.lint ?? []).map(report => [report.tool, report.failingRules]));
     const lintReport = (rule: SelectedRule) => {
       const instructions = rule.instructions as { tool: "eslint" | "stylelint"; command: string | null };
@@ -201,6 +206,12 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       const reason = dismissals.get(selected);
       if (reason) manifestResults.push(reported(selected, { verdict: "not_applicable", reason: `Dismissed by the agent: ${reason}` }));
     }
+    for (const selected of deferred) {
+      const { instructions: _instructions, ...summary } = selected;
+      // Recorded on the trace as deferred (explanation.deferredPass), with no evidence and no verdict.
+      graded.push({ consideration: consideration(selected), events: [] });
+      manifestResults.push({ ...summary, ...deferredOutcome(selected.pass) });
+    }
     manifestResults.push(...await Promise.all([...chosen.probe, ...chosen.judge].filter(selected => !dismissals.has(selected)).map(async selected => {
       const rule = rules.get(selected.id)!;
       const { instructions: _instructions, ...summary } = selected;
@@ -216,9 +227,9 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
         graded.push({ consideration: consideration(selected), events: [{ kind: "delegated", tier: selected.enforcement as "lint" | "agent" }] });
       }
       traceId ??= await deps.traces.create({ project: project.id, origin: "review", screen: input.change?.screen ?? { name: evidence.screen },
-        change: traceChange(input.change), considerations: traceOrder(chosen) });
+        change: traceChange(input.change), considerations: traceOrder(chosen, deferred), passes });
       // Promise.all resolves in input order, but graded was filled as each evaluation finished.
-      const order = new Map([...chosen.probe, ...chosen.judge, ...chosen.lint, ...chosen.agent].map((rule, index) => [consideration(rule), index]));
+      const order = new Map([...chosen.probe, ...chosen.judge, ...chosen.lint, ...chosen.agent, ...deferred].map((rule, index) => [consideration(rule), index]));
       await deps.traces.appendReview(traceId, graded.sort((a, b) => order.get(a.consideration)! - order.get(b.consideration)!));
     }
   } else if (project.hasRuleSources) {
@@ -235,6 +246,7 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
     ...(input.focus ? { focus: input.focus } : {}),
     ...(project.rules ? { supportedScopes: [...new Set(project.rules.map(rule => rule.scope))] } : {}),
     ...(ruleSources.length ? { ruleSources } : {}),
+    passesRun: passes,
     clefMinConfidence: minConfidence,
     notices,
     // Plain-language feedback first; results below keep the rule IDs, verdicts, scores and evidence.
@@ -253,7 +265,8 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     throw new Error(`Project ${project.id} has no rule manifests configured. Call review_ui with an empty evidence bundle to list its configured rules.`);
   }
   const loaded = await project.load(input.manifests, deps.readManifest);
-  const selection = selectDesignRules(loaded.manifests, input.change);
+  const passes = resolvePasses(input.passes);
+  const { selection, deferred } = deferByPass(selectDesignRules(loaded.manifests, input.change), passes);
   const collect = { observations: new Set<string>(), text: new Set<string>(), images: new Set<string>(), states: new Map<string, { id: string; state: string }>() };
   for (const rule of selection.probe) for (const id of (rule.instructions.observations as string[] | undefined) ?? []) collect.observations.add(id);
   for (const rule of selection.judge) {
@@ -262,7 +275,7 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     for (const item of (rule.instructions.requiredStates as { id: string; state: string }[] | undefined) ?? []) collect.states.set(`${item.id}:${item.state}`, item);
   }
   const traceId = deps.traces && await deps.traces.create({ project: project.id, origin: "select", screen: input.change.screen ?? null,
-    change: traceChange(input.change), considerations: traceOrder(selection) });
+    change: traceChange(input.change), considerations: traceOrder(selection, deferred), passes });
   return {
     ...identify(project, input.repository),
     ...(traceId ? { traceId } : {}),
@@ -272,10 +285,13 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     skipped: selection.skipped,
     // The lint tier as one step to run once; tiers.lint lists the rules it covers without per-rule commands.
     lint: lintStep(selection.lint),
+    passesRun: passes,
     tiers: { lint: selection.lint.map(slimLint), probe: selection.probe, judge: selection.judge, agent: selection.agent },
+    // Rules in passes this request did not run: not in the tiers, and nothing to collect for them yet.
+    deferred: deferred.map(deferredEntry),
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images], states: [...collect.states.values()] },
     context: designContext(input.change),
-    next: `${input.change.contextGaps?.length ? `Before reviewing, tell the user about the ${input.change.contextGaps.length} context gap${input.change.contextGaps.length === 1 ? "" : "s"} in context.gaps: a significant component no app map region owns. Ask whether to add it to the app map or treat it as an open design question; do not guess an owner. ` : ""}${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+    next: `${input.change.contextGaps?.length ? `Before reviewing, tell the user about the ${input.change.contextGaps.length} context gap${input.change.contextGaps.length === 1 ? "" : "s"} in context.gaps: a significant component no app map region owns. Ask whether to add it to the app map or treat it as an open design question; do not guess an owner. ` : ""}${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : `${input.passes ? ", and the same passes" : ""}`}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.${deferred.length ? ` ${deferred.length} rule${deferred.length === 1 ? " is" : "s are"} deferred to later passes (deferred): collect nothing for ${deferred.length === 1 ? "it" : "them"} now, and report ${deferred.length === 1 ? "it" : "them"} apart from failures and unfinished checks.` : ""}`
   };
 }
 
@@ -454,11 +470,28 @@ async function requireTrace(traceId: string, project: string, traces: UiRuleTrac
     throw error;
   }
   if (trace.project !== project) throw new CatalogError(400, "validation", `Rule trace ${traceId} belongs to project ${trace.project}, not ${project}.`);
+  return trace;
 }
 
-/** Recommended and explicit rules in the order the response lists them, then skipped rules in manifest order. */
-function traceOrder(selection: Omit<RuleSelection, "considered" | "skipped">) {
-  const order = new Map([...selection.lint, ...selection.probe, ...selection.judge, ...selection.agent]
+/**
+ * The passes review_ui grades: the trace's when it references one (a request naming other passes is refused, since
+ * the trace recorded which rules were deferred), else the requested passes, else every pass.
+ */
+function reviewPasses(input: UiReviewInput, trace: { id: string; passes: CheckPass[] } | undefined): CheckPass[] {
+  if (!trace) return resolvePasses(input.passes);
+  if (input.passes && !samePasses(resolvePasses(input.passes), trace.passes)) {
+    throw new CatalogError(400, "validation", `Rule trace ${trace.id} was selected for the ${trace.passes.join(", ")} pass${trace.passes.length === 1 ? "" : "es"}. `
+      + "Call review_ui with the same passes (or omit passes to use the trace's), or call select_ui_rules again for the passes you want.");
+  }
+  return trace.passes;
+}
+
+/** A rule left for a later pass: never graded in this request, whatever evidence was sent. */
+const deferredOutcome = (pass: CheckPass) => ({ verdict: "deferred" as const, deferredPass: pass, reason: deferredReason(pass), evidence: [] });
+
+/** Recommended and explicit rules in the order the response lists them (deferred ones last), then skipped rules in manifest order. */
+function traceOrder(selection: Omit<RuleSelection, "considered" | "skipped">, deferred: SelectedRule[]) {
+  const order = new Map([...selection.lint, ...selection.probe, ...selection.judge, ...selection.agent, ...deferred]
     .map((rule, index) => [traceRuleKey({ ruleId: rule.id, ruleSet: rule.ruleSet, source: rule.source.manifest }), index]));
   const rank = (rule: RuleConsideration) => order.get(traceRuleKey(rule)) ?? order.size;
   return [...selection.considerations].sort((a, b) => rank(a) - rank(b));

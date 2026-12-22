@@ -269,6 +269,71 @@ try {
   const sequences = db.prepare("SELECT sequence FROM ui_rule_trace_events WHERE trace_id = ? ORDER BY sequence").all(bulk).map(row => Number(row.sequence));
   assert.deepEqual(sequences, many.map((_, index) => index + 1), "event sequences are contiguous across chunks");
 }
+// Check passes: select_ui_rules and review_ui grade only the requested passes. A deferred rule is listed apart, traced
+// with the pass it waits for and explained in plain words, and never graded, even when its evidence was sent.
+{
+  type Tiered = { id: string; pass: string };
+  type Selected = { traceId: string; passesRun: string[]; next: string; collect: { observations: string[] };
+    tiers: Record<"lint" | "probe" | "judge" | "agent", Tiered[]>; deferred: { ruleId: string; reference?: string; ruleSet: unknown; revisionId: string | null; pass: string }[] };
+  type Reviewed = Omit<Review, "results"> & { passesRun: string[]; results: { id: string; verdict: string; deferredPass?: string; reason?: string }[];
+    feedback: { text: string; deferredChecks: { pass: string; title: string }[]; bigThingsToFix: unknown[]; smallThingsToImprove: { items: { details: { rules: { ruleId: string }[] } }[] }[] } };
+  const tiered = (result: Selected) => Object.values(result.tiers).flat();
+
+  // Omitted passes select and grade every pass, as before passes existed.
+  const everything = await review.select(selectUiRulesInputSchema.parse({ project: "webhooks", change })) as Selected;
+  assert.deepEqual([everything.passesRun, everything.deferred], [["shape", "phone", "keyboard", "micro"], []]);
+  assert.equal(tiered(everything).find(item => item.id === focusRule)?.pass, "keyboard", "each rule carries its pass");
+  assert.deepEqual((await traces.summary(everything.traceId)).passes, ["shape", "phone", "keyboard", "micro"]);
+
+  const shape = await review.select(selectUiRulesInputSchema.parse({ project: "webhooks", change, passes: ["shape"] })) as Selected;
+  assert.deepEqual(shape.passesRun, ["shape"]);
+  assert.ok(tiered(shape).every(item => item.pass === "shape") && !tiered(shape).some(item => item.id === focusRule), "the tiers hold only shape rules");
+  assert.deepEqual(shape.deferred.map(({ reference: _reference, ...entry }) => entry),
+    [{ ruleId: focusRule, ruleSet: { id: core.id, name: "acorn-ui" }, revisionId: await revisionOf("acorn-ui", focusRule), pass: "keyboard" }]);
+  assert.match(shape.deferred[0].reference ?? "", /^AC-\d+$/);
+  assert.ok(!shape.collect.observations.includes("dismiss-returns-focus.launcher"), "nothing is collected for a deferred rule");
+  assert.match(shape.next, /1 rule is deferred to later passes/);
+  assert.deepEqual((await traces.summary(shape.traceId)).passes, ["shape"]);
+  const explained = await traces.explain(shape.traceId, focusRule);
+  assert.deepEqual([explained.explanation.outcome, explained.explanation.deferredPass], ["recommended", "keyboard"]);
+  assert.match(explained.explanation.summary, /^Recommended: .* Deferred to the keyboard pass\.$/);
+  assert.equal((await traces.explain(shape.traceId, destructiveRule)).explanation.deferredPass, undefined);
+
+  // review_ui on that trace grades its passes: the focus rule's stamped, passing observation is not graded.
+  const reviewedShape = await review.review(uiReviewInputSchema.parse({ project: "webhooks", traceId: shape.traceId, change, evidence: evidence(true) })) as Reviewed;
+  assert.deepEqual(reviewedShape.passesRun, ["shape"]);
+  const focus = reviewedShape.results.find(result => result.id === focusRule)!;
+  assert.deepEqual([focus.verdict, focus.deferredPass, focus.reason], ["deferred", "keyboard", "Deferred to the keyboard pass."]);
+  assert.equal(reviewedShape.results.find(result => result.id === destructiveRule)?.verdict, "pass", "shape rules are graded as usual");
+  const traced = await traces.get(shape.traceId);
+  assert.deepEqual([rule(traced, focusRule).verdict, rule(traced, focusRule).timeline.map(event => event.kind)], [null, ["recommended"]], "no evidence or verdict for a deferred rule");
+  // The feedback lists it apart, never as a change to make.
+  assert.deepEqual(reviewedShape.feedback.deferredChecks.map(check => check.pass), ["keyboard"]);
+  assert.match(reviewedShape.feedback.text, /\nDeferred to a later pass\n\n\* keyboard pass — .+\[AC-\d+\]/);
+  assert.ok(!JSON.stringify([reviewedShape.feedback.bigThingsToFix, reviewedShape.feedback.smallThingsToImprove]).includes(focusRule));
+  // The same passes (in any spelling) are accepted; other passes are refused, naming the trace's.
+  await review.review(uiReviewInputSchema.parse({ project: "webhooks", traceId: shape.traceId, change, evidence: evidence(true), passes: ["shape"] }));
+  await assert.rejects(review.review(uiReviewInputSchema.parse({ project: "webhooks", traceId: shape.traceId, change, evidence: evidence(true), passes: ["all"] })),
+    /was selected for the shape pass\. Call review_ui with the same passes/);
+  // A rule the agent dismissed is not applicable, whatever its pass.
+  const dismissedFocus = await review.review(uiReviewInputSchema.parse({ project: "webhooks", traceId: shape.traceId, change, evidence: evidence(true),
+    dismissed: [{ ruleId: focusRule, reason: "The diff opens and closes no dialog or panel." }] })) as Reviewed;
+  assert.equal(dismissedFocus.results.find(result => result.id === focusRule)?.verdict, "not_applicable");
+
+  // Without a trace: refine grades keyboard and micro only, and records its passes and deferrals on its own trace.
+  const before = invoked.length;
+  const refine = await review.review(uiReviewInputSchema.parse({ project: "webhooks", ruleIds: [focusRule, judgeRule], evidence: evidence(true), passes: ["refine"] })) as Reviewed;
+  assert.deepEqual(refine.passesRun, ["keyboard", "micro"]);
+  assert.deepEqual(refine.results.map(result => [result.id, result.verdict, result.deferredPass ?? null]).sort(), [[focusRule, "pass", null], [judgeRule, "deferred", "shape"]].sort());
+  assert.equal(invoked.length, before, "a deferred judge rule is never sent to Clef");
+  const refineTrace = await traces.get(refine.traceId);
+  assert.deepEqual(refineTrace.passes, ["keyboard", "micro"]);
+  assert.deepEqual([rule(refineTrace, judgeRule).explanation.deferredPass, rule(refineTrace, judgeRule).verdict], ["shape", null]);
+  assert.equal(rule(refineTrace, focusRule).verdict, "pass");
+  // A pass name outside the four and the shorthands is refused by name.
+  const refused = selectUiRulesInputSchema.safeParse({ project: "webhooks", change, passes: ["mobile"] });
+  assert.equal(refused.error?.issues[0].message, "\"mobile\" is not a check pass. Use shape, phone, keyboard, micro, refine (keyboard and micro) or all.");
+}
 db.close();
 
 console.log("ui rule traces self-check passed");

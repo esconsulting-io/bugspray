@@ -6,7 +6,7 @@ import { useCopyStatus } from "../components/ui";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
 import { EmptyPanel, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath, useTabParam } from "./blueprint-common";
-import { checkStatus, fixInstructions, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
+import { checkStatus, fixInstructions, plural, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
 import { AcornButton, Callout, FormSelect, FormText, ManagementTable, ModalForm, Pager, RowChevron, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
 
 const viewportLabel = (viewport: { width: number }) => `${viewport.width <= PHONE_MAX_WIDTH ? "Phone" : "Desktop"} · ${viewport.width} wide`;
@@ -113,6 +113,9 @@ function ResultSection({ id, heading, tone, compact = false, children }: { id: s
 function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; failures: BlueprintPointResult[]; canAuthor: boolean }) {
   const unclear = check.results.filter((result) => result.outcome === "unverified");
   const passing = check.results.filter((result) => result.outcome === "pass");
+  // Not graded in this check: points in a pass it didn't run, and phone points on a page not used on phones.
+  const later = check.results.filter((result) => result.outcome === "deferred");
+  const notUsed = check.results.filter((result) => result.outcome === "not_applicable");
   return (
     <div className="flex min-w-0 grow basis-0 flex-col gap-7">
       {failures.length > 0 && (
@@ -140,6 +143,16 @@ function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; f
           <ul>{passing.map((result) => <li key={result.pointId} className="flex items-center gap-2.5 py-1.5 text-[13px] leading-[18px] text-[#404040]"><Check aria-hidden="true" className="h-4 w-4 shrink-0 text-[#166534]" />{result.pointText}</li>)}</ul>
         </ResultSection>
       )}
+      {later.length > 0 && (
+        <ResultSection id="later-pass" heading="Left for a later pass" tone={secondaryText} compact>
+          <ul>{later.map((result) => <li key={result.pointId} className="py-1.5 text-[13px] leading-[18px] text-[#404040]">{result.pointText} <span className={secondaryText}>({result.deferredPass} pass)</span></li>)}</ul>
+        </ResultSection>
+      )}
+      {notUsed.length > 0 && (
+        <ResultSection id="not-used" heading="Doesn't apply to this page" tone={secondaryText} compact>
+          <ul>{notUsed.map((result) => <li key={result.pointId} className="py-1.5 text-[13px] leading-[18px] text-[#404040]">{result.pointText} <span className={secondaryText}>({result.reason})</span></li>)}</ul>
+        </ResultSection>
+      )}
       {!check.results.length && <EmptyPanel heading="No results">This check has no checklist results.</EmptyPanel>}
     </div>
   );
@@ -162,6 +175,7 @@ function Summary({ check }: { check: BlueprintCheck }) {
         <ul className="flex flex-wrap gap-x-5 gap-y-1">
           {segments.map((segment) => <li key={segment.label} className="flex items-center gap-1.5 text-[13px] leading-[18px] text-[#404040]"><span aria-hidden="true" className={`h-2 w-2 rounded-sm ${segment.color}`} />{segment.label}</li>)}
           <li className={`text-[13px] leading-[18px] font-medium ${check.handoffReady ? "text-[#166534]" : "text-[#854d0e]"}`}>{check.handoffReady ? "Ready to hand off" : "Not ready to hand off"}</li>
+          {check.handoffReady && !check.shipReady && <li className="text-[13px] leading-[18px] font-medium text-[#854d0e]">{plural(check.counts.deferred, "point", "points")} left for a later pass</li>}
         </ul>
       </div>
     </div>

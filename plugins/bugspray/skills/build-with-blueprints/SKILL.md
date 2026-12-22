@@ -23,54 +23,76 @@ For a new Acorn app, [connect the project](../setup-acorn-project/SKILL.md) duri
    - **No genuine match:** When design is in scope, design the layout around the task using the project's UI guidance. If it solves a recurring problem, call `suggest_blueprint` with the screen, why the closest alternatives do not fit, and the proposed name, kind, usage sentence, checklist and alternatives. Use a new request ID and leave examples empty. A reviewer publishes the suggestion before it can be checked. For a one-off layout, record the no-match reason for reviewer approval. In a review-only task, report the gap and continue applicable design-rule checks.
 5. **Declare new regions.** If the repository commits an app map (`.bugspray/app-map.json`), declare each drawer, dialog, tab, table, form or collection you add, with facts for what it does (such as `saves: "itself"`) and one mode per behaviour when one file behaves two ways. Regenerate the map from the route registry where there is one, and commit it with the page. See "Describe your app's regions" in the `review-ui-before-push` skill.
 
+## Check passes and settings
+
+Every checklist point belongs to one check pass. A check grades only the passes it is asked for:
+
+| Pass | Covers | Points in it |
+| --- | --- | --- |
+| `shape` | The layout, the content and the wording at desktop width | `screenshot` and `wording` points, and interaction points whose probe is not listed below |
+| `phone` | The page at phone width | `phone` points, and `no-horizontal-overflow` at a width of 480 pixels or less |
+| `keyboard` | Focus and keyboard use | `keyboard-opens-record`, `dismiss-returns-focus`, `dialog-restores-focus` and `focus-indicator-visible` |
+| `micro` | Small interaction details | `row-opens-record`, `disabled-when-unavailable`, `return-preserves-context`, `pending-action-blocks-repeat` and `drawer-header-scroll-fade` |
+
+A point's `pass` field (from `get_blueprint`) overrides this table when the blueprint's owner set one. `refine` is shorthand for `keyboard` and `micro`, not `phone`. `all` is every pass.
+
+- **While iterating on a page,** call `check_blueprint` with `passes: ["shape"]`. Fix the shape first; the other passes run before merging (see `review-ui-before-push`). Run any single pass whenever the user asks for it.
+- **Settings** are where the page is used: `desk`, `phone` and `wall`. Take them from the app's domain map or the page brief, and send them as `settings`. A desk-only app sends `["desk"]`. Without `phone` in the settings, phone points are `not_applicable` ("the page is not used on phones") and never count against the check. Omitted settings mean `["desk", "phone"]`.
+- A point outside the requested passes is `deferred`, with `deferredPass` naming the pass that grades it. It is never graded, even if you sent its evidence. A deferred point is still owed: it is not a pass, not a failure and not dismissed.
+
 ## Check the rendered page
 
-For a build or a review with browser access, run the app with representative synthetic data, including several items, long names and one selected or open item where the blueprint has one. For a screenshot-only review, use the supplied shareable screenshots and leave checks that need more evidence unverified. Points have one of four check methods:
+For a build or a review with browser access, run the app with representative synthetic data, including several items, long names and one selected or open item where the blueprint has one. For a screenshot-only review, use the supplied shareable screenshots and leave checks that need more evidence unverified. Collect evidence for the passes you are running. Points have one of four check methods:
 
-| Method | Bugspray decides from | You send |
-| --- | --- | --- |
-| `screenshot` | Your desktop screenshots | Screenshots at desktop width (for example 1440×900) showing the state the point describes, such as an item open |
-| `phone` | Only screenshots whose viewport is **at most 480 pixels wide** | A screenshot at phone width, for example 390×844 |
-| `wording` | The visible text you send, read with your screenshots | `text`: the visible copy the points talk about, such as button labels, headings and messages |
-| `interaction` | Observations recorded by Bugspray's canonical probe helpers | `observations` from those helpers, and nothing typed by hand |
+| Method | Pass | Bugspray decides from | You send |
+| --- | --- | --- | --- |
+| `screenshot` | `shape` | Your desktop screenshots | Screenshots at desktop width (for example 1440×900) showing the state the point describes, such as an item open |
+| `phone` | `phone` | Only screenshots whose viewport is **at most 480 pixels wide** | A screenshot at phone width, for example 390×844, only when the phone pass runs |
+| `wording` | `shape` | The visible text you send, read with your screenshots | `text`: the visible copy the points talk about, such as button labels, headings and messages |
+| `interaction` | By probe (see above) | Observations recorded by Bugspray's canonical probe helpers | `observations` from those helpers, and nothing typed by hand |
 
-1. **Screenshots.** Send 1 to 4: `{ id, label, viewport: { width, height }, contentType, base64 }`. `viewport` is the browser viewport size you used, not the image size. Each decoded image must be 2 MiB or less. With Playwright, `await page.setViewportSize({ width: 1440, height: 900 })` and then `(await page.screenshot()).toString("base64")`, and again at `{ width: 390, height: 844 }`. If points need different states (a list page and an item's page), use separate screenshots with clear labels. Without a phone screenshot, every `phone` point stays unverified.
+1. **Screenshots.** Send 1 to 4: `{ id, label, viewport: { width, height }, contentType, base64 }`. `viewport` is the browser viewport size you used, not the image size. Each decoded image must be 2 MiB or less. With Playwright, `await page.setViewportSize({ width: 1440, height: 900 })` and then `(await page.screenshot()).toString("base64")`, and again at `{ width: 390, height: 844 }`. If points need different states (a list page and an item's page), use separate screenshots with clear labels. Take phone screenshots only for the phone pass. When the phone pass runs without one, its `phone` points stay unverified.
 2. **Wording.** For `wording` points, read the visible text from the rendered page, never from source code, and send it as `text: [{ id, text }]` with short IDs such as `primary-button` or `page-heading` (up to 16 entries).
 3. **Interactions.** Use the canonical probe helpers from the `review-ui-before-push` skill: `import { createUiReviewCapture, createUiReviewProbes } from "<review-ui-before-push skill>/probes/bugspray-probes.mjs"`. It is a sibling directory of this skill in the Bugspray plugin. If you copied this skill on its own, copy that skill too. Each interaction point names the probe that proves it in its `probe` field (from `get_blueprint`):
 
-   | Probe | Targets to supply |
-   | --- | --- |
-   | `keyboard-opens-record` | `keyboardTarget`, `destination` |
-   | `dismiss-returns-focus` | `launcher`, `dialog` (the panel), `dismiss` |
-   | `dialog-restores-focus` | `launcher`, `dialog`, `dismiss` |
-   | `row-opens-record` | `cell`, `destination`, `keyboardTarget`, `cellControl`, `reset` |
-   | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` |
-   | `failed-load-shows-error` | `failRequest`, `load`, `errorState`, `emptyState` |
-   | `no-horizontal-overflow` | `workspace`, optional `width` |
-   | `disabled-when-unavailable` | `control`, `makeUnavailable` |
+   | Probe | Pass | Targets to supply |
+   | --- | --- | --- |
+   | `keyboard-opens-record` | `keyboard` | `keyboardTarget`, `destination` |
+   | `dismiss-returns-focus` | `keyboard` | `launcher`, `dialog` (the panel), `dismiss` |
+   | `dialog-restores-focus` | `keyboard` | `launcher`, `dialog`, `dismiss` |
+   | `row-opens-record` | `micro` | `cell`, `destination`, `keyboardTarget`, `cellControl`, `reset` |
+   | `destructive-opens-confirmation` | `shape` | `trigger`, `confirmation`, `targetRecord` |
+   | `failed-load-shows-error` | `shape` | `failRequest`, `load`, `errorState`, `emptyState` |
+   | `no-horizontal-overflow` | `phone` | `workspace`, optional `width` (the default 360 is a phone width) |
+   | `disabled-when-unavailable` | `micro` | `control`, `makeUnavailable` |
 
-   Run `createUiReviewProbes(capture).run(probe, targets)` from a fresh baseline for each interaction point. Convert every observation the helper recorded for that probe, from `(await capture.evidence()).observations`, into one blueprint observation each:
+   Run `createUiReviewProbes(capture).run(probe, targets)` from a fresh baseline for each interaction point in the passes you are running. Convert every observation the helper recorded for that probe, from `(await capture.evidence()).observations`, into one blueprint observation each:
 
    ```js
    { pointId, probe: { id: observation.id, version: observation.probe.version, facts: observation.probe.facts ?? {} }, before: observation.before, after: observation.after }
    ```
 
    `probe.id` is the observation's own `id`, such as `dialog-restores-focus.launcher`, not the bare probe name. Send every observation of the probe; a partial run is unverified. Do not hand-write or edit observations. An interaction point with no `probe` cannot be checked automatically. Try it yourself and report it as open.
-4. **Check.** Call `check_blueprint` with `blueprintId`, the same `screen`, `source: { agent, sessionId? }`, `screenshots`, and `text` and `observations` when you have them. Bugspray grades each point as `pass`, `fail` or `unverified` ("couldn't tell"):
+4. **Check.** Call `check_blueprint` with `blueprintId`, the same `screen`, `source: { agent, sessionId? }`, `passes`, `settings`, `screenshots`, and `text` and `observations` when you have them. Omitted `passes` runs every pass. Every result carries its `pass`. Bugspray grades each point in the requested passes as `pass`, `fail` or `unverified` ("couldn't tell"), and marks the rest:
    - `fail` carries `now` and `shouldBe` in plain words, and `imageId` and `region` when Bugspray can point at the spot.
    - `unverified` carries `reason`, saying which evidence was missing or that Bugspray wasn't sure enough. Collect what it names and check again. Never treat it as a pass.
-   - `handoffReady` is true once every required point passed.
-5. **Fix and re-check when editing is in scope.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. For a review-only task, report the current result. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks. A check is `outdated` once a newer revision is published. Read the new revision and re-check.
+   - `deferred` carries `deferredPass`: the pass that will grade it. `not_applicable` is a phone point on a page not used on phones.
+   - The check returns `passesRun`, `settings`, `deferredPointIds` and three readiness flags:
+     - `handoffReady`: every required point in the requested passes passed;
+     - `shapeReady`: every required shape point passed;
+     - `shipReady`: every required point that applies passed and none is deferred. A screen merges only when it is `shipReady`.
+5. **Fix and re-check when editing is in scope.** Fix the failures, take fresh evidence and call `check_blueprint` again with the same passes until `handoffReady` is true. For a review-only task, report the current result. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks. A check is `outdated` once a newer revision is published. Read the new revision and re-check.
 6. **Before you hand off, look for a returned check.** Call `list_blueprint_checks` with `{ blueprintId, route, repository }` for your screen. If the latest check has `returned`, a reviewer sent it back: do what `returned.note` says, then call `check_blueprint` again. If it has `movedTo`, a reviewer re-checked the screen against another blueprint: call `get_blueprint` for `movedTo.blueprint.id` and follow that one from now on.
 
 ## Report
 
 ### Handoff after a build
 
-Lead with the blueprint decision and why it fits. For a published match, include the name and revision, the check ID and `handoffReady`. Then list:
+Lead with the blueprint decision and why it fits. For a published match, include the name and revision, the check ID, the passes run, `handoffReady`, `shapeReady` and `shipReady`. Then list:
 
 - every failed point, as **now → should be**, and any changes you made;
 - every `unverified` ("couldn't tell") point as open, with its reason, required ones first. Do not restate it as passed or as a change, and do not guess why Bugspray was unsure;
+- every `deferred` point, apart from failures and unverified points, under the pass that will grade it;
 - interaction points you tried by hand because no probe covers them, marked as your own observation.
 
 If no blueprint fit, report which alternatives you considered, the reason they missed, and any proposed layout or exception awaiting review. If the server, browser or app is unavailable, report the blocker.

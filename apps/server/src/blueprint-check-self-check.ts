@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import type {
   BlueprintJudge, BlueprintJudgeDecision, BlueprintJudgeRequest, BlueprintPointResult, ChecklistPoint, ResolvedBlueprintContent, SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
-import { BlueprintJudgeUnavailable, createClefBlueprintJudge, evaluateBlueprintCheck } from "./blueprint-check.js";
+import { BlueprintJudgeUnavailable, blueprintReadiness, createClefBlueprintJudge, evaluateBlueprintCheck } from "./blueprint-check.js";
 import { starterInteractionProbes } from "./blueprint-starter.js";
 import type { ClefInvoker } from "./ui-review.js";
 
@@ -76,9 +76,9 @@ const assertUnverified = (result: BlueprintPointResult, reason: RegExp) => {
   });
   assert.deepEqual(results.map(result => result.pointId), ["passes", "fails-with-words", "fails-bare", "unknown-image", "unclear", "low-confidence", "leaning-pass", "nan-confidence", "judge-down", "judge-crashed"],
     "results keep checklist order");
-  assert.deepEqual(by("passes"), { pointId: "passes", pointText: "Point passes.", method: "screenshot", required: true, outcome: "pass",
+  assert.deepEqual(by("passes"), { pointId: "passes", pointText: "Point passes.", method: "screenshot", required: true, pass: "shape", outcome: "pass",
     now: null, shouldBe: null, reason: null, imageId: null, region: null });
-  assert.deepEqual({ ...by("fails-with-words") }, { pointId: "fails-with-words", pointText: "Point fails-with-words.", method: "screenshot", required: true,
+  assert.deepEqual({ ...by("fails-with-words") }, { pointId: "fails-with-words", pointText: "Point fails-with-words.", method: "screenshot", required: true, pass: "shape",
     outcome: "fail", now: "The list is hidden.", shouldBe: "The list stays visible.", reason: null, imageId: "desktop", region });
   assert.equal(by("fails-bare").outcome, "fail");
   assert.equal(by("fails-bare").now, "The screenshot doesn't show this.", "a fail without words gets a plain fallback");
@@ -279,6 +279,65 @@ const observation = (pointId: string, probeId: string, before: boolean | null, a
   assert.equal(peak, 4);
   assert.deepEqual(results.map(result => result.pointId), checklist.map(item => item.id));
   assert.deepEqual(await evaluateBlueprintCheck({ content: content([]), evidence: evidence(), minConfidence: 0.7 }, async () => { throw new Error("unused"); }), []);
+}
+
+// ── Check passes ────────────────────────────────────────────────────────────
+
+{
+  // Each point's pass comes from its method and probe, or its declared pass. Only requested passes reach the judge or
+  // the probe check; the rest are deferred with the pass to run, even when evidence for them was sent.
+  const checklist = [
+    point("layout", "screenshot"), point("copy", "wording"), point("stacks", "phone"),
+    point("focus-returns-to-list", "interaction"), point("whole-row-opens", "interaction"), point("no-overflow", "interaction"),
+    { ...point("declared", "screenshot"), pass: "micro" as const }
+  ];
+  const observations = [observation("focus-returns-to-list", "dismiss-returns-focus", false, true)];
+  const answers = { "Point layout.": { decision: "pass", confidence: 1 }, "Point copy.": { decision: "pass", confidence: 1 }, "Point stacks.": { decision: "pass", confidence: 1 },
+    "Point declared.": { decision: "pass", confidence: 1 } } as const;
+  const passOf = (results: BlueprintPointResult[]) => results.map(result => [result.pointId, result.pass, result.outcome, result.deferredPass ?? null]);
+
+  const shape = await run(checklist, answers, { passes: ["shape"], text: [{ id: "title", text: "Exceptions" }], observations });
+  assert.deepEqual(passOf(shape.results), [
+    ["layout", "shape", "pass", null], ["copy", "shape", "pass", null], ["stacks", "phone", "deferred", "phone"],
+    ["focus-returns-to-list", "keyboard", "deferred", "keyboard"], ["whole-row-opens", "micro", "deferred", "micro"],
+    ["no-overflow", "phone", "deferred", "phone"], ["declared", "micro", "deferred", "micro"]
+  ]);
+  assert.deepEqual(shape.calls.map(call => call.criterion), ["Point layout.", "Point copy."], "deferred points never reach the judge");
+  assert.equal(shape.by("focus-returns-to-list").reason, "Deferred to the keyboard pass.", "a passing observation for a deferred point is not graded");
+  assert.deepEqual(blueprintReadiness(shape.results), { handoffReady: true, shapeReady: true, shipReady: false });
+
+  const refine = await run(checklist, answers, { passes: ["refine"], text: [{ id: "title", text: "Exceptions" }], observations });
+  assert.deepEqual(refine.results.filter(result => result.outcome !== "deferred").map(result => [result.pointId, result.outcome]),
+    [["focus-returns-to-list", "pass"], ["whole-row-opens", "unverified"], ["declared", "pass"]], "refine runs keyboard and micro, not phone");
+  assert.deepEqual(blueprintReadiness(refine.results), { handoffReady: false, shapeReady: false, shipReady: false });
+
+  // Omitted passes and settings grade everything, as before passes existed.
+  const all = await run(checklist, answers, { text: [{ id: "title", text: "Exceptions" }], observations });
+  assert.equal(all.results.some(result => result.outcome === "deferred" || result.outcome === "not_applicable"), false);
+  assert.equal(all.calls.length, 4);
+
+  // A desk-only page: phone-pass points (a phone screenshot point and a narrow-width probe) don't apply, whatever passes ran.
+  for (const passes of [undefined, ["shape" as const]]) {
+    const desk = await run(checklist, answers, { passes, settings: ["desk"], text: [{ id: "title", text: "Exceptions" }], observations });
+    assert.deepEqual([desk.by("stacks").outcome, desk.by("no-overflow").outcome], ["not_applicable", "not_applicable"]);
+    assert.match(desk.by("stacks").reason ?? "", /page is not used on phones/);
+    assert.equal(desk.by("stacks").deferredPass, undefined);
+    assert.ok(!desk.calls.some(call => call.criterion === "Point stacks."));
+  }
+  const deskAll = await run(checklist.filter(item => item.id !== "whole-row-opens"), answers, { settings: ["desk", "wall"], text: [{ id: "title", text: "Exceptions" }], observations });
+  assert.deepEqual(blueprintReadiness(deskAll.results), { handoffReady: true, shapeReady: true, shipReady: true }, "not applicable points never hold back shipping");
+}
+
+{
+  // Readiness: optional points never block hand-off, but an optional deferred point still keeps shipReady false.
+  const result = (pointId: string, outcome: BlueprintPointResult["outcome"], required: boolean, pass: BlueprintPointResult["pass"]): BlueprintPointResult =>
+    ({ pointId, pointText: pointId, method: "screenshot", required, pass, outcome, now: null, shouldBe: null, reason: null, imageId: null, region: null });
+  assert.deepEqual(blueprintReadiness([result("a", "pass", true, "shape"), result("b", "deferred", false, "phone")]), { handoffReady: true, shapeReady: true, shipReady: false });
+  assert.deepEqual(blueprintReadiness([result("a", "unverified", true, "shape"), result("b", "pass", true, "keyboard")]), { handoffReady: false, shapeReady: false, shipReady: false });
+  assert.deepEqual(blueprintReadiness([result("a", "pass", true, "shape"), result("b", "fail", true, "keyboard")]), { handoffReady: false, shapeReady: true, shipReady: false });
+  assert.deepEqual(blueprintReadiness([result("a", "pass", true, "shape"), result("b", "not_applicable", true, "phone"), result("c", "unverified", false, "micro")]),
+    { handoffReady: true, shapeReady: true, shipReady: true });
+  assert.deepEqual(blueprintReadiness([]), { handoffReady: true, shapeReady: true, shipReady: true });
 }
 
 // ── Clef adapter ────────────────────────────────────────────────────────────

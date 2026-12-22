@@ -197,7 +197,9 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.deepEqual(check.results.map(result => [result.pointId, result.outcome]), [["open-item", "fail"], ["phone", "pass"], ["count", "pass"], ["skipped", "unverified"]]);
   assert.equal(check.results[0].pointText, "The open item is highlighted in the list.", "point text is copied from the blueprint, not the evaluator");
   assert.deepEqual(check.results[0].region, { x: 1, y: 2, width: 30, height: 40 });
-  assert.deepEqual(check.counts, { pass: 2, fail: 1, unverified: 1 }); assert.equal(check.handoffReady, false);
+  assert.deepEqual(check.counts, { pass: 2, fail: 1, unverified: 1, deferred: 0, not_applicable: 0 }); assert.equal(check.handoffReady, false);
+  assert.deepEqual([check.passesRun, check.settings, check.deferredPointIds], [["shape", "phone", "keyboard", "micro"], ["desk", "phone"], []], "omitted passes and settings run every pass for desk and phone");
+  assert.deepEqual(check.results.map(result => result.pass), ["shape", "phone", "shape", "shape"]);
   assert.deepEqual(check.source, { agent: "Claude Code", sessionId: "s-1" }); assert.equal(check.revisionSequence, 1); assert.equal(check.outdated, false);
   assert.equal(check.images.length, 1); assert.match(check.images[0].url, /^https:\/\/bugspray\.example\/api\/blueprint-assets\/bpa_/);
   const stored = await reader.readAsset(check.images[0].url.split("/").at(-1)!);
@@ -264,6 +266,7 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.equal(accepted.status, "active"); assert.equal((await reader.list()).suggestionsWaiting, 0);
 
   await checkCheckActions(store, deps, engine, { childId: child.id, settingsId });
+  await checkCheckPasses(store, deps, engine, { childId: child.id, settingsId });
 
   // Archive cascades to specific versions and redirects agents; restore brings one back.
   await expectError(editor.archive(listId, { requestId: "archive-bad", expectedVersion: (await reader.get(listId)).version, redirectTo: child.id }), 400, "validation");
@@ -389,6 +392,68 @@ async function checkCheckActions(store: CatalogStore, deps: BlueprintDependencie
   const kept = await agent.submitCheck({ ...evidence, screen: { route: "/recheck-kept", repository: "acme/ops" } });
   const keptMoved = await real.editor.recheck(kept.id, { requestId: "recheck-kept", blueprintId: target.id });
   assert.equal(keptMoved.results[1].outcome, "pass", "stored wording is re-graded");
+}
+
+/**
+ * Check passes through the domain and its store: only requested passes are graded (the fake engine passes every point
+ * it is shown, so a deferred result proves the server overrode it), what a check ran is stored and listed, a re-check
+ * keeps it, and checks stored before passes read as having run every pass.
+ */
+async function checkCheckPasses(store: CatalogStore, deps: BlueprintDependencies, engine: ReturnType<typeof fakeEngine>, { childId, settingsId }: { childId: string; settingsId: string }) {
+  const { editor, reader, agent } = blueprintServices(store, deps);
+  engine.outcomes.clear();
+  const shot = (id: string, width: number) => ({ id, label: id, viewport: { width, height: 800 }, contentType: "image/png", base64: pngBase64() });
+  const evidence = { blueprintId: childId, screen: { route: "/passes", repository: "acme/ops" }, screenshots: [shot("desktop", 1280), shot("phone", 390)] };
+  const points = (check: { results: BlueprintPointResult[] }) => check.results.map(result => [result.pointId, result.outcome, result.deferredPass ?? null]);
+
+  // Shape only: the phone point is deferred even though a phone screenshot was sent and the engine passed it.
+  const shape = await agent.submitCheck({ ...evidence, passes: ["shape"] });
+  assert.deepEqual(points(shape), [["open-item", "pass", null], ["phone", "deferred", "phone"], ["count", "pass", null], ["skipped", "unverified", null]]);
+  assert.equal(shape.results[1].reason, "Deferred to the phone pass."); assert.equal(shape.results[1].pass, "phone");
+  assert.deepEqual(shape.counts, { pass: 2, fail: 0, unverified: 1, deferred: 1, not_applicable: 0 });
+  assert.deepEqual([shape.passesRun, shape.settings, shape.deferredPointIds], [["shape"], ["desk", "phone"], ["phone"]]);
+  assert.deepEqual([shape.handoffReady, shape.shapeReady, shape.shipReady], [true, true, false], "a deferred point, even an optional one, keeps the screen from shipping");
+  assert.deepEqual(await reader.getCheck(shape.id), shape, "passes, settings and deferred points round-trip through the store");
+  const listed = (await agent.checks(childId, { route: "/passes", repository: "acme/ops" })).items[0];
+  assert.deepEqual([listed.id, listed.passesRun, listed.deferredPointIds, listed.shipReady, listed.counts.deferred], [shape.id, ["shape"], ["phone"], false, 1],
+    "list_blueprint_checks shows which screens still have deferred points");
+  const row = (await store.all("SELECT passes_json, settings_json, deferred_point_ids_json, shape_ready, ship_ready FROM blueprint_checks WHERE id = ?", [shape.id]))[0];
+  assert.deepEqual({ ...row }, { passes_json: '["shape"]', settings_json: '["desk","phone"]', deferred_point_ids_json: '["phone"]', shape_ready: 1, ship_ready: 0 });
+  assert.equal((await reader.get(childId)).health.passing, 0, "a screen with deferred points is not passing yet");
+
+  // Refine: keyboard and micro only, so every point here (shape or phone) is deferred and none is graded.
+  const refine = await agent.submitCheck({ ...evidence, screen: { route: "/passes-refine" }, passes: ["refine"] });
+  assert.deepEqual(refine.passesRun, ["keyboard", "micro"], "refine is keyboard and micro, not phone");
+  assert.deepEqual(refine.deferredPointIds, ["open-item", "phone", "count", "skipped"]);
+  assert.deepEqual([refine.handoffReady, refine.shapeReady, refine.shipReady], [true, false, false]);
+  const both = await agent.submitCheck({ ...evidence, screen: { route: "/passes-all" }, passes: ["shape", "all", "phone"] });
+  assert.deepEqual(both.passesRun, ["shape", "phone", "keyboard", "micro"]); assert.deepEqual(both.deferredPointIds, []);
+  assert.deepEqual([both.handoffReady, both.shapeReady, both.shipReady], [true, true, true]);
+
+  // A desk-only page: the phone point doesn't apply, and doesn't hold back shipping.
+  const desk = await agent.submitCheck({ ...evidence, screen: { route: "/passes-desk" }, settings: ["desk"] });
+  assert.deepEqual(points(desk)[1], ["phone", "not_applicable", null]); assert.match(desk.results[1].reason!, /page is not used on phones/);
+  assert.deepEqual([desk.settings, desk.deferredPointIds, desk.counts.not_applicable, desk.shipReady], [["desk"], [], 1, true]);
+  const deskShape = await agent.submitCheck({ ...evidence, screen: { route: "/passes-desk-shape" }, settings: ["wall", "desk"], passes: ["shape"] });
+  assert.deepEqual([points(deskShape)[1][1], deskShape.settings, deskShape.shipReady], ["not_applicable", ["desk", "wall"], true], "not applicable wins over deferred");
+
+  // Names outside the passes and settings are refused by name.
+  assert.match((await expectError(agent.submitCheck({ ...evidence, passes: ["tablet"] }), 400, "validation")).message, /"tablet" is not a check pass/);
+  assert.match((await expectError(agent.submitCheck({ ...evidence, settings: ["car"] }), 400, "validation")).message, /"car" is not a page setting/);
+
+  // A re-check grades the same passes for the same settings as the check it replaces.
+  const moved = await editor.recheck(shape.id, { requestId: "recheck-passes", blueprintId: settingsId });
+  assert.deepEqual([engine.calls.at(-1)!.evidence.passes, engine.calls.at(-1)!.evidence.settings], [["shape"], ["desk", "phone"]]);
+  assert.deepEqual([moved.passesRun, moved.deferredPointIds], [["shape"], ["phone"]]);
+
+  // A check stored before passes ran every pass for desk and phone, with its hand-off readiness as both flags.
+  const legacy = await agent.submitCheck({ ...evidence, screen: { route: "/passes-legacy" }, passes: ["shape"] });
+  await store.batch([{ sql: `UPDATE blueprint_checks SET passes_json = NULL, settings_json = NULL, deferred_point_ids_json = NULL, shape_ready = NULL, ship_ready = NULL,
+    deferred_count = 0 WHERE id = ?`, values: [legacy.id] }, { sql: "UPDATE blueprint_check_results SET point_pass = NULL, outcome = 'pass' WHERE check_id = ? AND point_id = 'phone'", values: [legacy.id] }]);
+  const old = await reader.getCheck(legacy.id);
+  assert.deepEqual([old.passesRun, old.settings, old.deferredPointIds, old.handoffReady, old.shapeReady, old.shipReady],
+    [["shape", "phone", "keyboard", "micro"], ["desk", "phone"], [], true, true, true]);
+  assert.equal("pass" in old.results[1], false, "a result stored before passes has no pass");
 }
 
 export async function checkSeedingStopsForExistingBlueprints(store: CatalogStore) {

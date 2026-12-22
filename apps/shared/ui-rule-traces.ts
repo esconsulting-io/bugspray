@@ -1,4 +1,5 @@
 import type { ContextGap, ReviewTarget } from "./app-map.js";
+import type { CheckPass } from "./check-passes.js";
 import type { DesignRule } from "./design-rules.js";
 import type { RuleSetRef } from "./design-rule-sets.js";
 
@@ -41,6 +42,11 @@ export type RuleExplanation = {
   conditions: ConditionCheck[];
   /** Set when outcome is duplicate: the earlier rule that won. */
   hiddenBy?: { ruleSet: RuleSetRef | null; revisionId: string | null };
+  /**
+   * Set when a recommended or explicit rule belongs to a check pass the request did not run: it was deferred to that
+   * pass and not graded, and summary ends "Deferred to the <pass> pass."
+   */
+  deferredPass?: CheckPass;
 };
 
 /**
@@ -99,6 +105,8 @@ export type UiRuleTraceSummary = {
   screen: TraceScreen;
   changedFiles: string[];
   counts: { considered: number; recommended: number; failed: number };
+  /** The check passes the trace was selected for; review_ui grades the same passes. Older traces ran every pass. */
+  passes: CheckPass[];
   createdAt: string;
   updatedAt: string;
 };

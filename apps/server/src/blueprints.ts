@@ -8,12 +8,14 @@ import {
   type BlueprintRef, type BlueprintRevision, type BlueprintScreen, type BlueprintScreenRef, type BlueprintSelection, type BlueprintSummary,
   type BlueprintExample, type ChecklistPoint, type CheckOutcome, type EditBlueprint, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
+import { checkPasses, resolvePasses, resolveSettings, type CheckPass, type PageSetting } from "../../shared/check-passes.js";
 import { base64Url } from "../../shared/crypto.js";
 import { DEFAULT_CLEF_MIN_CONFIDENCE } from "../../shared/design-rule-sets.js";
 import { CatalogError, catalogReceipt, type CatalogContext } from "./catalog-common.js";
 import { catalogCursor } from "./catalog-pagination.js";
 import type { CatalogCommand, CatalogRow, CatalogStore, CatalogValue } from "./catalog-store.js";
 import { admitWorkflowMutation, workflowMutationAttempt } from "./catalog-workflow-mutation.js";
+import { blueprintReadiness, pointScope } from "./blueprint-check.js";
 import { blueprintAssetKey, checkedImage, type BlueprintAssetStorage } from "./blueprints-assets.js";
 import { blueprintChanges, checklistNeedsRecheck, randomId, resolveContent, starterBlueprintId, storedContent } from "./blueprints-content.js";
 import { rankBlueprints } from "./blueprints-selection.js";
@@ -48,7 +50,9 @@ type MutationInput = { requestId: string; expectedVersion: number };
 /** Extra conditions on a stored check's inserts: none for an agent's check, the mutation admission for a re-check. */
 type Guard = { sql: string; values: CatalogValue[] };
 type CheckImage = { imageId: string; assetId: string; label: string; width: number; height: number };
-type Graded = { results: BlueprintPointResult[]; counts: Record<CheckOutcome, number>; handoffReady: boolean };
+type Graded = {
+  results: BlueprintPointResult[]; counts: Record<CheckOutcome, number>; passes: CheckPass[]; settings: PageSetting[];
+} & ReturnType<typeof blueprintReadiness>;
 
 const AUTHOR_STARTER = "Bugspray";
 const listQuery = z.strictObject({ status: z.enum(["active", "archived", "suggested"]).optional(), kind: blueprintKindSchema.optional() });
@@ -148,10 +152,11 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     const parent = owner && snap.parentOf(owner);
     return Boolean(parent && parent.publishedAt > String(row.created_at));
   }
+  /** A screen passes once it is ready to ship: a check with deferred points has not been checked in full yet. */
   function checkState(snap: Snapshot, row: CatalogRow): keyof Omit<BlueprintHealth, "screens"> {
     if (isOutdated(snap, row)) return "outdated";
     if (Number(row.fail_count) > 0) return "needsFix";
-    return Number(row.handoff_ready) ? "passing" : "unverified";
+    return readinessOf(row).shipReady ? "passing" : "unverified";
   }
   function healthOf(snap: Snapshot, rows: CatalogRow[]) {
     const health = new Map<string, BlueprintHealth>();
@@ -171,7 +176,9 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     return {
       id: String(row.id), blueprint: refOrUnknown(snap, String(row.blueprint_id)),
       revisionSequence: Number(row.revision_sequence), outdated: isOutdated(snap, row), screen: screenOf(row),
-      counts: { pass: Number(row.pass_count), fail: Number(row.fail_count), unverified: Number(row.unverified_count) }, createdAt: String(row.created_at),
+      counts: { pass: Number(row.pass_count), fail: Number(row.fail_count), unverified: Number(row.unverified_count),
+        deferred: Number(row.deferred_count ?? 0), not_applicable: Number(row.not_applicable_count ?? 0) },
+      ...scopeOf(row), deferredPointIds: jsonList(row.deferred_point_ids_json), ...readinessOf(row), createdAt: String(row.created_at),
       returned: row.returned_note === null || row.returned_note === undefined ? null
         : { note: String(row.returned_note), by: String(row.returned_by), at: String(row.returned_at) },
       movedTo: row.moved_to_check_id === null || row.moved_to_check_id === undefined ? null
@@ -194,9 +201,10 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     const results = new Map<string, BlueprintPointResult[]>();
     for (const row of rows) {
       const list = results.get(String(row.check_id)) ?? [];
+      const pass = row.point_pass === null || row.point_pass === undefined ? undefined : String(row.point_pass) as CheckPass;
       list.push({
         pointId: String(row.point_id), pointText: String(row.point_text), method: row.method as BlueprintPointResult["method"], required: Boolean(Number(row.required)),
-        outcome: row.outcome as CheckOutcome, now: nullable(row.now_text), shouldBe: nullable(row.should_text), reason: nullable(row.reason), imageId: nullable(row.image_id),
+        ...(pass ? { pass } : {}), outcome: row.outcome as CheckOutcome, ...(row.outcome === "deferred" && pass ? { deferredPass: pass } : {}), now: nullable(row.now_text), shouldBe: nullable(row.should_text), reason: nullable(row.reason), imageId: nullable(row.image_id),
         region: row.region_json === null ? null : JSON.parse(String(row.region_json))
       });
       results.set(String(row.check_id), list);
@@ -220,10 +228,12 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
    */
   async function grade(snap: Snapshot, found: BlueprintRecord, evidence: SubmitBlueprintCheck): Promise<Graded> {
     const content = snap.resolve(found, found.published!.content);
-    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE }, deps.judge));
-    const counts = { pass: 0, fail: 0, unverified: 0 };
+    const passes = resolvePasses(evidence.passes), settings = resolveSettings(evidence.settings);
+    const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE, passes, settings }, deps.judge),
+      { passes, settings });
+    const counts = { pass: 0, fail: 0, unverified: 0, deferred: 0, not_applicable: 0 };
     for (const result of results) counts[result.outcome]++;
-    return { results, counts, handoffReady: results.every(result => !result.required || result.outcome === "pass") };
+    return { results, counts, passes, settings, ...blueprintReadiness(results) };
   }
 
   /** Inserts one check with its screenshots (existing assets) and results, each statement subject to `guard`. */
@@ -232,21 +242,24 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     const { counts } = graded;
     // Text and observations are kept for a faithful re-check; keys the agent didn't send stay absent.
     const stored = JSON.stringify({ ...(evidence.text ? { text: evidence.text } : {}), ...(evidence.observations ? { observations: evidence.observations } : {}) });
+    const deferred = graded.results.filter(result => result.outcome === "deferred").map(result => result.pointId);
     return [{
       sql: `INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, repository, screen_file, source_agent, source_session_id,
-          pass_count, fail_count, unverified_count, handoff_ready, principal, created_at, evidence_json)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+          pass_count, fail_count, unverified_count, handoff_ready, principal, created_at, evidence_json,
+          deferred_count, not_applicable_count, shape_ready, ship_ready, passes_json, settings_json, deferred_point_ids_json)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
       values: [checkId, found.id, found.published!.revisionId, evidence.screen.route, evidence.screen.repository ?? null, evidence.screen.file ?? null,
         evidence.source?.agent ?? null, evidence.source?.sessionId ?? null, counts.pass, counts.fail, counts.unverified, graded.handoffReady ? 1 : 0,
-        context.principal, now, stored, ...guard.values]
+        context.principal, now, stored, counts.deferred, counts.not_applicable, graded.shapeReady ? 1 : 0, graded.shipReady ? 1 : 0,
+        JSON.stringify(graded.passes), JSON.stringify(graded.settings), JSON.stringify(deferred), ...guard.values]
     }, {
       sql: `INSERT INTO blueprint_check_images (check_id, image_id, asset_id, label, viewport_width, viewport_height, position)
         SELECT ?, ${field("imageId")}, ${field("assetId")}, ${field("label")}, ${field("width")}, ${field("height")}, CAST(j.key AS INTEGER) FROM json_each(?) j WHERE ${guard.sql}`,
       values: [checkId, JSON.stringify(images), ...guard.values]
     }, {
-      sql: `INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, now_text, should_text, reason, image_id, region_json)
+      sql: `INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, now_text, should_text, reason, image_id, region_json, point_pass)
         SELECT ?, ${field("pointId")}, CAST(j.key AS INTEGER), ${field("pointText")}, ${field("method")}, ${field("required")}, ${field("outcome")},
-          ${field("now")}, ${field("shouldBe")}, ${field("reason")}, ${field("imageId")}, ${field("region")} FROM json_each(?) j WHERE ${guard.sql}`,
+          ${field("now")}, ${field("shouldBe")}, ${field("reason")}, ${field("imageId")}, ${field("region")}, ${field("pass")} FROM json_each(?) j WHERE ${guard.sql}`,
       values: [checkId, JSON.stringify(graded.results.map(result => ({ ...result, required: result.required ? 1 : 0, region: result.region ? JSON.stringify(result.region) : null }))), ...guard.values]
     }];
   }
@@ -268,7 +281,9 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     }));
     const kept = row.evidence_json === null || row.evidence_json === undefined ? {} : JSON.parse(String(row.evidence_json)) as Pick<SubmitBlueprintCheck, "text" | "observations">;
     const source = row.source_agent === null ? undefined : { agent: String(row.source_agent), ...(row.source_session_id === null ? {} : { sessionId: String(row.source_session_id) }) };
-    const evidence = parseDesignRules(submitBlueprintCheckSchema, { blueprintId, screen: screenOf(row), ...(source ? { source } : {}), screenshots, ...kept });
+    // A re-check runs the same passes for the same settings as the check it replaces.
+    const { passesRun: passes, settings } = scopeOf(row);
+    const evidence = parseDesignRules(submitBlueprintCheckSchema, { blueprintId, screen: screenOf(row), ...(source ? { source } : {}), screenshots, ...kept, passes, settings });
     return { evidence, images: rows.map(image => ({ imageId: String(image.image_id), assetId: String(image.asset_id), label: String(image.label),
       width: Number(image.viewport_width), height: Number(image.viewport_height) })) };
   }
@@ -681,7 +696,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       if (!row) throw checkNotFound();
       const snap = await snapshot(), images = await checkImages([id]), results = await checkResults([id]);
       return { ...checkSummary(snap, row), source: row.source_agent === null ? null : { agent: String(row.source_agent), sessionId: nullable(row.source_session_id) },
-        images: images.get(id) ?? [], results: results.get(id) ?? [], handoffReady: Boolean(Number(row.handoff_ready)) };
+        images: images.get(id) ?? [], results: results.get(id) ?? [] };
     },
 
     /**
@@ -806,14 +821,40 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
   return api;
 }
 
-/** One result per checklist point in checklist order; a point the evaluator skipped is unverified, never a pass. */
-function alignedResults(content: ResolvedBlueprintContent, results: BlueprintPointResult[]): BlueprintPointResult[] {
+/**
+ * One result per checklist point in checklist order. A point outside the requested passes (or a phone point on a page
+ * not used on phones) gets that result whatever the evaluator said, so it is never graded; a point the evaluator
+ * skipped is unverified, never a pass.
+ */
+function alignedResults(content: ResolvedBlueprintContent, results: BlueprintPointResult[], scope: Parameters<typeof pointScope>[1]): BlueprintPointResult[] {
   const byPoint = new Map(results.map(result => [result.pointId, result]));
   return content.checklist.map(point => {
+    const scoped = pointScope(point, scope);
+    if ("outcome" in scoped) return scoped;
     const result = byPoint.get(point.id);
-    const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required };
+    const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required, pass: scoped.pass };
+    if (result?.outcome === "deferred" || result?.outcome === "not_applicable") return { ...base, outcome: "unverified", now: null, shouldBe: null, reason: "Bugspray did not grade this point.", imageId: null, region: null };
     return result ? { ...result, ...base } : { ...base, outcome: "unverified", now: null, shouldBe: null, reason: "Bugspray did not grade this point.", imageId: null, region: null };
   });
+}
+
+/** A stored list column; null (a check stored before passes) is empty. */
+const jsonList = (value: unknown): string[] => value === null || value === undefined ? [] : JSON.parse(String(value)) as string[];
+/** The passes and settings a check ran with. Checks stored before passes ran every pass for desk and phone. */
+function scopeOf(row: CatalogRow): { passesRun: CheckPass[]; settings: PageSetting[] } {
+  return {
+    passesRun: row.passes_json === null || row.passes_json === undefined ? [...checkPasses] : jsonList(row.passes_json) as CheckPass[],
+    settings: resolveSettings(row.settings_json === null || row.settings_json === undefined ? undefined : jsonList(row.settings_json) as PageSetting[])
+  };
+}
+/**
+ * A stored check's readiness. A check stored before passes ran every pass with none deferred, so shape and ship
+ * readiness are its hand-off readiness (shapeReady can only be understated, never claimed without proof).
+ */
+function readinessOf(row: CatalogRow) {
+  const handoffReady = Boolean(Number(row.handoff_ready));
+  const flag = (value: unknown) => value === null || value === undefined ? handoffReady : Boolean(Number(value));
+  return { handoffReady, shapeReady: flag(row.shape_ready), shipReady: flag(row.ship_ready) };
 }
 
 const nullable = (value: unknown) => value === null || value === undefined ? null : String(value);
@@ -842,9 +883,9 @@ function applyEdit(own: BlueprintContent, parent: BlueprintContent | null, input
     if (!existing && (change.text === undefined || change.method === undefined || change.required === undefined)) {
       return fail(`points.${index}`, "No point has this ID. To add one, give its text, method and required.");
     }
-    const { probe, exampleId, ...fields } = change;
+    const { probe, exampleId, pass, ...fields } = change;
     const point: Record<string, unknown> = { ...existing, id, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) };
-    for (const [key, value] of [["probe", probe], ["exampleId", exampleId]] as const) {
+    for (const [key, value] of [["probe", probe], ["exampleId", exampleId], ["pass", pass]] as const) {
       if (value === null) delete point[key];
       else if (value !== undefined) point[key] = value;
     }

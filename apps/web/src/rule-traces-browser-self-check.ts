@@ -114,7 +114,7 @@ function trace(id: string, minute: number, project: string, screen: UiRuleTrace[
   return {
     id, project, origin: "review", screen, changedFiles, createdAt: at(minute), updatedAt: at(minute + 5),
     counts: { considered: rules.length, recommended: recommended.length, failed: rules.filter((rule) => rule.verdict === "fail").length },
-    change: { changedFiles, ...change }, rules
+    passes: ["shape", "phone", "keyboard", "micro"], change: { changedFiles, ...change }, rules
   };
 }
 

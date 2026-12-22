@@ -14,4 +14,9 @@ export function initializeDesignRules(db: DatabaseSync) {
   // migrations/0066_ui_rule_trace_rule_explanation.sql, re-runnable.
   const traceColumns = db.prepare("PRAGMA table_info(ui_rule_trace_rules)").all() as { name: string }[];
   if (!traceColumns.some(column => column.name === "rule_explanation")) db.exec("ALTER TABLE ui_rule_trace_rules ADD COLUMN rule_explanation TEXT");
+  // migrations/0079_ui_rule_trace_passes.sql, re-runnable.
+  const traceTableColumns = db.prepare("PRAGMA table_info(ui_rule_traces)").all() as { name: string }[];
+  if (!traceTableColumns.some(column => column.name === "passes_json")) {
+    db.exec("ALTER TABLE ui_rule_traces ADD COLUMN passes_json TEXT CHECK (passes_json IS NULL OR json_valid(passes_json))");
+  }
 }
