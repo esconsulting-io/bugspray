@@ -46,7 +46,7 @@ import {
   type GitHubCheckRunOutput,
   type GitHubRepositoryRef
 } from "../apps/server/src/github-app.js";
-import { first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
+import { decryptJson, encryptJson, first, hashToken, run } from "../apps/server/src/cloudflare-storage.js";
 import { parseFindingSeverity } from "../apps/server/src/finding-update.js";
 import {
   exchangeLinearCode,
@@ -140,6 +140,8 @@ export function automaticPrTenants(env: Pick<BrokerBindings, "BUGSPRAY_AUTOMATIC
   catch { console.error("BUGSPRAY_AUTOMATIC_PR_TENANTS is invalid; automatic PR routes are disabled."); return []; }
 }
 
+const githubCallbackPath = "/oauth/github/callback";
+const personalFlow = z.object({ state: z.string().regex(/^[a-f0-9]{64}$/), challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict();
 const TRANSACTION_TTL_SECONDS = 10 * 60;
 const CHECK_RUN_NAME_LIMIT = 255;
 const CHECK_RUN_TITLE_LIMIT = 255;
@@ -200,8 +202,9 @@ export default {
         if (url.pathname === "/internal/linear/revoke") return await linearRevoke(env, tenant, body);
         if (url.pathname === "/internal/github/user-review") {
           const value = parseReviewInput(z.discriminatedUnion("kind", [
-            z.object({ kind: z.literal("config") }),
-            z.object({ kind: z.literal("exchange"), code: z.string().min(1).max(1024), verifier: z.string().min(43).max(128), redirectUri: z.literal(tenant.public_origin + "/api/github-review/callback") }),
+            z.object({ kind: z.literal("config"), flow: personalFlow.optional() }).strict(),
+            z.object({ kind: z.literal("exchange"), code: z.string().min(1).max(4096), verifier: z.string().min(43).max(128),
+              redirectUri: z.string(), flowState: personalFlow.shape.state.optional() }).strict(),
             z.object({ kind: z.literal("user"), token: z.string().min(1).max(2000) }),
             githubReviewTargetSchema.extend({ kind: z.literal("context") }).strict(),
             githubReviewTargetSchema.extend({ kind: z.literal("merge-context"), requestId: mergeRequestIdSchema.optional() }).strict(),
@@ -212,7 +215,18 @@ export default {
           let reviewStatus = 500;
           try {
             if ("installationId" in value) await tenantInstallation(env, tenant.id, value.installationId);
+            // Older tenant Workers can finish their existing direct flows during a rolling deployment.
+            if (value.kind === "exchange") {
+              if (value.flowState) value.code = await redeemGitHubHandoff(env, tenant, value);
+              else if (value.redirectUri !== tenant.public_origin + "/api/github-review/callback" || value.code.length > 1024)
+                throw badRequest("Invalid GitHub callback.");
+            }
             const reviewResult = await githubUserReview({ clientId: env.BUGSPRAY_GITHUB_USER_CLIENT_ID || "", clientSecret: env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET || "", apiUrl: env.GITHUB_API_URL || "https://api.github.com", app: githubConfig(env) }, value);
+            if (value.kind === "config" && value.flow) {
+              // Use the PKCE challenge as the opaque actor. Only the tenant cookie holds the verifier and user ID.
+              const state = await createTransaction(env, tenant, "github", value.flow.state, value.flow.challenge, "personal");
+              reviewResult.brokerFlow = { state, redirectUri: env.BUGSPRAY_BROKER_PUBLIC_URL + githubCallbackPath };
+            }
             reviewStatus = 200;
             return json(reviewResult);
           } catch (error) {
@@ -301,7 +315,7 @@ export default {
       }
       if (request.method === "GET" && url.pathname === "/oauth/slack/callback") return await slackCallback(env, url);
       if (request.method === "GET" && url.pathname === "/oauth/linear/callback") return await linearCallback(env, url);
-      if (request.method === "GET" && url.pathname === "/oauth/github/callback") return await githubCallback(env, url);
+      if (request.method === "GET" && url.pathname === githubCallbackPath) return await githubCallback(env, url);
       return json({ error: "Broker route not found." }, 404);
     } catch (error) {
       const status = Number((error as { status?: unknown }).status) || 500;
@@ -566,8 +580,53 @@ async function slackCallback(env: BrokerBindings, url: URL) {
   return Response.redirect(`${transaction.publicOrigin}/settings?slack=connected`, 302);
 }
 
+// The browser carries a short-lived encrypted handoff. Neither the code nor the verifier is stored in D1.
+async function githubHandoffKey(env: BrokerBindings) {
+  if (!env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET) throw badRequest("Personal GitHub authorization is not configured.");
+  return hashToken("bugspray/github-user-handoff/v1:" + env.BUGSPRAY_GITHUB_USER_CLIENT_SECRET);
+}
+
+async function personalGitHubCallback(env: BrokerBindings, url: URL, transaction: Awaited<ReturnType<typeof claimTransaction>>) {
+  const params = url.searchParams;
+  if (params.has("installation_id") || params.has("error") || params.getAll("code").length !== 1)
+    throw badRequest("GitHub authorization did not complete. Return to Bugspray to reconnect.");
+  const code = parseReviewInput(z.string().min(1).max(1024), params.get("code"));
+  const { tenantId, publicOrigin, tenantState, actor, id } = transaction;
+  const handoff = await encryptJson(await githubHandoffKey(env), {
+    tenantId, publicOrigin, state: tenantState, challenge: actor, id, code, expires: Date.now() + 120_000
+  });
+  const destination = new URL("/api/github-review/callback", validatedOrigin(publicOrigin));
+  destination.searchParams.set("state", tenantState);
+  destination.searchParams.set("handoff", handoff);
+  return new Response(null, { status: 303, headers: {
+    Location: destination.toString(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"
+  } });
+}
+
+async function redeemGitHubHandoff(env: BrokerBindings, tenant: BrokerTenant, value: Extract<GitHubReviewOperation, { kind: "exchange" }>) {
+  const invalid = () => badRequest("Invalid or expired GitHub authorization. Connect again.");
+  if (value.redirectUri !== env.BUGSPRAY_BROKER_PUBLIC_URL + githubCallbackPath) throw invalid();
+  const key = await githubHandoffKey(env);
+  const payload = await decryptJson<unknown>(key, value.code).catch(() => null);
+  const ticket = z.object({
+    tenantId: z.literal(tenant.id), publicOrigin: z.literal(tenant.public_origin), state: z.literal(value.flowState),
+    challenge: z.literal(await hashToken(value.verifier)), id: z.string().uuid(), code: z.string().min(1).max(1024), expires: z.number()
+  }).safeParse(payload);
+  if (!ticket.success || ticket.data.expires <= Date.now()) throw invalid();
+  // Atomic consumption prevents a second exchange, even for concurrent requests.
+  const consumed = await run(env.CONTROL_DB,
+    "DELETE FROM oauth_transactions WHERE id = ? AND tenant_id = ? AND provider = 'github' AND claimed_at IS NOT NULL AND expires_at >= ?",
+    [ticket.data.id, tenant.id, Math.floor(Date.now() / 1000)]);
+  if (!consumed.meta.changes) throw invalid();
+  return ticket.data.code;
+}
+
 async function githubCallback(env: BrokerBindings, url: URL) {
+  if (url.searchParams.getAll("state").length !== 1) throw badRequest("Expected one GitHub state.");
   const transaction = await claimTransaction(env, requiredQuery(url, "state"), "github");
+  // Dispatch only on the verified transaction. A query parameter cannot select installation privileges.
+  if (transaction.githubFlow === "personal") return personalGitHubCallback(env, url, transaction);
+  if (transaction.githubFlow !== undefined) throw badRequest("Unknown GitHub authorization flow.");
   const installationId = Number(requiredQuery(url, "installation_id"));
   if (!Number.isSafeInteger(installationId) || installationId < 1) throw badRequest("GitHub returned an invalid installation ID.");
   const installation = await getGitHubInstallation(githubConfig(env), installationId);
@@ -966,7 +1025,8 @@ async function createTransaction(
   tenant: BrokerTenant,
   provider: "slack" | "github" | "linear",
   tenantState: string,
-  actor: string
+  actor: string,
+  githubFlow?: "personal"
 ) {
   const id = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
@@ -976,7 +1036,7 @@ async function createTransaction(
     [id, tenant.id, actor, provider, now + TRANSACTION_TTL_SECONDS, new Date().toISOString()]
   );
   const { privateKey } = await brokerKeys(env);
-  return new SignJWT({ actor, provider, publicOrigin: tenant.public_origin, tenantId: tenant.id, tenantState })
+  return new SignJWT({ actor, provider, githubFlow, publicOrigin: tenant.public_origin, tenantId: tenant.id, tenantState })
     .setProtectedHeader({ alg: "ES256", typ: "JWT" })
     .setIssuer(env.BUGSPRAY_BROKER_PUBLIC_URL)
     .setAudience(provider)
@@ -992,7 +1052,7 @@ async function claimTransaction(env: BrokerBindings, state: string, provider: "s
     algorithms: ["ES256"],
     audience: provider,
     issuer: env.BUGSPRAY_BROKER_PUBLIC_URL
-  });
+  }).catch(() => { throw badRequest("Invalid or expired OAuth state."); });
   const id = payload.jti || "";
   const tenantId = typeof payload.tenantId === "string" ? payload.tenantId : "";
   const tenantState = typeof payload.tenantState === "string" ? payload.tenantState : "";
@@ -1010,7 +1070,7 @@ async function claimTransaction(env: BrokerBindings, state: string, provider: "s
   if (!tenant || Number(tenant.active) !== 1 || tenant.public_origin !== publicOrigin) {
     throw badRequest("The OAuth transaction tenant is no longer active.");
   }
-  return { actor, id, provider, publicOrigin, tenantId, tenantState };
+  return { actor, id, provider, publicOrigin, tenantId, tenantState, githubFlow: payload.githubFlow };
 }
 
 async function deliverResult(

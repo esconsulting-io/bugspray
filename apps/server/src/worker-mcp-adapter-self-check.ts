@@ -1866,8 +1866,12 @@ Object.assign(bindings, {
   INTEGRATION_BROKER: { async fetch(request: Request) {
     assert.equal(new URL(request.url).pathname, "/internal/github/user-review");
     assert.equal(request.headers.get("X-Bugspray-Tenant"), bindings.BUGSPRAY_TENANT_ID);
-    assert.deepEqual(await request.json(), { operation: { kind: "config" } });
-    return Response.json(personalGitHubStatus === 200 ? { clientId: "github-user-client" } : { error: personalGitHubError }, { status: personalGitHubStatus });
+    const { operation } = await request.json() as { operation: { kind: string; flow: { state: string; challenge: string } } };
+    assert.equal(operation.kind, "config");
+    assert.match(operation.flow.state, /^[a-f0-9]{64}$/);
+    assert.match(operation.flow.challenge, /^[A-Za-z0-9_-]{43}$/);
+    const brokerFlow = { state: "signed-broker-state", redirectUri: "https://integrations.example.com/oauth/github/callback" };
+    return Response.json(personalGitHubStatus === 200 ? { clientId: "github-user-client", brokerFlow } : { error: personalGitHubError }, { status: personalGitHubStatus });
   } }
 });
 try {
@@ -1883,7 +1887,8 @@ try {
       const authorize = new URL(body.url!);
       assert.equal(authorize.origin, "https://github.com");
       assert.equal(authorize.searchParams.get("client_id"), "github-user-client");
-      assert.equal(authorize.searchParams.get("redirect_uri"), `${bindings.QA_SUITE_PUBLIC_URL}/api/github-review/callback`);
+      assert.equal(authorize.searchParams.get("redirect_uri"), "https://integrations.example.com/oauth/github/callback");
+      assert.equal(authorize.searchParams.get("state"), "signed-broker-state");
       assert.match(response.headers.get("set-cookie")!, /bugspray_github_review_flow=/);
     } else assert.equal(body.error, status === 500 ? "Bugspray could not complete the request." : personalGitHubError);
   }

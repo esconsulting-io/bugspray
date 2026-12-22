@@ -29,7 +29,7 @@ test("personal OAuth binds encrypted cookies, CSRF state and reviewer to the Bug
   const cookie=(response:Response)=>response.headers.getSetCookie().map(c=>c.split(";")[0]).join("; ");
   try {
     const start=await fetch(base+"/api/github-review/connect",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({returnTo:"/next/findings/1"})});
-    const auth=new URL((await start.json() as {url:string}).url);assert.equal(auth.searchParams.get("code_challenge_method"),"S256");const flow=cookie(start);assert.ok(!flow.includes("alex"));
+    const auth=new URL((await start.json() as {url:string}).url);assert.equal(auth.searchParams.get("redirect_uri"),"http://localhost/api/github-review/callback");assert.equal(auth.searchParams.get("code_challenge_method"),"S256");const flow=cookie(start);assert.ok(!flow.includes("alex"));
     const callback=base+"/api/github-review/callback?code=code&state="+auth.searchParams.get("state");
     assert.equal((await fetch(callback.replace("state=","state=wrong"),{headers:{Cookie:flow},redirect:"manual"})).status,401);
     actor="someone-else";assert.equal((await fetch(callback,{headers:{Cookie:flow},redirect:"manual"})).status,401);actor="alex";
