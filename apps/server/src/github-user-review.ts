@@ -12,12 +12,13 @@ export const reviewSubmissionSchema = z.object({ event: z.enum(["COMMENT", "APPR
 export const githubReviewTargetSchema = z.object({ installationId: z.number().int().positive(), token: z.string().min(1).max(2000), url: z.string().url().max(2048), login: z.string().min(1).max(100) });
 export const stateChangeFields = { expectedState: z.enum(EDITABLE_GITHUB_PR_STATES), state: z.enum(EDITABLE_GITHUB_PR_STATES) };
 type GitHubReviewTarget = z.infer<typeof githubReviewTargetSchema>;
-export type GitHubReviewOperation = { kind: "config" } | { kind: "exchange"; code: string; verifier: string; redirectUri: string }
+export type GitHubReviewOperation = { kind: "config"; flow?: { state: string; challenge: string } }
+  | { kind: "exchange"; code: string; verifier: string; redirectUri: string; flowState?: string }
   | { kind: "user"; token: string } | ({ kind: "context" } & GitHubReviewTarget)
   | ({ kind: "state"; sha: string } & GitHubPrStateChange & GitHubReviewTarget)
   | ({ kind: "submit"; sha: string; review: GitHubReviewSubmission } & GitHubReviewTarget)
   | (GitHubUserMergeOperation & GitHubReviewTarget);
-export type GitHubReviewResult = { state?: EditableGitHubPrState; clientId?: string; token?: string; expiresIn?: number; login?: string; reviewUrl?: string; headSha?: string; isAuthor?: boolean; mergeContext?: GitHubMergeContext; mergeResult?: GitHubMergeResult };
+export type GitHubReviewResult = { state?: EditableGitHubPrState; clientId?: string; brokerFlow?: { state: string; redirectUri: string }; token?: string; expiresIn?: number; login?: string; reviewUrl?: string; headSha?: string; isAuthor?: boolean; mergeContext?: GitHubMergeContext; mergeResult?: GitHubMergeResult };
 
 /** Reject malformed caller input without logging OAuth codes or personal tokens in validation details. */
 export function parseReviewInput<T>(schema: z.ZodType<T>, value: unknown): T {

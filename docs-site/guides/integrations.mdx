@@ -28,6 +28,9 @@ Direct Node integrations use deployment-owned client IDs/secrets and the configu
 | --- | --- | --- |
 | Linear | `/api/integrations/linear/callback` | `/oauth/linear/callback` |
 | Slack | `/api/integrations/slack/callback` | `/oauth/slack/callback` |
-| GitHub | `/api/integrations/github/callback` | `/oauth/github/callback` |
+| GitHub App Setup URL | `/api/integrations/github/callback` | `/oauth/github/callback` |
+| GitHub personal authorization Callback URL | `/api/github-review/callback` | `/oauth/github/callback` |
+
+Hosted deployments use the same broker URL in both GitHub settings. Personal authorization is optional and requires the GitHub App client ID and client secret. Automated checks use the installation independently.
 
 Use [configuration](/reference/configuration) for variable names. Register callbacks on your own HTTPS origin; never copy a private deployment's identity. Grant additional permissions only after reviewing the capability that needs them. Keep secrets outside source files and documentation examples.

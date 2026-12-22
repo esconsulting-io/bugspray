@@ -13,7 +13,7 @@ import { mergeSubmissionSchema, mergeRequestIdSchema } from "./github-user-merge
 
 const callback = "/api/github-review/callback";
 const credentialSchema = z.object({ actor: z.string(), token: z.string(), login: z.string(), expires: z.number() });
-const flowSchema = z.object({ actor: z.string(), state: z.string(), verifier: z.string(), returnTo: z.string(), expires: z.number() });
+const flowSchema = z.object({ brokerCallback: z.string().url().optional(), actor: z.string(), state: z.string(), verifier: z.string(), returnTo: z.string(), expires: z.number() });
 const random = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, "0")).join("");
 
 /** Personal review authorization lives in short-lived encrypted HttpOnly cookies, bound to this tenant and actor. */
@@ -57,12 +57,12 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
     try {
       const id = actor(res);
       const { returnTo } = parseReviewInput(z.object({ returnTo: z.string().max(200).regex(/^\/(?:next\/)?findings\/[A-Za-z0-9_-]+$/) }).strict(), req.body);
-      const { clientId } = await options.perform({ kind: "config" });
-      const state = random(), verifier = random();
-      const encrypted = await encryptJson(options.key, { origin: options.origin, actor: id, state, verifier, returnTo, expires: Date.now() + 600_000 });
+      const state = random(), verifier = random(), challenge = await hashToken(verifier);
+      const { clientId, brokerFlow } = await options.perform({ kind: "config", flow: { state, challenge } });
+      const encrypted = await encryptJson(options.key, { origin: options.origin, actor: id, state, verifier, brokerCallback: brokerFlow?.redirectUri, returnTo, expires: Date.now() + 600_000 });
       res.cookie("bugspray_github_review_flow", encrypted, { ...cookieOptions, maxAge: 600_000 });
       const url = new URL("https://github.com/login/oauth/authorize");
-      for (const [key, value] of Object.entries({ client_id: clientId!, redirect_uri: options.origin + callback, state, code_challenge: await hashToken(verifier), code_challenge_method: "S256", prompt: "select_account" })) url.searchParams.set(key, value);
+      for (const [key, value] of Object.entries({ client_id: clientId!, redirect_uri: brokerFlow?.redirectUri ?? options.origin + callback, state: brokerFlow?.state ?? state, code_challenge: challenge, code_challenge_method: "S256", prompt: "select_account" })) url.searchParams.set(key, value);
       res.json({ url: url.toString() });
     } catch (error) { next(error); }
   });
@@ -71,8 +71,12 @@ export function registerFindingPrReviewRoutes(app: express.Express, options: { s
     try {
       const id = actor(res), flow = flowSchema.extend({ origin: z.literal(options.origin) }).safeParse(await read(req, "bugspray_github_review_flow"));
       if (!flow.success || flow.data.actor !== id || flow.data.expires <= Date.now() || flow.data.state !== req.query.state) throw new HttpError(401, "GitHub authorization expired or does not belong to this session.");
-      const code = parseReviewInput(z.string().min(1).max(1024), req.query.code);
-      const result = await options.perform({ kind: "exchange", code, verifier: flow.data.verifier, redirectUri: options.origin + callback });
+      const { brokerCallback, verifier, state } = flow.data;
+      const code = brokerCallback
+        ? parseReviewInput(z.string().min(1).max(4096), req.query.handoff)
+        : parseReviewInput(z.string().min(1).max(1024), req.query.code);
+      const result = await options.perform({ kind: "exchange", code, verifier, redirectUri: brokerCallback ?? options.origin + callback,
+        ...(brokerCallback ? { flowState: state } : {}) });
       if (!result.token) throw new HttpError(401, "GitHub did not authorize the reviewer.");
       const user = await options.perform({ kind: "user", token: result.token });
       if (!user.login) throw new HttpError(401, "GitHub did not identify the reviewer.");
