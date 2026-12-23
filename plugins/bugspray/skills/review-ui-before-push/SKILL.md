@@ -46,7 +46,7 @@ A repository's own tests import the helpers from the `@esconsulting-io/bugspray-
 2. Add `.bugspray/ui-review.json` with its key at the repository root, or in the app's directory for an app in a subdirectory of its repository, `{ "version": 1, "project": "<project key>" }` (Settings shows the snippet), and commit it. That is the project link: it holds only the key, never rules.
 3. If the project does not use Acorn, configure its change detection as described in [Use Bugspray with your own design system](#use-bugspray-with-your-own-design-system).
 
-Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` and enable its preset as described in the package README, so lint-tier rules have a local linter.
+Projects that use Acorn components also install `@esconsulting-io/acorn-ui-lint` (or the same package from npmjs, `@es-agentflow/acorn-ui-lint`) and enable its preset as described in the package README, so lint-tier rules have a local linter.
 
 ## Describe your app's regions (optional)
 

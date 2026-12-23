@@ -15,7 +15,7 @@ import { selectUiRulesInputSchema } from "../apps/shared/ui-review.js";
 import { DEFAULT_SIGNIFICANT_COMPONENTS, MAX_APP_MAP_REGIONS } from "../apps/shared/app-map.js";
 import { selectDesignRules, type LoadedManifest } from "../apps/server/src/design-rule-selection.js";
 // @ts-expect-error The plugin script is dependency-free JavaScript without declarations.
-import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, MAX_APP_MAP_REGIONS as SCRIPT_MAX_REGIONS, appMapProblem, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, projectRoot, readProjectLink, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
+import { DEFAULT_SIGNIFICANT_COMPONENTS as SCRIPT_SIGNIFICANT, MAX_APP_MAP_REGIONS as SCRIPT_MAX_REGIONS, appMapProblem, ACORN_DETECTION, ACORN_LINT_PACKAGE as SCRIPT_LINT_PACKAGE, acornAliases, componentsIn, defaultWarning, installedVersion, minimumOf, parseRepositoryUrl, projectLinkProblem, projectRoot, readProjectLink, resolveDetection, SURFACES } from "../plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "plugins/bugspray/skills/review-ui-before-push/scripts/describe-ui-change.mjs");
@@ -503,6 +503,23 @@ try {
     assert.deepEqual(platform.change.targets?.map(target => target.region), ["platform-editor"]);
     assert.deepEqual(platform.change.lintPackages, [{ name: ACORN_LINT_PACKAGE, version: "0.4.0", source: "lockfile" }]);
   }
+
+  // Acorn from npmjs (@es-agentflow) is the same Acorn: its imports are components, and a lint package installed under
+  // either scope satisfies a rule that names the other.
+  assert.deepEqual([...componentsIn("<script setup lang=\"ts\">\nimport { AcornDrawer } from '@es-agentflow/acorn-ui-vue'\n</script>\n", ACORN_DETECTION) as Set<string>], ["Drawer"]);
+  assert.deepEqual(acornAliases("@esconsulting-io/acorn-ui-lint"), ["@es-agentflow/acorn-ui-lint"]);
+  assert.deepEqual(acornAliases("@es-agentflow/acorn-ui-lint"), ["@esconsulting-io/acorn-ui-lint"]);
+  assert.deepEqual(acornAliases("@acme/acorn-ui-lint"), []);
+  assert.deepEqual(acornAliases("@esconsulting-io/bugspray-ui-review"), []);
+  const npmAcornLock = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/@es-agentflow/acorn-ui-lint": { version: "0.87.122" } } });
+  const npmAcorn = describe(repo({ "package-lock.json": npmAcornLock, "src/App.vue": vue("<p>a</p>") }, { "src/App.vue": vue("<AcornTable />") }));
+  assert.deepEqual(npmAcorn.change.lintPackages, [{ name: ACORN_LINT_PACKAGE, version: "0.87.122", source: "lockfile" }]);
+  const npmAcornRule = describe(repo({ "package-lock.json": npmAcornLock, "src/App.vue": vue("<p>a</p>") }, { "src/App.vue": vue("<AcornTable />") }),
+    { project: "web", configured: true, detection: ACORN_DETECTION, lintPackages: ["@es-agentflow/acorn-ui-lint", "@acme/ui-lint"], notices: [] });
+  assert.deepEqual(npmAcornRule.change.lintPackages, [
+    { name: "@es-agentflow/acorn-ui-lint", version: "0.87.122", source: "lockfile" },
+    { name: "@acme/ui-lint", version: null, source: "missing" }
+  ]);
 } finally {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 }

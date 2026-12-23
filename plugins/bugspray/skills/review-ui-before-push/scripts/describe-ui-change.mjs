@@ -45,7 +45,8 @@
 //   the <style> block (the <style> line for an untracked file). Components, then surfaces, then style; at most
 //   48 * 3 + 24 + 1 entries.
 // - lintPackages: installed version of each lint package the project's rules name (Acorn preset without
-//   settings: @esconsulting-io/acorn-ui-lint), from the project root's lockfile, or the git toplevel's when the
+//   settings: @esconsulting-io/acorn-ui-lint; an Acorn package installed under its other scope, @es-agentflow, counts
+//   as the same package), from the project root's lockfile, or the git toplevel's when the
 //   project root has none, as in a workspace member (pnpm, npm, yarn v1 and berry, bun.lock; the lowest when several
 //   are locked), then node_modules, then the lowest version the project root's or its workspaces' package.json ranges
 //   allow (a range without one, such as workspace:*, is reported as written; the workspace package itself reports its
@@ -71,7 +72,7 @@ import { fileURLToPath } from "node:url";
 /** Today's Acorn behaviour; equal to ACORN_DETECTION in apps/shared/ui-change-detection.ts. */
 export const ACORN_DETECTION = {
   preset: "acorn",
-  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
+  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*", "@es-agentflow/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
   surfaces: {
     table: ["Table", "DataTable"],
     collection: ["Collection", "List", "ListItem", "ReorderableList", "FilterBar", "FilterSet"],
@@ -84,6 +85,13 @@ export const ACORN_DETECTION = {
 /** Surface implied by each Acorn component. A component may imply none. */
 export const SURFACES = ACORN_DETECTION.surfaces;
 export const ACORN_LINT_PACKAGE = "@esconsulting-io/acorn-ui-lint";
+/** Scopes Acorn publishes the same packages under: GitHub Packages, and npmjs. */
+export const ACORN_SCOPES = ["@esconsulting-io", "@es-agentflow"];
+/** The same Acorn package under its other scopes (`@es-agentflow/acorn-ui-lint` for `@esconsulting-io/acorn-ui-lint`), or []. */
+export function acornAliases(name) {
+  const match = /^(@[^/]+)\/(acorn-ui-[^/]+)$/.exec(name);
+  return match && ACORN_SCOPES.includes(match[1]) ? ACORN_SCOPES.filter(scope => scope !== match[1]).map(scope => `${scope}/${match[2]}`) : [];
+}
 /**
  * The Acorn fallback warning. `passed` is true when get_ui_change_detection's response was passed and the project has
  * no settings; otherwise none were passed, and the warning names the call to make for the linked project.
@@ -174,7 +182,9 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     ...(styleLocation ? [{ kind: "style", name: "style", ...styleLocation }] : [])
   ];
   const lockRoot = lockfileRoot(root, repositoryRoot);
-  const lintPackages = settings.lintPackages.map(name => ({ name, ...installedVersion(root, name, lockRoot) }));
+  // A rule names one scope of an Acorn package; the project may install it under the other, which is the same build.
+  const lintPackages = settings.lintPackages.map(name => ({ name, ...[name, ...acornAliases(name)].map(candidate => installedVersion(root, candidate, lockRoot))
+    .find(found => found.source !== "missing") ?? installedVersion(root, name, lockRoot) }));
   const packageManager = detectPackageManager(root) ?? (lockRoot === root ? undefined : detectPackageManager(lockRoot));
   const context = describeContext(readAppMap(root), changedFiles, locations);
   return {
