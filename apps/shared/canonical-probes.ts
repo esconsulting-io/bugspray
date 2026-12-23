@@ -78,7 +78,7 @@ export const canonicalProbes = {
     ]
   },
   "actions-reachable-short-host": {
-    version: 1,
+    version: 2,
     targets: {
       host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.",
       controls: "First and last body controls and all enabled header and footer actions, in the host."

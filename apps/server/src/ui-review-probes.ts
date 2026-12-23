@@ -504,8 +504,9 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           if (x < bounds.x || x > bounds.x + bounds.width || y < bounds.y || y > bounds.y + bounds.height ||
             !await stop.evaluate(element => {
               const rect = element.getBoundingClientRect();
-              const hit = (element.getRootNode() as Document | ShadowRoot).elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-              return element.contains(hit);
+              let node: Node | null = (element.getRootNode() as Document | ShadowRoot).elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+              while (node && node !== element) node = node instanceof ShadowRoot ? node.host : (node as Element).assignedSlot ?? node.parentNode;
+              return node === element;
             })) { blocked = true; return; }
         }
       }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked }]);

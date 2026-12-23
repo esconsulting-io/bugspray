@@ -74,7 +74,7 @@ export const canonicalProbes = {
         ]
     },
     "actions-reachable-short-host": {
-        version: 1,
+        version: 2,
         targets: {
             host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.",
             controls: "First and last body controls and all enabled header and footer actions, in the host."
@@ -676,8 +676,10 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     if (x < bounds.x || x > bounds.x + bounds.width || y < bounds.y || y > bounds.y + bounds.height ||
                         !await stop.evaluate(element => {
                             const rect = element.getBoundingClientRect();
-                            const hit = element.getRootNode().elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-                            return element.contains(hit);
+                            let node = element.getRootNode().elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+                            while (node && node !== element)
+                                node = node instanceof ShadowRoot ? node.host : node.assignedSlot ?? node.parentNode;
+                            return node === element;
                         })) {
                         blocked = true;
                         return;

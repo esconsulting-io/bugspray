@@ -152,7 +152,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "actions-reachable-short-host": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.";
             readonly controls: "First and last body controls and all enabled header and footer actions, in the host.";
