@@ -64,17 +64,18 @@ Archive a blueprint when it shouldn't be used anymore. You can point people to a
 1. Before designing a new page, changing its layout, or grading an existing page, the agent gives Bugspray the route and describes the user's task, including the layout and interactions the task needs.
 2. The agent reads the most plausible published blueprints and compares their intended use, examples, checklist and alternatives. Bugspray ranks a shortlist using words and previous checks. The agent judges the fit by the task and the page shape it calls for.
 3. For a build, the agent follows the selected blueprint. For an existing-page review, the agent grades the current page against it. For example, Files fits a management collection because people manage saved files. The review checks whether the title, search and results meet that blueprint's expectations.
-4. The agent sends desktop and phone screenshots, visible wording and click-through results. Bugspray checks every point and shows the result under **Screens checked against it**. The review leads with the selected blueprint and why it fits.
+4. The agent sends desktop and phone screenshots, visible wording and click-through results. For a screen used at a desk only, it says so and sends desktop screenshots only. Bugspray checks every point and shows the result under **Screens checked against it**. The review leads with the selected blueprint and why it fits.
 
-Each point comes back as one of three results:
+Each point comes back as one of four results:
 
 | Result | Meaning |
 | --- | --- |
 | Passes | The evidence shows the point is true. |
 | Needs a fix | The evidence shows it isn't. Bugspray says what the screen does **now** and what it **should** do, and marks the spot on the screenshot when it can. |
 | Couldn't tell | Something was missing, such as a phone-size screenshot, or Bugspray wasn't sure enough to call it either way. |
+| Out of scope | The point doesn't apply to this screen: a phone-size point on a screen the agent said is built for desktop only. The check page says it was checked at desktop width only, so you can send it back if people use it on a phone. |
 
-A screen is **ready to hand off** once every required point passes. "Couldn't tell" is never treated as a pass, and an agent saying "I did it" never passes a point. Only the evidence counts.
+A screen is **ready to hand off** once every required point passes or is out of scope. "Couldn't tell" and "Out of scope" are never counted as passes, and an agent saying "I did it" never passes a point. Only the evidence counts.
 
 ### When nothing fits
 

@@ -330,7 +330,7 @@ If the shortlist has no convincing match, retry with `includeLibrary: true`. Thi
 
 ### `get_blueprint`
 
-Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (`version` is what the authoring tools take as `expectedVersion`): the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`).
+Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (`version` is what the authoring tools take as `expectedVersion`): the published revision with a parent's checklist, examples and alternatives resolved in (each inherited item carries `inheritedFrom`). `content` holds `name`, `kind` (`list`, `page`, `workspace` or `step`), `useWhen`, `examples` (`verdict` `do` or `avoid`, `caption`, a sketch template or an `imageUrl`, an optional `pointId`), `checklist` (`id`, `text`, `method`, `required`, optional `exampleId`) and `alternatives` (`when`, `blueprintId`, and the resolved `blueprint`). A screen built for desk use only can scope the `phone` points out by sending `widths: "desktop"` to `check_blueprint`.
 
 ### `check_blueprint`
 
@@ -343,28 +343,29 @@ Input (`submitBlueprintCheckSchema`):
 | `screenshots` | 1–4 of `{ id, label, viewport: { width, height }, contentType, base64 }` (PNG, JPEG or WebP, each at most 2 MiB decoded). `viewport` is the browser viewport the screenshot was taken at |
 | `text` | Optional, up to 16 `{ id, text }` entries of visible copy for `wording` points |
 | `observations` | Optional, up to 24 `{ pointId, probe: { id, version, facts }, before, after }` from the canonical probe helpers, for `interaction` points |
+| `widths` | Optional: the widths the screen is built for. `desktop` means it's used at a desk only, so `phone` points don't apply. Omitted, it is `desktop-and-phone` and every point is checked |
 
 Each checklist point is graded by its `method`:
 
 - `screenshot`: Clef judges the desktop screenshots (those wider than 480; all of them if none are).
-- `phone`: Clef judges only the screenshots whose `viewport.width` is at most 480. With none, the point is `unverified`.
+- `phone`: Clef judges only the screenshots whose `viewport.width` is at most 480. With none, the point is `unverified`. With `widths: "desktop"`, the point is `out-of-scope` instead and never reaches Clef; a phone-size screenshot sent anyway is ignored for it, and its `reason` says so.
 - `wording`: Clef judges the submitted `text` with the screenshots. With no `text`, the point is `unverified`.
 - `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. Only checklist points Bugspray maps to a probe can pass or fail: `open-with-keyboard` (`keyboard-opens-record`), `focus-returns-to-list` (`dismiss-returns-focus`), `popup-focus-returns` (`dialog-restores-focus`), `whole-row-opens` (`row-opens-record`), `delete-confirms` (`destructive-opens-confirmation`), `load-error` (`failed-load-shows-error`), `no-overflow` (`no-horizontal-overflow`) and `next-disabled` (`disabled-when-unavailable`). Other interaction points are `unverified`.
 
 Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
 
-Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `counts` (`pass`, `fail`, `unverified`), `images` (with URLs), `handoffReady` (every required point passed) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
+Returns the stored `BlueprintCheck`: `id`, `blueprint`, `revisionSequence`, `outdated`, `screen`, `widths` (`desktop` or `desktop-and-phone`), `counts` (`pass`, `fail`, `unverified`, `out-of-scope`), `images` (with URLs), `handoffReady` (every required point passed or is out of scope) and `results`. Each result has `pointId`, `pointText`, `method`, `required` and `outcome`. A `fail` result has `now` and `shouldBe` in plain words, plus `imageId` and `region` (`{ x, y, width, height }` in image pixels) when Clef located it. An `unverified` result has `reason`, saying what evidence was missing or that the decision was too uncertain. An `out-of-scope` result has `reason`, saying why the point doesn't apply; it is never counted as a pass. The check page shows a desktop-only check as checked at desktop width only, so a reviewer who knows the screen is used on phones can send it back. A new check also has `returned: null` and `movedTo: null`; see `list_blueprint_checks` for how they change.
 
 When the user asks for a grade, agents report the check (and any `review_ui` results) in the grading format from the `build-with-blueprints` skill's [When asked for a grade](https://github.com/esconsulting-io/bugspray/tree/main/plugins/bugspray/skills/build-with-blueprints/SKILL.md#when-asked-for-a-grade) section: a review boundary, the blueprint result labelled Bugspray check or Manual review, then one section per area with numbered findings labelled by where each rule applies. The `check_blueprint` tool description carries the same format for agents without the skill.
 
 ### `list_blueprint_checks`
 
-Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. A check is `outdated` once a newer revision of its blueprint is published.
+Input: `{ blueprintId, route?, repository?, limit?, cursor? }` (`limit` 1–100). Lists stored check summaries for the blueprint, newest first, as `{ items, nextCursor }`; pass `nextCursor` back as `cursor` for the next page. Use it to compare with an earlier check of the same screen. Each summary carries `widths` and `counts` like `check_blueprint`'s result; checks stored before `widths` existed read `desktop-and-phone` with an `out-of-scope` count of 0. A check is `outdated` once a newer revision of its blueprint is published.
 
 Each item also has:
 
 - `returned`: `{ note, by, at }` when a reviewer sent the check back to the agent from the check page, otherwise `null`. A newer note replaces the earlier one.
-- `movedTo`: `{ checkId, blueprint }` when a reviewer re-checked the screen against a different blueprint, otherwise `null`. Bugspray grades the same screenshots, wording and observations against that blueprint's published revision and stores the result as a new check.
+- `movedTo`: `{ checkId, blueprint }` when a reviewer re-checked the screen against a different blueprint, otherwise `null`. Bugspray grades the same screenshots, wording, observations and `widths` against that blueprint's published revision and stores the result as a new check.
 
 Before handing off, an agent lists the checks for its screen (`{ blueprintId, route, repository }`). If the latest check has `returned`, it addresses `returned.note` and calls `check_blueprint` again. If it has `movedTo`, it follows `movedTo.blueprint` from then on. Sending a check back and re-checking it are reviewer actions in the web app (`POST /api/blueprint-checks/:id/return` and `/recheck`), not MCP tools.
 
