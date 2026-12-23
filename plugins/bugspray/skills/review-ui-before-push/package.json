@@ -1,6 +1,6 @@
 {
   "name": "@esconsulting-io/bugspray-ui-review",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "Bugspray's UI review helpers for a repository's own tests: the canonical Playwright probes and capture Bugspray verifies against, and the change and app map description the review skill sends.",
   "type": "module",
   "license": "UNLICENSED",
