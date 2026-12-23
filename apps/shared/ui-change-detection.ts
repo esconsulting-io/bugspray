@@ -45,10 +45,10 @@ export type ComponentSource = z.infer<typeof componentSourceSchema>;
 export type UiChangeDetectionSettings = z.infer<typeof uiChangeDetectionSettingsSchema>;
 export type ResolvedUiChangeDetection = { preset: "acorn" | null; componentSources: ComponentSource[]; surfaces: Record<string, string[]> };
 
-/** Today's Acorn behaviour, exactly. */
+/** Today's Acorn behaviour, exactly. Acorn ships the same packages on GitHub Packages and, as @es-agentflow, on npmjs. */
 export const ACORN_DETECTION: ResolvedUiChangeDetection = {
   preset: "acorn",
-  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
+  componentSources: [{ packages: ["@esconsulting-io/acorn-ui-*", "@es-agentflow/acorn-ui-*"], tagPrefix: "Acorn", namePrefix: "Acorn" }],
   surfaces: {
     table: ["Table", "DataTable"],
     collection: ["Collection", "List", "ListItem", "ReorderableList", "FilterBar", "FilterSet"],

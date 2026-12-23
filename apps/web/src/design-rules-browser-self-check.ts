@@ -582,7 +582,7 @@ async function changeDetectionFlow(page: Page, fake: DesignRuleFake, created: Re
   await expect(dialog.getByText(/falls back to the Acorn preset and warns/)).toBeVisible();
   await choose(page, dialog, "Detection", "Acorn (built-in preset)");
   const preset = dialog.getByRole("region", { name: "Acorn preset values" });
-  await expect(preset).toContainText("@esconsulting-io/acorn-ui-*");
+  await expect(preset).toContainText("@esconsulting-io/acorn-ui-*, @es-agentflow/acorn-ui-*");
   await expect(preset).toContainText("Table, DataTable");
   await expect(dialog.getByRole("textbox", { name: /Package patterns/ })).toHaveCount(0);
   await shootDialog(page, dialog, "project-detection-acorn");
@@ -596,7 +596,7 @@ async function changeDetectionFlow(page: Page, fake: DesignRuleFake, created: Re
   await expect(dialog.getByRole("combobox", { name: "Detection" })).toContainText("Acorn (built-in preset)");
   await choose(page, dialog, "Detection", "Custom");
   const packages = dialog.getByRole("textbox", { name: "Package patterns (source 1)" });
-  await expect(packages).toHaveValue("@esconsulting-io/acorn-ui-*");
+  await expect(packages).toHaveValue("@esconsulting-io/acorn-ui-*, @es-agentflow/acorn-ui-*");
   await expect(dialog.getByRole("textbox", { name: "Surface key 1" })).toHaveValue("table");
   await packages.fill("");
   await dialog.getByRole("textbox", { name: "Tag prefix (optional) (source 1)" }).fill("");
