@@ -7,10 +7,14 @@
 // project, repository and change unchanged to select_ui_rules and review_ui; do not add or remove
 // components or surfaces by hand.
 //
-// - project: the key in the repository's project link, `.bugspray/ui-review.json` at the git toplevel,
-//   which is exactly { "version": 1, "project": "<project key>" }. It names the UI review project; the
-//   rules themselves live in Bugspray Settings, never in the repository. A missing or invalid project link
-//   exits non-zero with the problem and the file to write on stderr, and nothing on stdout.
+// - project: the key in the project link, `.bugspray/ui-review.json` at the project root, which is exactly
+//   { "version": 1, "project": "<project key>" }. It names the UI review project; the rules themselves live in
+//   Bugspray Settings, never in the repository. A missing or invalid project link exits non-zero with the problem
+//   and the file to write on stderr, and nothing on stdout.
+//   The project root is the nearest directory from --cwd up to the git toplevel that holds a project link, so an
+//   app in a subdirectory of its repository (`web/` in a monorepo) keeps its own `.bugspray/`; with none on the
+//   way, it is the git toplevel. Changed files, --screen-file, the app map and package versions are all read
+//   relative to the project root.
 // - repository: owner/name parsed from the GitHub `origin` remote. Omitted (with a note on stderr) when
 //   there is no origin or it is not a GitHub owner/name URL. Credentials in the URL are never printed.
 //
@@ -21,7 +25,7 @@
 //
 // `change` (RuleSelectionChange):
 // - changedFiles: files that differ between the merge base with --base and the working tree, plus
-//   untracked files (git's exclude rules apply). Repository-relative, sorted, at most 300.
+//   untracked files (git's exclude rules apply), under the project root and relative to it. Sorted, at most 300.
 // - components: design-system components that changed .vue/.ts/.tsx/.js files render or import, per the
 //   detection's component sources. A source matches named imports from a package matching one of its
 //   `packages` (`*` matches any characters, subpath imports included), named without `namePrefix`
@@ -32,7 +36,7 @@
 // - surfaces: derived from components with the detection's surface map (Acorn: SURFACES below).
 // - styleChanged: true when a changed .vue/.svelte file's diff touches its <style> block.
 // - screen: the screen you are working on, from --screen (a route path such as /knowledge-base, or a page
-//   name; never a URL) and optionally --screen-file (its main file, repository-relative). Rule traces are
+//   name; never a URL) and optionally --screen-file (its main file, relative to the project root). Rule traces are
 //   grouped by it.
 // - detections: where each of the above was found, so a rule trace can cite file and line. Per component,
 //   the first 3 locations in sorted file order (`<AcornButton>`, `<acorn-confirmation-dialog>`, or
@@ -41,14 +45,15 @@
 //   the <style> block (the <style> line for an untracked file). Components, then surfaces, then style; at most
 //   48 * 3 + 24 + 1 entries.
 // - lintPackages: installed version of each lint package the project's rules name (Acorn preset without
-//   settings: @esconsulting-io/acorn-ui-lint), from the repository root's lockfile (pnpm, npm, yarn v1 and
-//   berry, bun.lock; the lowest when several are locked), then node_modules, then the lowest version the
-//   root or workspace package.json ranges allow (a range without one, such as workspace:*, is reported as
-//   written; the workspace package itself reports its version). `version: null, source: "missing"` when undeclared.
-// - packageManager: from package.json `packageManager`, else the lockfile.
+//   settings: @esconsulting-io/acorn-ui-lint), from the project root's lockfile, or the git toplevel's when the
+//   project root has none, as in a workspace member (pnpm, npm, yarn v1 and berry, bun.lock; the lowest when several
+//   are locked), then node_modules, then the lowest version the project root's or its workspaces' package.json ranges
+//   allow (a range without one, such as workspace:*, is reported as written; the workspace package itself reports its
+//   version). `version: null, source: "missing"` when undeclared.
+// - packageManager: from package.json `packageManager`, else the lockfile; the project root's, else the git toplevel's.
 // - detectionSource: how components and surfaces were detected (detections says where). `source: "project"`
 //   with settings, `"default"` (plus `warning`) on the Acorn fallback.
-// - appMap, targets, contextGaps: when the repository commits an app map at `.bugspray/app-map.json` (version 1:
+// - appMap, targets, contextGaps: when the project commits an app map at `.bugspray/app-map.json` (version 1:
 //   regions with id, name, kind, view, files, optional parent, facts and modes; optional shared definitions with
 //   files and consumer region ids; optional significant component names). appMap is { path, regions }. targets lists
 //   every region a changed file belongs to, one entry per mode when the region has modes (facts merged), plus every
@@ -107,11 +112,13 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
   const settings = resolveDetection(input, project);
   if (settings.meta.warning) process.stderr.write(`describe-ui-change: ${settings.meta.warning}\n`);
-  const root = git("rev-parse", "--show-toplevel").trim();
+  const repositoryRoot = realpathSync(toplevel(cwd));
+  const root = projectRoot(cwd);
   const mergeBase = git("merge-base", base, "HEAD").trim();
   const lines = output => output.split("\n").map(line => line.trim()).filter(Boolean);
-  const tracked = lines(git("diff", "--name-only", "--no-renames", mergeBase, "--"));
-  const untracked = lines(git("ls-files", "--others", "--exclude-standard", "--full-name", ":/"));
+  // Run from the project root, --relative and ls-files keep to its subtree and print paths relative to it.
+  const tracked = lines(git("-C", root, "diff", "--relative", "--name-only", "--no-renames", mergeBase, "--"));
+  const untracked = lines(git("-C", root, "ls-files", "--others", "--exclude-standard"));
   const untrackedSet = new Set(untracked);
   let changedFiles = [...new Set([...tracked, ...untracked])].sort();
   if (!changedFiles.length) throw new Error(`No changes relative to ${base} (merge base ${mergeBase.slice(0, 12)}).`);
@@ -166,8 +173,9 @@ export function describeUiChange({ base = "origin/main", cwd = process.cwd(), de
     }),
     ...(styleLocation ? [{ kind: "style", name: "style", ...styleLocation }] : [])
   ];
-  const lintPackages = settings.lintPackages.map(name => ({ name, ...installedVersion(root, name) }));
-  const packageManager = detectPackageManager(root);
+  const lockRoot = lockfileRoot(root, repositoryRoot);
+  const lintPackages = settings.lintPackages.map(name => ({ name, ...installedVersion(root, name, lockRoot) }));
+  const packageManager = detectPackageManager(root) ?? (lockRoot === root ? undefined : detectPackageManager(lockRoot));
   const context = describeContext(readAppMap(root), changedFiles, locations);
   return {
     changedFiles,
@@ -204,7 +212,7 @@ const FACT_VALUE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const MAX_TARGETS = 48;
 const MAX_GAPS = 24;
 
-/** The parsed app map at the git toplevel, null when there is none, or null with a stderr note when it is invalid. */
+/** The parsed app map at the project root `root`, null when there is none, or null with a stderr note when it is invalid. */
 export function readAppMap(root) {
   const file = path.join(root, APP_MAP_PATH);
   if (!existsSync(file)) return null;
@@ -240,7 +248,7 @@ export function appMapProblem(map) {
     if (typeof region.name !== "string" || !region.name.trim() || region.name.length > 120) return `${at}.name must be 1-120 characters.`;
     if (typeof region.kind !== "string" || !MAP_KIND.test(region.kind)) return `${at}.kind must be lowercase letters, digits and hyphens, such as drawer.`;
     if (typeof region.view !== "string" || !region.view.trim() || region.view.length > 200) return `${at}.view must name the route or screen.`;
-    if (!files(region.files, 24)) return `${at}.files must list 1 to 24 repository-relative files.`;
+    if (!files(region.files, 24)) return `${at}.files must list 1 to 24 files relative to the project root.`;
     if (!facts(region.facts)) return `${at}.facts must map camelCase names to lowercase values, at most 12.`;
     if (region.modes !== undefined && !(Array.isArray(region.modes) && region.modes.length >= 2 && region.modes.length <= 6
       && region.modes.every(mode => typeof mode?.id === "string" && MAP_ID.test(mode.id) && typeof mode.name === "string" && mode.name.trim() && facts(mode.facts) && mode.facts))) {
@@ -257,7 +265,7 @@ export function appMapProblem(map) {
       if (typeof shared?.id !== "string" || !MAP_ID.test(shared.id) || typeof shared.name !== "string" || !shared.name.trim() || typeof shared.kind !== "string" || !MAP_KIND.test(shared.kind)) {
         return `${at} needs an id, name and kind.`;
       }
-      if (!files(shared.files, 12)) return `${at}.files must list 1 to 12 repository-relative files.`;
+      if (!files(shared.files, 12)) return `${at}.files must list 1 to 12 files relative to the project root.`;
       if (!Array.isArray(shared.consumers) || !shared.consumers.length || shared.consumers.some(consumer => !ids.has(consumer))) {
         return `${at}.consumers must list known region ids.`;
       }
@@ -347,15 +355,15 @@ function validScreenName(screen, screenFile) {
   return name;
 }
 
-/** The screen's main file: repository-relative, inside the repository, and changed or present on disk. */
+/** The screen's main file: relative to the project root, inside it, and changed or present on disk. */
 function validScreenFile(screenFile, root, changedFiles) {
   const raw = String(screenFile).trim().replaceAll("\\", "/");
-  if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || path.isAbsolute(raw)) throw new Error(`--screen-file takes a repository-relative path, not ${screenFile}.`);
-  if (raw.split("/").includes("..")) throw new Error(`--screen-file must stay inside the repository; got ${screenFile}.`);
+  if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || path.isAbsolute(raw)) throw new Error(`--screen-file takes a path relative to the project root, not ${screenFile}.`);
+  if (raw.split("/").includes("..")) throw new Error(`--screen-file must stay inside the project root; got ${screenFile}.`);
   const file = path.posix.normalize(raw).replace(/^\.\//, "");
   if (file.length > 300) throw new Error("--screen-file is longer than 300 characters.");
   if (!changedFiles.includes(file) && !(existsSync(path.join(root, file)) && statSync(path.join(root, file)).isFile())) {
-    throw new Error(`--screen-file ${file} is neither a changed file nor a file in the repository at ${root}.`);
+    throw new Error(`--screen-file ${file} is neither a changed file nor a file in the project at ${root}.`);
   }
   return file;
 }
@@ -518,13 +526,27 @@ export function changedLineRanges(diff) {
   return ranges;
 }
 
-/** Where the project link lives, relative to the git toplevel. Mirrors UI_REVIEW_PROJECT_LINK_PATH. */
+/** Where the project link lives, relative to the project root. Mirrors UI_REVIEW_PROJECT_LINK_PATH. */
 export const PROJECT_LINK_PATH = ".bugspray/ui-review.json";
 // Mirrors uiReviewProjectKeySchema and repositoryNameSchema in apps/shared/design-rule-sets.ts.
 const PROJECT_KEY = /^[a-z0-9][a-z0-9._-]{0,79}$/;
 const REPOSITORY_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 const toplevel = cwd => execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+/**
+ * The project root for `cwd`: the nearest directory from `cwd` up to the git toplevel that holds the project link,
+ * so an app in a subdirectory of its repository keeps its own `.bugspray/`; the git toplevel when none on the way does.
+ */
+export function projectRoot(cwd = process.cwd()) {
+  const top = realpathSync(toplevel(cwd));
+  for (let directory = realpathSync(cwd); ; directory = path.dirname(directory)) {
+    const relative = path.relative(top, directory);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return top;
+    if (existsSync(path.join(directory, PROJECT_LINK_PATH))) return directory;
+    if (!relative) return top;
+  }
+}
 
 /**
  * Why a parsed project link is invalid, or undefined when it is valid. Same rules as uiReviewProjectLinkSchema:
@@ -562,11 +584,11 @@ const projectLinkHelp = (problem, file) => [
 ].join("\n");
 
 /**
- * The repository's project link, read from `.bugspray/ui-review.json` at the git toplevel of `cwd`. Throws an Error
- * naming the problem and the file to write when the link is missing or invalid.
+ * The project link, read from `.bugspray/ui-review.json` at the project root of `cwd` (see projectRoot). Throws an
+ * Error naming the problem and the file to write when the link is missing or invalid.
  */
 export function readProjectLink(cwd = process.cwd()) {
-  const file = path.join(toplevel(cwd), PROJECT_LINK_PATH);
+  const file = path.join(projectRoot(cwd), PROJECT_LINK_PATH);
   if (!existsSync(file)) {
     throw new Error(projectLinkHelp(`No project link: ${file} does not exist. It names the Bugspray UI review project this repository reviews against.`, file));
   }
@@ -661,10 +683,14 @@ function stringList(value, label) {
   return value;
 }
 
-/** Installed version of a package: lockfile, then node_modules, then the lowest version package.json allows. */
-export function installedVersion(root, name) {
-  const read = file => { try { return readFileSync(path.join(root, file), "utf8"); } catch { return null; } };
-  const locked = lockedVersions(read, name);
+/**
+ * Installed version of a package in the project at `root`: the lockfile in `lockRoot` (see lockfileRoot), then
+ * node_modules, then the lowest version package.json allows.
+ */
+export function installedVersion(root, name, lockRoot = root) {
+  const reader = directory => file => { try { return readFileSync(path.join(directory, file), "utf8"); } catch { return null; } };
+  const read = reader(root);
+  const locked = lockedVersions(reader(lockRoot), name);
   if (locked.length) return { version: lowest(locked), source: "lockfile" };
   const installed = read(`node_modules/${name}/package.json`);
   if (installed) {
@@ -751,12 +777,21 @@ function compareVersions(a, b) {
   return left[4] < right[4] ? -1 : 1;
 }
 
+const LOCKFILES = [["pnpm-lock.yaml", "pnpm"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["yarn.lock", "yarn"], ["package-lock.json", "npm"]];
+
+/**
+ * Where the project's lockfile lives: the project root when it has one, else the repository root, as for a
+ * workspace member whose workspace is locked at the git toplevel.
+ */
+export function lockfileRoot(root, repositoryRoot = root) {
+  return LOCKFILES.some(([file]) => existsSync(path.join(root, file))) ? root : repositoryRoot;
+}
+
 export function detectPackageManager(root) {
   const declared = parseJson((() => { try { return readFileSync(path.join(root, "package.json"), "utf8"); } catch { return null; } })())?.packageManager;
   const named = typeof declared === "string" ? declared.match(/^(pnpm|npm|yarn|bun)@/)?.[1] : undefined;
   if (named) return named;
-  const lockfiles = [["pnpm-lock.yaml", "pnpm"], ["bun.lock", "bun"], ["bun.lockb", "bun"], ["yarn.lock", "yarn"], ["package-lock.json", "npm"]];
-  return lockfiles.find(([file]) => existsSync(path.join(root, file)))?.[1];
+  return LOCKFILES.find(([file]) => existsSync(path.join(root, file)))?.[1];
 }
 
 function parseJson(text) {
