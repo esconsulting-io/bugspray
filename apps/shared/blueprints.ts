@@ -62,6 +62,7 @@ export const blueprintKindLabels: Record<BlueprintKind, string> = { list: "Lists
  * How Bugspray decides a point. screenshot and wording are judged by Clef from the screenshots and text the agent
  * sends. interaction needs probe-stamped observations (canonical Bugspray probe helpers); phone needs a screenshot at a
  * phone-size viewport (width ≤ 480). Missing evidence is "unverified", never a pass: an agent's own say-so never passes a point.
+ * A check of a screen built for desktop only (checkWidths "desktop") scopes phone points out instead: "out-of-scope".
  */
 export const checkMethods = ["screenshot", "interaction", "phone", "wording"] as const;
 export const checkMethodSchema = z.enum(checkMethods);
@@ -70,6 +71,15 @@ export const checkMethodLabels: Record<CheckMethod, string> = {
   screenshot: "Seen in a screenshot", interaction: "Bugspray clicks through", phone: "Checked at phone size", wording: "Agent reads the wording"
 };
 export const PHONE_MAX_WIDTH = 480;
+
+/**
+ * The widths a checked screen is built for. "desktop-and-phone" (the default) checks every point; "desktop" is a screen
+ * used at a desk only, so its phone points come back "out-of-scope" without being judged. Stored with the check, so a
+ * re-check grades with the same widths and reviewers see the scope.
+ */
+export const checkWidths = ["desktop", "desktop-and-phone"] as const;
+export type CheckWidths = (typeof checkWidths)[number];
+export const DEFAULT_CHECK_WIDTHS: CheckWidths = "desktop-and-phone";
 
 const name = z.string().trim().min(1, "Enter a name.").max(80);
 const sentence = z.string().trim().min(1).max(400);
@@ -268,7 +278,9 @@ export const submitBlueprintCheckSchema = z.strictObject({
     probe: z.strictObject({ id: evidenceKey, version: z.number().int().positive(), facts: z.record(z.string(), z.union([z.boolean(), z.number(), z.string().max(200)])) }),
     before: z.boolean().nullable(),
     after: z.boolean().nullable()
-  })).max(24).optional()
+  })).max(24).optional(),
+  widths: z.enum(checkWidths).optional().describe("The widths the screen is built for. desktop means it's used at a desk only, so phone points don't apply: "
+    + "they come back out-of-scope and need no phone screenshot. Omit it, or send desktop-and-phone, to check every point.")
 });
 export type SubmitBlueprintCheck = z.infer<typeof submitBlueprintCheckSchema>;
 
@@ -344,7 +356,8 @@ export type BlueprintDetail = {
 
 export type BlueprintRevision = { id: string; sequence: number; publishedAt: string; publishedBy: string; note: string | null; changes: BlueprintChange[] };
 
-export type CheckOutcome = "pass" | "fail" | "unverified";
+/** out-of-scope: the point doesn't apply at the widths the screen is built for (a phone point on a desktop-only screen). Never a pass. */
+export type CheckOutcome = "pass" | "fail" | "unverified" | "out-of-scope";
 export type BlueprintPointResult = {
   pointId: string;
   pointText: string;
@@ -354,7 +367,7 @@ export type BlueprintPointResult = {
   /** fail: what the screenshot shows now, and what it should be. */
   now: string | null;
   shouldBe: string | null;
-  /** unverified: what evidence was missing, e.g. "The agent only sent a desktop screenshot." */
+  /** unverified: what evidence was missing, e.g. "The agent only sent a desktop screenshot." out-of-scope: why the point doesn't apply. */
   reason: string | null;
   imageId: string | null;
   region: ImageRegion | null;
@@ -366,6 +379,8 @@ export type BlueprintCheckSummary = {
   /** A newer revision has been published since. */
   outdated: boolean;
   screen: BlueprintScreenRef;
+  /** The widths the screen was checked for; "desktop" scopes phone points out. Checks stored before widths existed read "desktop-and-phone". */
+  widths: CheckWidths;
   counts: Record<CheckOutcome, number>;
   createdAt: string;
   /** A reviewer sent this check back to the agent: address the note, then check the screen again. */
@@ -377,7 +392,7 @@ export type BlueprintCheck = BlueprintCheckSummary & {
   source: { agent: string; sessionId: string | null } | null;
   images: { id: string; label: string; viewport: { width: number; height: number }; url: string }[];
   results: BlueprintPointResult[];
-  /** Ready to hand off: every required point passed. */
+  /** Ready to hand off: every required point passed or is out of scope. */
   handoffReady: boolean;
 };
 /** A page of GET /api/blueprints/:id/checks, newest first. */

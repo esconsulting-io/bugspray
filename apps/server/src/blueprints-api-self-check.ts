@@ -41,6 +41,18 @@ export async function checkBlueprintTools(call: (name: string, args?: Record<str
   assert.equal(checked.returned, null); assert.equal(checked.movedTo, null);
   const listed = content(await call("list_blueprint_checks", { blueprintId, route: "/exceptions", limit: 1 }));
   assert.equal(listed.items[0].id, checked.id); assert.equal(listed.items[0].returned, null);
+  // A desk-only screen sends widths "desktop": phone points come back out of scope, never as passes, and lists show the scope.
+  const desk = content(await call("check_blueprint", { blueprintId, screen: { route: "/desk-only", repository: "acme/ops" }, widths: "desktop",
+    screenshots: [{ id: "desktop", label: "Desktop", viewport: { width: 1440, height: 900 }, contentType: "image/png", base64: pngBase64() }] })) as BlueprintCheck;
+  const phonePoints = agentView.content.checklist.filter(point => point.method === "phone").length;
+  assert.ok(phonePoints > 0, "the blueprint has a phone point to scope out");
+  assert.equal(desk.widths, "desktop"); assert.equal(desk.counts["out-of-scope"], phonePoints);
+  assert.ok(desk.results.filter(result => result.method === "phone").every(result => result.outcome === "out-of-scope"));
+  const deskListed = content(await call("list_blueprint_checks", { blueprintId, route: "/desk-only", limit: 1 })) as BlueprintChecksPage;
+  assert.equal(deskListed.items[0].widths, "desktop"); assert.deepEqual(deskListed.items[0].counts, desk.counts);
+  assert.equal(content(await call("list_blueprint_checks", { blueprintId, route: "/exceptions", limit: 1 })).items[0].widths, "desktop-and-phone");
+  assert.equal((await call("check_blueprint", { blueprintId, screen, widths: "phone",
+    screenshots: [{ id: "desktop", label: "Desktop", viewport: { width: 1440, height: 900 }, contentType: "image/png", base64: pngBase64() }] })).isError, true, "widths are validated");
   const invalid = await call("check_blueprint", { blueprintId, screen: { route: "https://example.com/x" }, screenshots: [] });
   assert.equal(invalid.isError, true);
   const suggested = content(await call("suggest_blueprint", { requestId: `suggest-${blueprintId}`, screen: { route: "/map" }, reason: "Nothing fits a full-screen map.",
@@ -227,6 +239,11 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     try {
       const described = Object.fromEntries((await client.listTools()).tools.map(tool => [tool.name, tool.description ?? ""]));
       for (const name of ["check_blueprint", "list_blueprint_checks"]) assert.match(described[name], /Before you hand off, call list_blueprint_checks for your screen.*returned/, name);
+      assert.match(described.check_blueprint, /widths: "desktop" when the screen is built for desk use only.*out-of-scope/);
+      assert.match(described.get_blueprint, /phone points can be scoped out/);
+      const checkInput = (await client.listTools()).tools.find(tool => tool.name === "check_blueprint")!.inputSchema as { properties: Record<string, { description?: string; enum?: string[] }> };
+      assert.deepEqual(checkInput.properties.widths.enum, ["desktop", "desktop-and-phone"]);
+      assert.match(checkInput.properties.widths.description ?? "", /desktop means it's used at a desk only, so phone points don't apply/);
     } finally { await client.close(); await server.close(); }
   });
   console.log("blueprint API and local MCP self-check passed");

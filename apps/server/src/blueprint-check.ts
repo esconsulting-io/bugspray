@@ -9,11 +9,13 @@ import type { UiReviewEvidence } from "../../shared/ui-review.js";
 import { evaluateCanonicalProbe, evaluateWithClef, type ClefInvoker } from "./ui-review.js";
 
 /**
- * Grades a screen against a blueprint's published checklist. Every result is pass, fail or unverified; missing or
- * weak evidence is unverified, never a pass, and nothing the agent says about its own screen passes a point.
+ * Grades a screen against a blueprint's published checklist. Every result is pass, fail, unverified or out-of-scope;
+ * missing or weak evidence is unverified, never a pass, and nothing the agent says about its own screen passes a point.
  *
  * - screenshot and wording points go to the judge (Clef in production); phone points go with only the screenshots
  *   whose viewport is at most PHONE_MAX_WIDTH wide.
+ * - With widths "desktop" (a screen used at a desk only), phone points are out-of-scope and never sent to the judge;
+ *   any phone-size screenshots sent are ignored for them. Other methods are graded as usual.
  * - interaction points pass or fail only from observations a canonical Bugspray probe helper stamped, verified by
  *   review_ui's own `evaluateCanonicalProbe`. The point must name the probe that proves it (`point.probe`), so a
  *   stamped run of an unrelated probe cannot pass it.
@@ -44,6 +46,7 @@ export function createClefBlueprintJudge(invoke: ClefInvoker | undefined): Bluep
 }
 
 const JUDGE_CONCURRENCY = 4;
+const DESKTOP_ONLY = "The screen is built for desktop only, so phone-size points don't apply.";
 
 function clefCriterion({ criterion, method, images }: BlueprintJudgeRequest) {
   const framing = {
@@ -57,6 +60,11 @@ function clefCriterion({ criterion, method, images }: BlueprintJudgeRequest) {
 async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintCheck, minConfidence: number, judge: BlueprintJudge): Promise<BlueprintPointResult> {
   const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required };
   if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
+  if (point.method === "phone" && evidence.widths === "desktop") {
+    const ignored = evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH).length;
+    const note = !ignored ? "" : ignored === 1 ? " The phone-size screenshot sent was ignored for this point." : " The phone-size screenshots sent were ignored for this point.";
+    return { ...base, outcome: "out-of-scope", now: null, shouldBe: null, reason: `${DESKTOP_ONLY}${note}`, imageId: null, region: null };
+  }
 
   const screenshots = point.method === "phone"
     ? evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH)
