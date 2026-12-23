@@ -2,11 +2,11 @@ import { z } from "zod";
 import {
   addBlueprintExampleSchema, archiveBlueprintSchema, blueprintContentSchema, blueprintIdSchema, blueprintCheckIdSchema, blueprintAssetIdSchema, blueprintKindSchema,
   createBlueprintSchema, discardDraftSchema, editBlueprintSchema, publishBlueprintSchema, recheckBlueprintCheckSchema, restoreBlueprintSchema, returnBlueprintCheckSchema,
-  saveDraftSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema,
+  saveDraftSchema, selectBlueprintSchema, submitBlueprintCheckSchema, suggestBlueprintSchema, checkWidths, DEFAULT_CHECK_WIDTHS,
   type BlueprintCheck, type BlueprintCheckSummary, type BlueprintChecksPage, type BlueprintContent, type BlueprintDetail,
   type BlueprintFailedCheck, type BlueprintHealth, type BlueprintJudge, type BlueprintKind, type BlueprintList, type BlueprintPointResult,
   type BlueprintRef, type BlueprintRevision, type BlueprintScreen, type BlueprintScreenRef, type BlueprintSelection, type BlueprintSummary,
-  type BlueprintExample, type ChecklistPoint, type CheckOutcome, type EditBlueprint, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
+  type BlueprintExample, type ChecklistPoint, type CheckOutcome, type CheckWidths, type EditBlueprint, type EvaluateBlueprintCheck, type ResolvedBlueprintContent, type SubmitBlueprintCheck
 } from "../../shared/blueprints.js";
 import { base64Url } from "../../shared/crypto.js";
 import { DEFAULT_CLEF_MIN_CONFIDENCE } from "../../shared/design-rule-sets.js";
@@ -128,7 +128,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
    */
   async function latestChecks(blueprintIds: string[]) {
     if (!blueprintIds.length) return [];
-    return store.all(`SELECT c.*, r.sequence AS revision_sequence,
+    return store.all(`SELECT c.*, r.sequence AS revision_sequence, ${checkWidthsColumn},
         (SELECT m.blueprint_id FROM blueprint_checks m WHERE m.id = c.moved_to_check_id) AS moved_blueprint_id,
         (SELECT COUNT(*) FROM blueprint_checks e WHERE e.blueprint_id = c.blueprint_id AND e.screen_route = c.screen_route AND e.repository IS c.repository AND e.moved_to_check_id IS NULL) AS screen_checks
       FROM blueprint_checks c JOIN blueprint_revisions r ON r.id = c.revision_id
@@ -171,7 +171,9 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     return {
       id: String(row.id), blueprint: refOrUnknown(snap, String(row.blueprint_id)),
       revisionSequence: Number(row.revision_sequence), outdated: isOutdated(snap, row), screen: screenOf(row),
-      counts: { pass: Number(row.pass_count), fail: Number(row.fail_count), unverified: Number(row.unverified_count) }, createdAt: String(row.created_at),
+      widths: widthsOf(row),
+      counts: { pass: Number(row.pass_count), fail: Number(row.fail_count), unverified: Number(row.unverified_count), "out-of-scope": Number(row.out_of_scope_count) },
+      createdAt: String(row.created_at),
       returned: row.returned_note === null || row.returned_note === undefined ? null
         : { note: String(row.returned_note), by: String(row.returned_by), at: String(row.returned_at) },
       movedTo: row.moved_to_check_id === null || row.moved_to_check_id === undefined ? null
@@ -203,7 +205,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     }
     return results;
   }
-  const checkColumns = `c.*, r.sequence AS revision_sequence, m.blueprint_id AS moved_blueprint_id
+  const checkColumns = `c.*, r.sequence AS revision_sequence, m.blueprint_id AS moved_blueprint_id, ${checkWidthsColumn}
     FROM blueprint_checks c JOIN blueprint_revisions r ON r.id = c.revision_id LEFT JOIN blueprint_checks m ON m.id = c.moved_to_check_id`;
 
   /** The stored row of one check, or 404. */
@@ -216,28 +218,30 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
 
   /**
    * Grades evidence against a blueprint's published revision (resolved). Shared by an agent's check and a re-check, so
-   * both align results to the checklist and decide hand-off the same way.
+   * both align results to the checklist and decide hand-off the same way. An out-of-scope point never counts as a pass,
+   * and never blocks hand-off.
    */
   async function grade(snap: Snapshot, found: BlueprintRecord, evidence: SubmitBlueprintCheck): Promise<Graded> {
     const content = snap.resolve(found, found.published!.content);
     const results = alignedResults(content, await deps.evaluate({ content, evidence, minConfidence: deps.minConfidence ?? DEFAULT_CLEF_MIN_CONFIDENCE }, deps.judge));
-    const counts = { pass: 0, fail: 0, unverified: 0 };
+    const counts: Record<CheckOutcome, number> = { pass: 0, fail: 0, unverified: 0, "out-of-scope": 0 };
     for (const result of results) counts[result.outcome]++;
-    return { results, counts, handoffReady: results.every(result => !result.required || result.outcome === "pass") };
+    return { results, counts, handoffReady: results.every(result => !result.required || result.outcome === "pass" || result.outcome === "out-of-scope") };
   }
 
   /** Inserts one check with its screenshots (existing assets) and results, each statement subject to `guard`. */
   function insertCheck(checkId: string, found: BlueprintRecord, evidence: SubmitBlueprintCheck, images: CheckImage[], graded: Graded, now: string, guard: Guard): CatalogCommand[] {
     const field = (name: string) => `json_extract(j.value, '$.${name}')`;
     const { counts } = graded;
-    // Text and observations are kept for a faithful re-check; keys the agent didn't send stay absent.
-    const stored = JSON.stringify({ ...(evidence.text ? { text: evidence.text } : {}), ...(evidence.observations ? { observations: evidence.observations } : {}) });
+    // Text, observations and widths are kept for a faithful re-check; keys the agent didn't send stay absent.
+    const stored = JSON.stringify({ ...(evidence.text ? { text: evidence.text } : {}), ...(evidence.observations ? { observations: evidence.observations } : {}),
+      ...(evidence.widths ? { widths: evidence.widths } : {}) });
     return [{
       sql: `INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, repository, screen_file, source_agent, source_session_id,
-          pass_count, fail_count, unverified_count, handoff_ready, principal, created_at, evidence_json)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
+          pass_count, fail_count, unverified_count, out_of_scope_count, handoff_ready, principal, created_at, evidence_json)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`,
       values: [checkId, found.id, found.published!.revisionId, evidence.screen.route, evidence.screen.repository ?? null, evidence.screen.file ?? null,
-        evidence.source?.agent ?? null, evidence.source?.sessionId ?? null, counts.pass, counts.fail, counts.unverified, graded.handoffReady ? 1 : 0,
+        evidence.source?.agent ?? null, evidence.source?.sessionId ?? null, counts.pass, counts.fail, counts.unverified, counts["out-of-scope"], graded.handoffReady ? 1 : 0,
         context.principal, now, stored, ...guard.values]
     }, {
       sql: `INSERT INTO blueprint_check_images (check_id, image_id, asset_id, label, viewport_width, viewport_height, position)
@@ -253,7 +257,8 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
 
   /**
    * A stored check's evidence, ready to grade against `blueprintId`: its screenshots read back from asset storage, plus
-   * the text and observations kept since 0068 (a check stored before then has screenshots only).
+   * the text and observations kept since 0068 (a check stored before then has screenshots only) and the widths kept since
+   * 0078 (absent means every point is checked), so a re-check grades with the same scope.
    */
   async function storedEvidence(row: CatalogRow, blueprintId: string): Promise<{ evidence: SubmitBlueprintCheck; images: CheckImage[] }> {
     const rows = await store.all(`SELECT i.image_id, i.asset_id, i.label, i.viewport_width, i.viewport_height, a.content_type, a.storage_key
@@ -266,7 +271,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return { id: String(image.image_id), label: String(image.label), viewport: { width: Number(image.viewport_width), height: Number(image.viewport_height) },
         contentType: String(image.content_type), base64: toBase64(bytes) };
     }));
-    const kept = row.evidence_json === null || row.evidence_json === undefined ? {} : JSON.parse(String(row.evidence_json)) as Pick<SubmitBlueprintCheck, "text" | "observations">;
+    const kept = row.evidence_json === null || row.evidence_json === undefined ? {} : JSON.parse(String(row.evidence_json)) as Pick<SubmitBlueprintCheck, "text" | "observations" | "widths">;
     const source = row.source_agent === null ? undefined : { agent: String(row.source_agent), ...(row.source_session_id === null ? {} : { sessionId: String(row.source_session_id) }) };
     const evidence = parseDesignRules(submitBlueprintCheckSchema, { blueprintId, screen: screenOf(row), ...(source ? { source } : {}), screenshots, ...kept });
     return { evidence, images: rows.map(image => ({ imageId: String(image.image_id), assetId: String(image.asset_id), label: String(image.label),
@@ -817,6 +822,12 @@ function alignedResults(content: ResolvedBlueprintContent, results: BlueprintPoi
 }
 
 const nullable = (value: unknown) => value === null || value === undefined ? null : String(value);
+/** The stored check's widths, read from evidence_json in SQL so lists don't parse the evidence. */
+const checkWidthsColumn = "json_extract(c.evidence_json, '$.widths') AS check_widths";
+/** Checks stored before widths existed, or sent without them, were checked at every width. */
+function widthsOf(row: CatalogRow): CheckWidths {
+  return (checkWidths as readonly unknown[]).includes(row.check_widths) ? row.check_widths as CheckWidths : DEFAULT_CHECK_WIDTHS;
+}
 /** Standard base64 (what check_blueprint accepts), built in chunks so a 2 MiB screenshot doesn't overflow the call stack. */
 function toBase64(bytes: Uint8Array) {
   let binary = "";

@@ -197,7 +197,8 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.deepEqual(check.results.map(result => [result.pointId, result.outcome]), [["open-item", "fail"], ["phone", "pass"], ["count", "pass"], ["skipped", "unverified"]]);
   assert.equal(check.results[0].pointText, "The open item is highlighted in the list.", "point text is copied from the blueprint, not the evaluator");
   assert.deepEqual(check.results[0].region, { x: 1, y: 2, width: 30, height: 40 });
-  assert.deepEqual(check.counts, { pass: 2, fail: 1, unverified: 1 }); assert.equal(check.handoffReady, false);
+  assert.deepEqual(check.counts, { pass: 2, fail: 1, unverified: 1, "out-of-scope": 0 }); assert.equal(check.handoffReady, false);
+  assert.equal(check.widths, "desktop-and-phone", "a check sent without widths is checked at every width");
   assert.deepEqual(check.source, { agent: "Claude Code", sessionId: "s-1" }); assert.equal(check.revisionSequence, 1); assert.equal(check.outdated, false);
   assert.equal(check.images.length, 1); assert.match(check.images[0].url, /^https:\/\/bugspray\.example\/api\/blueprint-assets\/bpa_/);
   const stored = await reader.readAsset(check.images[0].url.split("/").at(-1)!);
@@ -264,6 +265,7 @@ export async function checkBlueprintLifecycle(store: CatalogStore, assets: Bluep
   assert.equal(accepted.status, "active"); assert.equal((await reader.list()).suggestionsWaiting, 0);
 
   await checkCheckActions(store, deps, engine, { childId: child.id, settingsId });
+  await checkDesktopScope(store, deps);
 
   // Archive cascades to specific versions and redirects agents; restore brings one back.
   await expectError(editor.archive(listId, { requestId: "archive-bad", expectedVersion: (await reader.get(listId)).version, redirectTo: child.id }), 400, "validation");
@@ -389,6 +391,81 @@ async function checkCheckActions(store: CatalogStore, deps: BlueprintDependencie
   const kept = await agent.submitCheck({ ...evidence, screen: { route: "/recheck-kept", repository: "acme/ops" } });
   const keptMoved = await real.editor.recheck(kept.id, { requestId: "recheck-kept", blueprintId: target.id });
   assert.equal(keptMoved.results[1].outcome, "pass", "stored wording is re-graded");
+}
+
+/**
+ * Desktop-only checks with the real evaluator: phone points are out of scope, never passes, and never block hand-off;
+ * the widths are stored, exposed on every read shape and kept by a re-check. Runs on its own blueprints and routes.
+ */
+async function checkDesktopScope(store: CatalogStore, deps: BlueprintDependencies) {
+  const judged: string[] = [];
+  const { editor, reader, agent } = blueprintServices(store, { ...deps, evaluate: evaluateBlueprintCheck,
+    judge: async request => { judged.push(`${request.method}:${request.images.map(image => image.id).join(",")}`); return { decision: "pass", confidence: 1 }; } });
+  const publish = async (name: string, checklist: BlueprintContent["checklist"]) => {
+    const created = await editor.create({ requestId: `scope-${name}`, start: "scratch", kind: "page", name });
+    await editor.saveDraft(created.id, { requestId: `scope-${name}-save`, expectedVersion: 1, content: { name, kind: "page", useWhen: "People check desk-only screens.", examples: [], alternatives: [], checklist } });
+    return (await editor.publish(created.id, { requestId: `scope-${name}-publish`, expectedVersion: 2 })).id;
+  };
+  const deskId = await publish("Desk queue", [
+    { id: "layout", text: "The list is on the left.", method: "screenshot", required: true },
+    { id: "phone-panel", text: "On a phone the panel covers the list.", method: "phone", required: true }
+  ]);
+  const otherId = await publish("Desk settings", [
+    { id: "sections", text: "Sections sit in one column.", method: "screenshot", required: true },
+    { id: "phone-stack", text: "On a phone the sections stack.", method: "phone", required: true }
+  ]);
+  const shot = (id: string, width: number) => ({ id, label: id, viewport: { width, height: 800 }, contentType: "image/png", base64: pngBase64(72) });
+  const screen = (route: string) => ({ route, repository: "acme/desk" });
+
+  // A desktop check whose only gap is a required phone point is ready to hand off; the phone point is out of scope, not a pass.
+  const desk = await agent.submitCheck({ blueprintId: deskId, screen: screen("/desk"), screenshots: [shot("desktop", 1440)], widths: "desktop" });
+  assert.deepEqual(desk.results.map(result => [result.pointId, result.outcome]), [["layout", "pass"], ["phone-panel", "out-of-scope"]]);
+  assert.equal(desk.results[1].reason, "The screen is built for desktop only, so phone-size points don't apply.");
+  assert.equal(desk.results[1].required, true);
+  assert.deepEqual(desk.counts, { pass: 1, fail: 0, unverified: 0, "out-of-scope": 1 }, "an out-of-scope point is never counted as a pass");
+  assert.equal(desk.handoffReady, true); assert.equal(desk.widths, "desktop");
+  assert.deepEqual(judged, ["screenshot:desktop"], "the phone point never reaches the judge");
+  const deskRow = (await store.all("SELECT out_of_scope_count, pass_count, evidence_json FROM blueprint_checks WHERE id = ?", [desk.id]))[0];
+  assert.equal(Number(deskRow.out_of_scope_count), 1); assert.equal(Number(deskRow.pass_count), 1);
+  assert.deepEqual(JSON.parse(String(deskRow.evidence_json)), { widths: "desktop" }, "the widths are stored with the evidence");
+  assert.equal((await store.all("SELECT outcome FROM blueprint_check_results WHERE check_id = ? AND point_id = 'phone-panel'", [desk.id]))[0].outcome, "out-of-scope");
+  assert.deepEqual(await reader.getCheck(desk.id), desk);
+  const listedDesk = (await agent.checks(deskId, { route: "/desk" })).items[0];
+  assert.equal(listedDesk.widths, "desktop"); assert.deepEqual(listedDesk.counts, desk.counts);
+  const deskScreen = (await reader.screens(deskId)).find(item => item.screen.route === "/desk")!;
+  assert.equal(deskScreen.latest.widths, "desktop"); assert.equal(deskScreen.latest.counts["out-of-scope"], 1);
+  assert.equal((await reader.get(deskId)).health.passing, 1, "a desktop-only check that is ready to hand off counts as passing");
+
+  // Without widths, the same evidence leaves the phone point unverified and blocks hand-off, as before.
+  judged.length = 0;
+  const absent = await agent.submitCheck({ blueprintId: deskId, screen: screen("/desk-absent"), screenshots: [shot("desktop", 1440)] });
+  assert.deepEqual(absent.results.map(result => [result.pointId, result.outcome]), [["layout", "pass"], ["phone-panel", "unverified"]]);
+  assert.match(absent.results[1].reason!, /No phone-size screenshot was sent/);
+  assert.equal(absent.handoffReady, false); assert.equal(absent.widths, "desktop-and-phone");
+  assert.deepEqual(absent.counts, { pass: 1, fail: 0, unverified: 1, "out-of-scope": 0 });
+  assert.deepEqual(JSON.parse(String((await store.all("SELECT evidence_json FROM blueprint_checks WHERE id = ?", [absent.id]))[0].evidence_json)), {});
+
+  // desktop-and-phone with a phone screenshot judges the phone point on it.
+  judged.length = 0;
+  const both = await agent.submitCheck({ blueprintId: deskId, screen: screen("/desk-both"), screenshots: [shot("desktop", 1440), shot("phone", 390)], widths: "desktop-and-phone" });
+  assert.deepEqual(both.results.map(result => result.outcome), ["pass", "pass"]); assert.equal(both.widths, "desktop-and-phone");
+  assert.deepEqual(judged.sort(), ["phone:phone", "screenshot:desktop"]);
+
+  // A re-check against another blueprint keeps the widths, so its phone points are out of scope too.
+  judged.length = 0;
+  const moved = await editor.recheck(desk.id, { requestId: "scope-recheck", blueprintId: otherId });
+  assert.equal(moved.blueprint.id, otherId); assert.equal(moved.widths, "desktop");
+  assert.deepEqual(moved.results.map(result => [result.pointId, result.outcome]), [["sections", "pass"], ["phone-stack", "out-of-scope"]]);
+  assert.equal(moved.handoffReady, true); assert.deepEqual(judged, ["screenshot:desktop"]);
+  assert.deepEqual(JSON.parse(String((await store.all("SELECT evidence_json FROM blueprint_checks WHERE id = ?", [moved.id]))[0].evidence_json)), { widths: "desktop" });
+
+  // A check stored by the previous release (no out_of_scope_count, no widths) reads as checked at every width.
+  const revision = String((await store.all("SELECT published_revision_id FROM blueprints WHERE id = ?", [deskId]))[0].published_revision_id);
+  await store.batch([{ sql: `INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, repository, pass_count, fail_count, unverified_count, handoff_ready, principal, created_at)
+    VALUES ('bpc_previous-release', ?, ?, '/desk-old', 'acme/desk', 1, 0, 1, 0, 'service:agent', ?)`, values: [deskId, revision, new Date().toISOString()] }]);
+  const old = await reader.getCheck("bpc_previous-release");
+  assert.equal(old.widths, "desktop-and-phone"); assert.deepEqual(old.counts, { pass: 1, fail: 0, unverified: 1, "out-of-scope": 0 });
+  assert.equal((await reader.checks(deskId, { route: "/desk-old" })).items[0].widths, "desktop-and-phone");
 }
 
 export async function checkSeedingStopsForExistingBlueprints(store: CatalogStore) {

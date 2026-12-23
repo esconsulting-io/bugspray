@@ -105,6 +105,7 @@ const changeDetectionMigration = await readFile(path.join(rootDir, "migrations/0
 const traceRuleExplanationMigration = await readFile(path.join(rootDir, "migrations/0066_ui_rule_trace_rule_explanation.sql"), "utf8");
 const blueprintsMigration = await readFile(path.join(rootDir, "migrations/0067_blueprints.sql"), "utf8");
 const blueprintCheckActionsMigration = await readFile(path.join(rootDir, "migrations/0068_blueprint_check_actions.sql"), "utf8");
+const blueprintCheckWidthsMigration = await readFile(path.join(rootDir, "migrations/0078_blueprint_check_widths.sql"), "utf8");
 const mcpOauthMigration = await readFile(path.join(rootDir, "migrations/0034_mcp_oauth.sql"), "utf8");
 const prRunReplaySkippedMigration = await readFile(
   path.join(rootDir, "migrations/0035_pr_run_replay_skipped.sql"),
@@ -725,6 +726,28 @@ assert.deepEqual({ ...database.prepare("SELECT evidence_json, returned_note, ret
 database.prepare(`UPDATE blueprint_checks SET evidence_json = '{"text":[]}', returned_note = 'Fix the list.', returned_by = 'Andy', returned_at = ?, moved_to_check_id = 'bpc_schema03'
   WHERE id = 'bpc_schema02'`).run(timestamp);
 assert.throws(() => database.prepare("UPDATE blueprint_checks SET evidence_json = 'not json' WHERE id = 'bpc_schema02'").run(), "stored evidence is JSON");
+
+// 0078 scopes phone points out of desktop-only checks: earlier checks keep their results and a zero out-of-scope count,
+// the previous release's inserts still work, 'out-of-scope' is a stored outcome and results still cascade with their check.
+database.prepare(`INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, reason, region_json)
+  VALUES ('bpc_schema02', ?, ?, 'Point.', ?, 1, ?, ?, ?)`).run("open-item", 0, "screenshot", "fail", null, '{"x":1,"y":2,"width":3,"height":4}');
+database.prepare(`INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, reason, region_json)
+  VALUES ('bpc_schema02', ?, ?, 'Point.', ?, 1, ?, ?, ?)`).run("phone", 1, "phone", "unverified", "No phone-size screenshot was sent.", null);
+const resultsBefore = database.prepare("SELECT * FROM blueprint_check_results ORDER BY check_id, position").all().map(row => ({ ...row }));
+database.exec(blueprintCheckWidthsMigration);
+assert.deepEqual(database.prepare("SELECT * FROM blueprint_check_results ORDER BY check_id, position").all().map(row => ({ ...row })), resultsBefore, "the rebuild keeps every result");
+assert.equal(database.prepare("SELECT out_of_scope_count FROM blueprint_checks WHERE id = 'bpc_schema02'").get()?.out_of_scope_count, 0, "earlier checks count nothing out of scope");
+database.prepare(`INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, pass_count, fail_count, unverified_count, handoff_ready, principal, created_at)
+  VALUES ('bpc_schema04', 'bp_schema01', 'bpr_schema01', '/desk', 1, 0, 0, 1, 'mcp', ?)`).run(timestamp);
+assert.equal(database.prepare("SELECT out_of_scope_count FROM blueprint_checks WHERE id = 'bpc_schema04'").get()?.out_of_scope_count, 0, "the previous release's insert defaults the count");
+const insertScoped = database.prepare(`INSERT INTO blueprint_check_results (check_id, point_id, position, point_text, method, required, outcome, region_json)
+  VALUES ('bpc_schema04', ?, ?, 'Point.', 'phone', 1, ?, ?)`);
+insertScoped.run("phone", 0, "out-of-scope", null);
+assert.throws(() => insertScoped.run("other", 1, "maybe", null), "check outcomes are still constrained");
+assert.throws(() => insertScoped.run("other", 1, "fail", "not json"), "regions are still JSON");
+assert.throws(() => insertScoped.run("phone", 2, "pass", null), "one result per point");
+database.prepare("DELETE FROM blueprint_checks WHERE id = 'bpc_schema04'").run();
+assert.equal(database.prepare("SELECT COUNT(*) AS count FROM blueprint_check_results WHERE check_id = 'bpc_schema04'").get()?.count, 0, "rebuilt results still cascade");
 
 database.close();
 

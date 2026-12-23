@@ -5,8 +5,9 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { chromium, expect, type Locator, type Page } from "@playwright/test";
 import type {
-  BlueprintCheck, BlueprintDetail, BlueprintList, BlueprintPointResult, BlueprintScreen, EvaluateBlueprintCheck, ResolvedBlueprintContent
+  BlueprintCheck, BlueprintDetail, BlueprintList, BlueprintPointResult, BlueprintScreen, EvaluateBlueprintCheck, ResolvedBlueprintContent, SubmitBlueprintCheck
 } from "../../../shared/blueprints.js";
+import { evaluateBlueprintCheck } from "../../../server/src/blueprint-check.js";
 import { starterBlueprintId, starterContentFor, starterLibrary } from "../../../server/src/blueprint-starter.js";
 import { withCatalogServer } from "../../../server/src/catalog-api-self-check.js";
 import { createSqliteCatalogStore } from "../../../server/src/catalog-sqlite.js";
@@ -64,38 +65,56 @@ async function screenshotPng(page: Page) {
 }
 
 /**
- * Stores a check with real failures on the List with side panel starter. Same domain call and storage as the
- * server's POST /api/blueprint-checks; only the evaluator is a stub, since local Node has no checking model.
+ * Stores a check through the domain's own submitCheck, on the server's SQLite file and asset folder: the same call and
+ * storage as POST /api/blueprint-checks, with `evaluate` standing in for the checking model local Node doesn't have.
  */
-async function seedFailingCheck(base: string, directory: string, png: Buffer) {
+async function seedCheck(base: string, directory: string, evaluate: EvaluateBlueprintCheck, evidence: SubmitBlueprintCheck) {
   const database = new DatabaseSync(path.join(directory, "qa.sqlite"));
   database.exec("PRAGMA busy_timeout = 5000");
   try {
-    const evaluate: EvaluateBlueprintCheck = async ({ content }) => {
-      const screenshotPoints = content.checklist.filter((point) => point.method === "screenshot");
-      const failing = new Map([[screenshotPoints[0].id, FAILED_ROW], [screenshotPoints[1].id, FAILED_PANEL]]);
-      const unclear = content.checklist.find((point) => !failing.has(point.id))!.id;
-      return content.checklist.map((point): BlueprintPointResult => {
-        const region = failing.get(point.id) ?? null;
-        const outcome = region ? "fail" : point.id === unclear ? "unverified" : "pass";
-        return {
-          pointId: point.id, pointText: point.text, method: point.method, required: point.required, outcome,
-          now: region ? `The area at ${region.x},${region.y} doesn't follow the blueprint.` : null, shouldBe: region ? "Follow the blueprint here." : null,
-          reason: outcome === "unverified" ? "No phone-size screenshot was sent." : null, imageId: region ? "desktop" : null, region
-        };
-      });
-    };
     const blueprints = createBlueprints(createSqliteCatalogStore(database), { principal: "service:seed", author: "Seeded agent", canWrite: true, baseUrl: base }, {
-      assets: localBlueprintAssetStorage(directory), evaluate, judge: async () => ({ decision: "unclear", confidence: 0 }),
+      assets: localBlueprintAssetStorage(directory), evaluate, judge: async () => ({ decision: "pass", confidence: 1 }),
       starter: { contentFor: starterContentFor, library: starterLibrary }
     });
-    return await blueprints.submitCheck({
-      blueprintId: SIDE_PANEL, screen: { route: "/exceptions", repository: "acme/ops" }, source: { agent: "Seeded agent", sessionId: "seed-session-1" },
-      screenshots: [{ id: "desktop", label: "Exceptions", viewport: { width: 1440, height: 900 }, contentType: "image/png", base64: png.toString("base64") }]
-    });
+    return await blueprints.submitCheck(evidence);
   } finally {
     database.close();
   }
+}
+
+/** A check with real failures on the List with side panel starter; only the evaluator is a stub. */
+async function seedFailingCheck(base: string, directory: string, png: Buffer) {
+  const evaluate: EvaluateBlueprintCheck = async ({ content }) => {
+    const screenshotPoints = content.checklist.filter((point) => point.method === "screenshot");
+    const failing = new Map([[screenshotPoints[0].id, FAILED_ROW], [screenshotPoints[1].id, FAILED_PANEL]]);
+    const unclear = content.checklist.find((point) => !failing.has(point.id))!.id;
+    return content.checklist.map((point): BlueprintPointResult => {
+      const region = failing.get(point.id) ?? null;
+      const outcome = region ? "fail" : point.id === unclear ? "unverified" : "pass";
+      return {
+        pointId: point.id, pointText: point.text, method: point.method, required: point.required, outcome,
+        now: region ? `The area at ${region.x},${region.y} doesn't follow the blueprint.` : null, shouldBe: region ? "Follow the blueprint here." : null,
+        reason: outcome === "unverified" ? "No phone-size screenshot was sent." : null, imageId: region ? "desktop" : null, region
+      };
+    });
+  };
+  return seedCheck(base, directory, evaluate, {
+    blueprintId: SIDE_PANEL, screen: { route: "/exceptions", repository: "acme/ops" }, source: { agent: "Seeded agent", sessionId: "seed-session-1" },
+    screenshots: [{ id: "desktop", label: "Exceptions", viewport: { width: 1440, height: 900 }, contentType: "image/png", base64: png.toString("base64") }]
+  });
+}
+
+/**
+ * A desktop-only check graded by the real evaluator with a judge that passes every point it is asked about, and every
+ * click-through counted as passed, so the only points left are the phone points it scopes out.
+ */
+async function seedDesktopCheck(base: string, directory: string, png: Buffer, route: string) {
+  const evaluate: EvaluateBlueprintCheck = async (input, judge) => (await evaluateBlueprintCheck(input, judge))
+    .map((result) => result.outcome === "unverified" ? { ...result, outcome: "pass", reason: null } : result);
+  return seedCheck(base, directory, evaluate, {
+    blueprintId: SIDE_PANEL, screen: { route, repository: "acme/ops" }, source: { agent: "Seeded agent", sessionId: "seed-session-2" }, widths: "desktop",
+    screenshots: [{ id: "desktop", label: "Desk queue", viewport: { width: 1440, height: 900 }, contentType: "image/png", base64: png.toString("base64") }]
+  });
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -495,6 +514,45 @@ async function checkJourney(base: string, page: Page, api: Api, seeded: Blueprin
   await expect(page.getByRole("link", { name: "Use as a “Not this” example" })).toHaveCount(0);
 }
 
+/** A desktop-only check: ready to hand off, its phone points shown apart as out of scope, and a reviewer can still send it back. */
+async function desktopOnlyJourney(base: string, page: Page, api: Api, directory: string, png: Buffer) {
+  const route = "/desk-queue";
+  const desk = await seedDesktopCheck(base, directory, png, route);
+  const scoped = desk.results.filter((result) => result.outcome === "out-of-scope");
+  assert.ok(scoped.length > 0 && scoped.every((result) => result.method === "phone"), "the starter's phone points are scoped out");
+  assert.equal(desk.handoffReady, true); assert.equal(desk.widths, "desktop"); assert.equal(desk.counts["out-of-scope"], scoped.length);
+
+  await page.goto(`${base}/next/blueprints/${SIDE_PANEL}/checks/${desk.id}`);
+  await expect(page.getByRole("heading", { level: 1, name: route })).toBeVisible();
+  const callout = page.getByRole("status").filter({ hasText: "Checked at desktop width only" });
+  await expect(callout).toContainText(`Bugspray didn't check its ${scoped.length} phone-size point`);
+  await expect(page.getByText(`${desk.counts.pass} of ${desk.results.length}`)).toBeVisible();
+  await expect(page.getByText(`${scoped.length} out of scope`, { exact: true })).toBeVisible();
+  await expect(page.getByText("Ready to hand off")).toBeVisible();
+  const section = page.getByRole("region", { name: "Out of scope" });
+  for (const result of scoped) await expect(section.getByRole("heading", { level: 3, name: result.pointText })).toBeVisible();
+  await expect(section.getByText("The screen is built for desktop only, so phone-size points don't apply.").first()).toBeVisible();
+  const passing = page.getByRole("region", { name: "Passing" });
+  for (const result of scoped) await expect(passing.getByText(result.pointText, { exact: true })).toHaveCount(0);
+  await shot(page, "check-desktop-only");
+
+  // Ready to hand off, yet a reviewer who knows it's used on phones can still send it back, with a note asking for phone size.
+  await page.getByRole("button", { name: "Send back to the agent" }).click();
+  const sendBack = page.getByRole("dialog", { name: "Send back to the agent" });
+  await expect(sendBack.getByLabel("What should the agent do?")).toHaveValue(/used on phones too.*\n\n1\. /s);
+  await sendBack.getByRole("button", { name: "Cancel" }).click();
+  await expect(sendBack).toHaveCount(0);
+
+  // Lists name the scope: the screen reads as passing at desktop, and the points column counts the scoped-out points apart.
+  await page.goto(`${base}/next/blueprints/${SIDE_PANEL}?tab=screens`);
+  await expect(page.getByRole("row", { name: new RegExp(route) })).toContainText("Passing at desktop");
+  await page.goto(`${base}/next/blueprints/${SIDE_PANEL}/checks/${desk.id}?tab=earlier`);
+  const table = page.getByRole("table", { name: `Checks of ${route}` });
+  await expect(table).toContainText(`${scoped.length} out of scope`);
+  const listed = await api<{ items: BlueprintCheck[] }>(`/api/blueprints/${SIDE_PANEL}/checks?route=${encodeURIComponent(route)}`);
+  assert.equal(listed.items[0].widths, "desktop");
+}
+
 /** A second publish: the dialog lists the draft's real changes, and the history keeps both versions. */
 async function republishJourney(base: string, page: Page, api: Api) {
   await page.goto(`${base}/next/blueprints/${SIDE_PANEL}/draft`);
@@ -666,6 +724,7 @@ await withCatalogServer(async (base, directory) => {
     await notThisAndConflictJourney(base, page, api, seeded, noise);
     await narrowJourney(base, page, seeded.id);
     await checkJourney(base, page, api, seeded);
+    await desktopOnlyJourney(base, page, api, directory, png);
     await republishJourney(base, page, api);
     await archiveJourney(base, page, api, scratch.id);
     await suggestionJourney(base, page, api);

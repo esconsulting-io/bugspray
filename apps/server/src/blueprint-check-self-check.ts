@@ -139,6 +139,38 @@ const assertUnverified = (result: BlueprintPointResult, reason: RegExp) => {
   assertUnverified(by("phone-unclear"), /phone-size screenshots/);
 }
 
+// ── Widths ──────────────────────────────────────────────────────────────────
+
+const desktopOnly = "The screen is built for desktop only, so phone-size points don't apply.";
+{
+  // Desktop only: phone points are out of scope without a judge call; other methods are graded as usual.
+  const { by, calls } = await run([point("layout", "screenshot"), point("phone-layout", "phone"), point("phone-optional", "phone", false)],
+    { "Point layout.": { decision: "pass", confidence: 0.9 } }, { screenshots: [desktop], widths: "desktop" });
+  assert.deepEqual(by("phone-layout"), { pointId: "phone-layout", pointText: "Point phone-layout.", method: "phone", required: true, outcome: "out-of-scope",
+    now: null, shouldBe: null, reason: desktopOnly, imageId: null, region: null });
+  assert.equal(by("phone-optional").outcome, "out-of-scope");
+  assert.equal(by("layout").outcome, "pass");
+  assert.deepEqual(calls.map(call => call.criterion), ["Point layout."], "a phone point is never sent to the judge when it is out of scope");
+}
+{
+  // Phone screenshots sent anyway are ignored for phone points, and the result says so.
+  const one = await run([point("phone-layout", "phone")], {}, { screenshots: [desktop, narrow], widths: "desktop" });
+  assert.equal(one.by("phone-layout").outcome, "out-of-scope");
+  assert.equal(one.by("phone-layout").reason, `${desktopOnly} The phone-size screenshot sent was ignored for this point.`);
+  assert.equal(one.calls.length, 0);
+  const two = await run([point("phone-layout", "phone")], {}, { screenshots: [desktop, narrow, atLimit], widths: "desktop" });
+  assert.match(two.by("phone-layout").reason!, /phone-size screenshots sent were ignored/);
+}
+{
+  // Absent widths and desktop-and-phone both check phone points as before.
+  const absent = await run([point("phone-layout", "phone")], {}, { screenshots: [desktop] });
+  assertUnverified(absent.by("phone-layout"), /No phone-size screenshot was sent/);
+  const both = await run([point("phone-layout", "phone")], { "Point phone-layout.": { decision: "fail", confidence: 0.9 } },
+    { screenshots: [desktop, narrow], widths: "desktop-and-phone" });
+  assert.equal(both.by("phone-layout").outcome, "fail");
+  assert.deepEqual(both.calls.map(call => [call.method, call.images.map(image => image.id)]), [["phone", ["phone"]]], "judged on the phone screenshot");
+}
+
 // ── Wording points ──────────────────────────────────────────────────────────
 
 {

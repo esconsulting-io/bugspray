@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { blueprintContentSchema, type BlueprintPointResult, type ResolvedBlueprintContent } from "../../../shared/blueprints.js";
 import {
-  boxBetween, checkStatus, contentProblems, fixInstructions, healthSummary, moveItem, newItemId, nudgeBox, plural, regionPercent, savableContent, sendBackNote,
+  boxBetween, checkStatus, contentProblems, fixInstructions, healthSummary, moveItem, newItemId, nudgeBox, plural, pointCounts, regionPercent, savableContent, sendBackNote,
   toEditableContent, toNaturalRegion
 } from "./blueprint-model.js";
 
@@ -66,8 +66,14 @@ assert.deepEqual(healthSummary({ screens: 6, needsFix: 1, passing: 4, outdated: 
 assert.deepEqual(healthSummary({ screens: 9, needsFix: 0, passing: 7, outdated: 1, unverified: 1 }), { tone: "warning", label: "2 not checked yet" });
 assert.deepEqual(healthSummary({ screens: 3, needsFix: 0, passing: 3, outdated: 0, unverified: 0 }), { tone: "success", label: "All passing" });
 assert.deepEqual(healthSummary({ screens: 0, needsFix: 0, passing: 0, outdated: 0, unverified: 0 }), { tone: "neutral", label: "Not used yet" });
-assert.equal(checkStatus({ outdated: true, counts: { pass: 0, fail: 2, unverified: 0 } }).label, "Outdated", "an outdated check never reads as a current failure");
-assert.equal(checkStatus({ outdated: false, counts: { pass: 3, fail: 0, unverified: 1 } }).label, "Couldn't tell");
+const counts = (pass: number, fail: number, unverified: number, outOfScope = 0) => ({ pass, fail, unverified, "out-of-scope": outOfScope });
+assert.equal(checkStatus({ outdated: true, widths: "desktop-and-phone", counts: counts(0, 2, 0) }).label, "Outdated", "an outdated check never reads as a current failure");
+assert.equal(checkStatus({ outdated: false, widths: "desktop-and-phone", counts: counts(3, 0, 1) }).label, "Couldn't tell");
+assert.deepEqual(checkStatus({ outdated: false, widths: "desktop-and-phone", counts: counts(3, 0, 0) }), { tone: "success", label: "Passing" });
+assert.deepEqual(checkStatus({ outdated: false, widths: "desktop", counts: counts(3, 0, 0, 1) }), { tone: "success", label: "Passing at desktop" }, "a desktop-only pass says it was checked at desktop");
+assert.equal(checkStatus({ outdated: false, widths: "desktop", counts: counts(2, 1, 0, 1) }).label, "Needs a fix");
+assert.equal(pointCounts(counts(3, 1, 0)), "3 pass · 1 fail · 0 unclear", "no out-of-scope count when nothing was scoped out");
+assert.equal(pointCounts(counts(3, 0, 0, 2)), "3 pass · 0 fail · 0 unclear · 2 out of scope", "out-of-scope points are named apart from passes");
 
 /* ----------------------------------------------------------------------------------------------
  * Send back to the agent
@@ -86,6 +92,10 @@ assert.equal(huge.length, 600); assert.ok(huge.endsWith("…"), "a note is cut t
 const unclearNote = sendBackNote({ ...sendBack, results: [pointResult("c", "unverified", { reason: "No phone-size screenshot was sent." }), pointResult("d", "unverified", { required: false })] });
 assert.match(unclearNote, /couldn't tell/); assert.match(unclearNote, /No phone-size screenshot/); assert.doesNotMatch(unclearNote, /Point d/, "optional points never block hand-off");
 assert.equal(sendBackNote({ ...sendBack, results: [pointResult("e", "pass")] }), "");
+const scopedNote = sendBackNote({ ...sendBack, results: [pointResult("e", "pass"), pointResult("f", "out-of-scope", { method: "phone", reason: "The screen is built for desktop only, so phone-size points don't apply." })] });
+assert.match(scopedNote, /used on phones too/); assert.match(scopedNote, /480 pixels wide or narrower/); assert.match(scopedNote, /1\. Point f is visible\./);
+assert.doesNotMatch(scopedNote, /Point e/, "a desktop-only send-back lists only the points it scoped out");
+assert.match(sendBackNote({ ...sendBack, results: [pointResult("g", "fail", { shouldBe: "Fix g." }), pointResult("f", "out-of-scope")] }), /Fix these/, "fixes come before scope");
 
 /* ----------------------------------------------------------------------------------------------
  * Image coordinates

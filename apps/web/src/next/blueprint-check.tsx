@@ -6,7 +6,7 @@ import { useCopyStatus } from "../components/ui";
 import { formatDateTime } from "../format";
 import { blueprintApi } from "./blueprint-api";
 import { EmptyPanel, LoadFailure, LoadingBlock, UnderlineTabs, blueprintCrumbs, blueprintPath, checkPath, useTabParam } from "./blueprint-common";
-import { checkStatus, fixInstructions, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
+import { checkStatus, fixInstructions, plural, pointCounts, regionPercent, sendBackNote, toneDot, toneText } from "./blueprint-model";
 import { AcornButton, Callout, FormSelect, FormText, ManagementTable, ModalForm, Pager, RowChevron, ShellHeader, formatRelativeTime, secondaryText, useLoad, useSubmission } from "./shared";
 
 const viewportLabel = (viewport: { width: number }) => `${viewport.width <= PHONE_MAX_WIDTH ? "Phone" : "Desktop"} · ${viewport.width} wide`;
@@ -110,8 +110,20 @@ function ResultSection({ id, heading, tone, compact = false, children }: { id: s
   );
 }
 
+/** Points that come back with a reason rather than a fix (couldn't tell, out of scope): the point, then why. */
+function NoteList({ results, fallback, frame, marker, showOptional = false }: { results: BlueprintPointResult[]; fallback: string; frame: string; marker: ReactNode; showOptional?: boolean }) {
+  const optional = (result: BlueprintPointResult) => showOptional && !result.required && <span className={`ml-2 text-xs font-normal ${secondaryText}`}>Optional</span>;
+  return <ul className="flex flex-col gap-2.5">{results.map((result) => (
+    <li key={result.pointId} className={`flex gap-3 rounded-lg border px-4 py-3.5 ${frame}`}>
+      {marker}
+      <div className="flex min-w-0 flex-col gap-1"><h3 className="text-sm font-semibold leading-5">{result.pointText}{optional(result)}</h3><p className="text-[13px] leading-[19px] text-[#404040]">{result.reason ?? fallback}</p></div>
+    </li>
+  ))}</ul>;
+}
+
 function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; failures: BlueprintPointResult[]; canAuthor: boolean }) {
   const unclear = check.results.filter((result) => result.outcome === "unverified");
+  const scopedOut = check.results.filter((result) => result.outcome === "out-of-scope");
   const passing = check.results.filter((result) => result.outcome === "pass");
   return (
     <div className="flex min-w-0 grow basis-0 flex-col gap-7">
@@ -122,17 +134,14 @@ function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; f
       )}
       {unclear.length > 0 && (
         <ResultSection id="couldnt-tell" heading="Couldn't tell" tone={secondaryText}>
-          <ul className="flex flex-col gap-2.5">
-            {unclear.map((result) => (
-              <li key={result.pointId} className="flex gap-3 rounded-lg border border-[#e5e5e5] px-4 py-3.5">
-                <span aria-hidden="true" className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.5px] border-dashed border-[#a3a3a3] text-[11px] font-bold text-[#6b6b6b]">?</span>
-                <div className="flex min-w-0 flex-col gap-1">
-                  <h3 className="text-sm font-semibold leading-5">{result.pointText}</h3>
-                  <p className="text-[13px] leading-[19px] text-[#404040]">{result.reason ?? "Bugspray didn't get enough to decide this point."}</p>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <NoteList results={unclear} fallback="Bugspray didn't get enough to decide this point." frame="border-[#e5e5e5]"
+            marker={<span aria-hidden="true" className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border-[1.5px] border-dashed border-[#a3a3a3] text-[11px] font-bold text-[#6b6b6b]">?</span>} />
+        </ResultSection>
+      )}
+      {scopedOut.length > 0 && (
+        <ResultSection id="out-of-scope" heading="Out of scope" tone={secondaryText}>
+          <NoteList results={scopedOut} fallback="This point doesn't apply at the widths the screen is built for." frame="border-dashed border-[#d4d4d4]" showOptional
+            marker={<span aria-hidden="true" className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-[#f4f4f5] text-[13px] font-bold text-[#6b6b6b]">–</span>} />
         </ResultSection>
       )}
       {passing.length > 0 && (
@@ -146,9 +155,11 @@ function ResultGroups({ check, failures, canAuthor }: { check: BlueprintCheck; f
 }
 
 function Summary({ check }: { check: BlueprintCheck }) {
-  const { pass, fail, unverified } = check.counts;
-  const total = pass + fail + unverified;
-  const segments = [{ count: pass, color: "bg-[#166534]", label: `${pass} pass` }, { count: fail, color: "bg-[#b91c1c]", label: `${fail} ${fail === 1 ? "needs" : "need"} a fix` }, { count: unverified, color: "bg-[#d4d4d4]", label: `${unverified} couldn't tell` }];
+  const { pass, fail, unverified, "out-of-scope": scopedOut } = check.counts;
+  const total = pass + fail + unverified + scopedOut;
+  // Out-of-scope points are listed only when a check has them, and never with the passes.
+  const segments = [{ count: pass, color: "bg-[#166534]", label: `${pass} pass` }, { count: fail, color: "bg-[#b91c1c]", label: `${fail} ${fail === 1 ? "needs" : "need"} a fix` }, { count: unverified, color: "bg-[#d4d4d4]", label: `${unverified} couldn't tell` },
+    ...(scopedOut ? [{ count: scopedOut, color: "bg-[#94a3b8]", label: `${scopedOut} out of scope` }] : [])];
   return (
     <div className="flex flex-wrap items-center gap-x-10 gap-y-4">
       <p className="flex shrink-0 items-baseline gap-2.5">
@@ -183,7 +194,7 @@ function EarlierChecks({ check }: { check: BlueprintCheck }) {
   if (!items.length) return <EmptyPanel heading="No other checks">This is the only time this screen has been checked against the blueprint.</EmptyPanel>;
   return (
     <div className="flex flex-col gap-3">
-      <ManagementTable caption={`Checks of ${check.screen.route}`} minWidth="560px" columns={[{ label: "Checked" }, { label: "Result", width: "170px" }, { label: "Points", width: "180px" }, { label: "Version", width: "110px" }, { label: "Open", width: "44px", hidden: true }]}>
+      <ManagementTable caption={`Checks of ${check.screen.route}`} minWidth="620px" columns={[{ label: "Checked" }, { label: "Result", width: "170px" }, { label: "Points", width: "240px" }, { label: "Version", width: "110px" }, { label: "Open", width: "44px", hidden: true }]}>
         {items.map((item) => {
           const status = checkStatus(item), to = checkPath(item.blueprint.id, item.id), current = item.id === check.id;
           return (
@@ -193,7 +204,7 @@ function EarlierChecks({ check }: { check: BlueprintCheck }) {
                 <span className={`flex items-center gap-2 text-[13px] ${toneText[status.tone]}`}><span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${toneDot[status.tone]}`} />{status.label}</span>
                 {(item.movedTo || item.returned) && <span className={`block pl-3.5 text-xs ${secondaryText}`}>{item.movedTo ? `Re-checked against ${item.movedTo.blueprint.name}` : "Sent back"}</span>}
               </td>
-              <td className={`text-[13px] ${secondaryText}`}>{item.counts.pass} pass · {item.counts.fail} fail · {item.counts.unverified} unclear</td>
+              <td className={`text-[13px] ${secondaryText}`}>{pointCounts(item.counts)}</td>
               <td className={`text-[13px] ${secondaryText}`}>v{item.revisionSequence}</td>
               <td><RowChevron /></td>
             </tr>
@@ -320,7 +331,8 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
         {!data.movedTo && (
           <div className="flex shrink-0 flex-wrap gap-2 pt-1">
             {canAuthor && <AcornButton onClick={() => setDialog("wrong")}>Wrong blueprint?</AcornButton>}
-            {canAuthor && !data.handoffReady
+            {/* A desktop-only check can be ready to hand off and still need sending back, when the screen is used on phones too. */}
+            {canAuthor && (!data.handoffReady || data.widths === "desktop")
               ? <AcornButton variant="primary" onClick={() => setDialog("send-back")}>{data.returned ? "Send back again" : "Send back to the agent"}</AcornButton>
               : failures.length > 0 && <CopyButtonLarge text={fixInstructions(data, failures)} />}
           </div>
@@ -340,6 +352,11 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
               {data.returned && (
                 <Callout tone="neutral" title={`Sent back ${sinceText(data.returned.at)} by ${data.returned.by}`}>
                   <p className="whitespace-pre-wrap">{data.returned.note}</p>
+                </Callout>
+              )}
+              {data.widths === "desktop" && (
+                <Callout tone="neutral" title="Checked at desktop width only">
+                  <p>The agent said this screen is built for desk use, so {scopedOutPoints(data)}. If people use it on a phone, send it back and ask for a check that includes phone size.</p>
                 </Callout>
               )}
               {data.outdated && (
@@ -364,6 +381,12 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
       {dialog === "send-back" && <SendBackDialog check={data} onClose={() => setDialog(null)} onDone={(saved) => { setUpdated(saved); setDialog(null); }} />}
     </div>
   );
+}
+
+/** "Bugspray didn't check its 2 phone-size points", or that none were affected. */
+function scopedOutPoints(check: BlueprintCheck) {
+  const count = check.counts["out-of-scope"];
+  return count ? `Bugspray didn't check its ${plural(count, "phone-size point", "phone-size points")}` : "phone-size points weren't checked (this blueprint has none)";
 }
 
 /** The header's primary action: every fix on this check as one message for the agent. */

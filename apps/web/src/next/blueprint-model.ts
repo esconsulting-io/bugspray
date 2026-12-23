@@ -1,6 +1,6 @@
 import {
-  BLUEPRINT_RETURN_NOTE_MAX,
-  type BlueprintCheck, type BlueprintContent, type BlueprintExample, type BlueprintHealth, type BlueprintKind, type BlueprintPointResult, type CheckMethod,
+  BLUEPRINT_RETURN_NOTE_MAX, PHONE_MAX_WIDTH,
+  type BlueprintCheck, type BlueprintCheckSummary, type BlueprintContent, type BlueprintExample, type BlueprintHealth, type BlueprintKind, type BlueprintPointResult, type CheckMethod,
   type ChecklistPoint, type ImageRegion, type ResolvedBlueprintContent
 } from "@shared/blueprints";
 
@@ -138,12 +138,22 @@ export const toneDot: Record<HealthTone, string> = {
   danger: "bg-[#b91c1c]", warning: "bg-[#854d0e]", success: "bg-[#166534]", neutral: "bg-[#9e9e9e]"
 };
 
-/** How a screen's latest check reads in lists: outdated first, since its result no longer applies. */
-export function checkStatus(check: { outdated: boolean; counts: { pass: number; fail: number; unverified: number } }): { tone: HealthTone; label: string } {
+/**
+ * How a screen's latest check reads in lists: outdated first, since its result no longer applies. A desktop-only check
+ * says so when it passes, so a reviewer can tell its phone points were never checked.
+ */
+export function checkStatus(check: Pick<BlueprintCheckSummary, "outdated" | "counts" | "widths">): { tone: HealthTone; label: string } {
   if (check.outdated) return { tone: "neutral", label: "Outdated" };
   if (check.counts.fail > 0) return { tone: "danger", label: "Needs a fix" };
   if (check.counts.unverified > 0) return { tone: "warning", label: "Couldn't tell" };
-  return { tone: "success", label: "Passing" };
+  return { tone: "success", label: check.widths === "desktop" ? "Passing at desktop" : "Passing" };
+}
+
+/** A check's points in one line for tables; out-of-scope points are named apart from passes, and only when there are any. */
+export function pointCounts(counts: BlueprintCheckSummary["counts"]) {
+  const parts = [`${counts.pass} pass`, `${counts.fail} fail`, `${counts.unverified} unclear`];
+  if (counts["out-of-scope"] > 0) parts.push(`${counts["out-of-scope"]} out of scope`);
+  return parts.join(" · ");
 }
 
 /* ----------------------------------------------------------------------------------------------
@@ -201,11 +211,13 @@ export function fixInstructions(check: Pick<BlueprintCheck, "blueprint" | "scree
 /**
  * The prefilled "Send back to the agent" note, within the note's limit: every fix in full when it fits, else one line
  * per fix, cut short as a last resort. Without failures it lists the required points Bugspray couldn't tell, with what
- * to send. Empty when there is nothing to send back.
+ * to send. Without either, a desktop-only check asks for a check at phone size too, for a reviewer who knows the screen
+ * is used on phones. Empty when there is nothing to send back.
  */
 export function sendBackNote(check: Pick<BlueprintCheck, "blueprint" | "screen" | "results">, max = BLUEPRINT_RETURN_NOTE_MAX) {
   const failures = check.results.filter((result) => result.outcome === "fail");
   const unclear = check.results.filter((result) => result.outcome === "unverified" && result.required);
+  const scopedOut = check.results.filter((result) => result.outcome === "out-of-scope");
   const numbered = (results: BlueprintPointResult[], line: (result: BlueprintPointResult) => string) => results.map((result, index) => `${index + 1}. ${line(result)}`).join("\n");
   const candidates = failures.length ? [
     fixInstructions(check, failures),
@@ -213,6 +225,9 @@ export function sendBackNote(check: Pick<BlueprintCheck, "blueprint" | "screen" 
   ] : unclear.length ? [
     `Bugspray couldn't tell these on ${check.screen.route}. Send what each one needs, then check the screen again:\n\n${unclear.map((result, index) => `${index + 1}. ${result.pointText}${result.reason ? `\n   ${result.reason}` : ""}`).join("\n\n")}`,
     `Bugspray couldn't tell these on ${check.screen.route}. Send what each one needs, then check the screen again:\n${numbered(unclear, (result) => result.pointText)}`
+  ] : scopedOut.length ? [
+    `${check.screen.route} is used on phones too, so its phone-size points apply. Check it again without widths: "desktop", and send a screenshot ${PHONE_MAX_WIDTH} pixels wide or narrower for these:\n\n${numbered(scopedOut, (result) => result.pointText)}`,
+    `${check.screen.route} is used on phones too. Check it again without widths: "desktop", and send a screenshot ${PHONE_MAX_WIDTH} pixels wide or narrower.`
   ] : [];
   const fit = candidates.find((candidate) => candidate.length <= max) ?? candidates.at(-1) ?? "";
   return fit.length <= max ? fit : `${fit.slice(0, max - 1).trimEnd()}…`;

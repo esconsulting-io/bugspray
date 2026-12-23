@@ -30,11 +30,12 @@ For a build or a review with browser access, run the app with representative syn
 | Method | Bugspray decides from | You send |
 | --- | --- | --- |
 | `screenshot` | Your desktop screenshots | Screenshots at desktop width (for example 1440×900) showing the state the point describes, such as an item open |
-| `phone` | Only screenshots whose viewport is **at most 480 pixels wide** | A screenshot at phone width, for example 390×844 |
+| `phone` | Only screenshots whose viewport is **at most 480 pixels wide** | A screenshot at phone width, for example 390×844, unless the screen is desktop only (see `widths` below) |
 | `wording` | The visible text you send, read with your screenshots | `text`: the visible copy the points talk about, such as button labels, headings and messages |
 | `interaction` | Observations recorded by Bugspray's canonical probe helpers | `observations` from those helpers, and nothing typed by hand |
 
 1. **Screenshots.** Send 1 to 4: `{ id, label, viewport: { width, height }, contentType, base64 }`. `viewport` is the browser viewport size you used, not the image size. Each decoded image must be 2 MiB or less. With Playwright, `await page.setViewportSize({ width: 1440, height: 900 })` and then `(await page.screenshot()).toString("base64")`, and again at `{ width: 390, height: 844 }`. If points need different states (a list page and an item's page), use separate screenshots with clear labels. Without a phone screenshot, every `phone` point stays unverified.
+   **Desk-only screens.** When the screen is built for desk use only, such as an operations console nobody opens on a phone, send `widths: "desktop"` and desktop screenshots only. Every `phone` point then comes back `out-of-scope` without being judged, and no longer holds up hand-off. Send it only when the owner or the project says the screen is desktop only; otherwise leave `widths` out, which checks every point. The check shows reviewers it was checked at desktop width only, so they can send it back if phone matters.
 2. **Wording.** For `wording` points, read the visible text from the rendered page, never from source code, and send it as `text: [{ id, text }]` with short IDs such as `primary-button` or `page-heading` (up to 16 entries).
 3. **Interactions.** Use the canonical probe helpers from the `review-ui-before-push` skill: `import { createUiReviewCapture, createUiReviewProbes } from "<review-ui-before-push skill>/probes/bugspray-probes.mjs"`. It is a sibling directory of this skill in the Bugspray plugin. If you copied this skill on its own, copy that skill too. Each interaction point names the probe that proves it in its `probe` field (from `get_blueprint`):
 
@@ -56,10 +57,11 @@ For a build or a review with browser access, run the app with representative syn
    ```
 
    `probe.id` is the observation's own `id`, such as `dialog-restores-focus.launcher`, not the bare probe name. Send every observation of the probe; a partial run is unverified. Do not hand-write or edit observations. An interaction point with no `probe` cannot be checked automatically. Try it yourself and report it as open.
-4. **Check.** Call `check_blueprint` with `blueprintId`, the same `screen`, `source: { agent, sessionId? }`, `screenshots`, and `text` and `observations` when you have them. Bugspray grades each point as `pass`, `fail` or `unverified` ("couldn't tell"):
+4. **Check.** Call `check_blueprint` with `blueprintId`, the same `screen`, `source: { agent, sessionId? }`, `screenshots`, `text` and `observations` when you have them, and `widths: "desktop"` for a desk-only screen. Bugspray grades each point as `pass`, `fail`, `unverified` ("couldn't tell") or `out-of-scope`:
    - `fail` carries `now` and `shouldBe` in plain words, and `imageId` and `region` when Bugspray can point at the spot.
    - `unverified` carries `reason`, saying which evidence was missing or that Bugspray wasn't sure enough. Collect what it names and check again. Never treat it as a pass.
-   - `handoffReady` is true once every required point passed.
+   - `out-of-scope` carries `reason`: the point doesn't apply at the widths you sent (a `phone` point on a desktop-only screen). It is never a pass, and it never blocks hand-off.
+   - `handoffReady` is true once every required point passed or is out of scope.
 5. **Fix and re-check when editing is in scope.** Fix the failures, take fresh evidence and call `check_blueprint` again until `handoffReady` is true. For a review-only task, report the current result. Use `list_blueprint_checks` with `{ blueprintId, route, repository }` to find earlier checks. A check is `outdated` once a newer revision is published. Read the new revision and re-check.
 6. **Before you hand off, look for a returned check.** Call `list_blueprint_checks` with `{ blueprintId, route, repository }` for your screen. If the latest check has `returned`, a reviewer sent it back: do what `returned.note` says, then call `check_blueprint` again. If it has `movedTo`, a reviewer re-checked the screen against another blueprint: call `get_blueprint` for `movedTo.blueprint.id` and follow that one from now on.
 
@@ -70,6 +72,7 @@ For a build or a review with browser access, run the app with representative syn
 Lead with the blueprint decision and why it fits. For a published match, include the name and revision, the check ID and `handoffReady`. Then list:
 
 - every failed point, as **now → should be**, and any changes you made;
+- that the screen was checked at desktop width only, when you sent `widths: "desktop"`, with the `out-of-scope` points;
 - every `unverified` ("couldn't tell") point as open, with its reason, required ones first. Do not restate it as passed or as a change, and do not guess why Bugspray was unsure;
 - interaction points you tried by hand because no probe covers them, marked as your own observation.
 
