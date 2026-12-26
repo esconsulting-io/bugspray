@@ -493,21 +493,43 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
     async "actions-reachable-short-host"({ host, controls }) {
       let blocked: boolean | null = false;
       await step("actions-reachable-short-host", "Tab to and hit-test the body and surface actions", async () => {
-        const bounds = await host.boundingBox();
+        const bounds = await host.evaluate(element => {
+          const { left, right, top, bottom, height } = element.getBoundingClientRect();
+          return { left, right, top, bottom, height };
+        });
         const stops = await controls.all();
-        if (!bounds || bounds.height > 193 || stops.length < 2) throw new Error("Short host and controls required.");
+        if (!bounds.height || bounds.height > 193 || stops.length < 2) throw new Error("Short host and controls required.");
         for (const stop of stops) {
           if (!await stop.isVisible() || !await tabTo(stop)) { blocked = null; return; }
-          const point = await stop.boundingBox();
-          if (!point) throw new Error("Missing control.");
-          const x = point.x + point.width / 2, y = point.y + point.height / 2;
-          if (x < bounds.x || x > bounds.x + bounds.width || y < bounds.y || y > bounds.y + bounds.height ||
-            !await stop.evaluate(element => {
-              const rect = element.getBoundingClientRect();
-              let node: Node | null = (element.getRootNode() as Document | ShadowRoot).elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-              while (node && node !== element) node = node instanceof ShadowRoot ? node.host : (node as Element).assignedSlot ?? node.parentNode;
-              return node === element;
-            })) { blocked = true; return; }
+          const reachable = await stop.evaluate(async (element, { bounds, interactive }) => {
+            function hit(target: Element, rect: DOMRectReadOnly) {
+              const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+              if (!rect.width || !rect.height || x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return false;
+              let node: Node | null = (target.getRootNode() as Document | ShadowRoot).elementFromPoint(x, y);
+              while (node && node !== target) {
+                if (target !== element && node instanceof Element && node.matches(interactive)) return false;
+                node = node instanceof ShadowRoot ? node.host : (node as Element).assignedSlot ?? node.parentNode;
+              }
+              return node === target;
+            }
+            // The native radio receives Tab, but its label receives clicks. Measure the part
+            // exposed by the body scroller without scrolling it on behalf of the user.
+            if (element instanceof HTMLInputElement && element.type === "radio" && getComputedStyle(element).pointerEvents === "none") {
+              for (const label of Array.from(element.labels ?? [])) {
+                const visible = await new Promise<DOMRectReadOnly>(resolve => {
+                  const observer = new IntersectionObserver(([entry]) => {
+                    observer.disconnect();
+                    resolve(entry.intersectionRect);
+                  });
+                  observer.observe(label);
+                });
+                if (hit(label, visible)) return true;
+              }
+              return false;
+            }
+            return hit(element, element.getBoundingClientRect());
+          }, { bounds, interactive: INTERACTIVE });
+          if (!reachable) { blocked = true; return; }
         }
       }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked }]);
     },
