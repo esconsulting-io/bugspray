@@ -168,6 +168,11 @@ export const canonicalProbes = {
       { observation: "empty-state", state: "visible", before: false, after: false }
     ]
   },
+  "tab-content-gap": {
+    version: 1,
+    targets: { tabs: "The visible underlined tab list.", content: "First visible text block or frame in the active panel at scroll start, excluding padded containers." },
+    expect: [{ observation: "crowded", state: "present", before: false, after: false }]
+  },
   "uniform-card-edges": {
     version: 1,
     targets: { cards: "Visible card, alert, row or node surfaces. Target the painted boxes, excluding dividers and navigation indicators." },

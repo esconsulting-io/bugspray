@@ -185,6 +185,7 @@ type Targets = {
     surface: Locator; close: Locator; actions: readonly Locator[]; effects: readonly Locator[]; reset: () => Promise<void>;
   };
   "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
+  "tab-content-gap": { tabs: Locator; content: Locator };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
@@ -560,6 +561,26 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       } finally {
         await page.unroute(failRequest, abort);
       }
+    },
+    async "tab-content-gap"({ tabs, content }) {
+      let crowded: boolean | null = false;
+      await step("tab-content-gap", "Measure the divider to the first panel content against Acorn md", async () => {
+        const bar = await tabs.boundingBox();
+        const first = await content.boundingBox();
+        if (!bar || !first || !await tabs.isVisible() || !await content.isVisible()) {
+          crowded = null;
+          return;
+        }
+        const minimum = await tabs.evaluate(el => {
+          const ruler = document.createElement("span");
+          ruler.style.cssText = "position:absolute;visibility:hidden;width:var(--acorn-space-md,0px)";
+          el.appendChild(ruler);
+          const width = ruler.getBoundingClientRect().width;
+          ruler.remove();
+          return width;
+        });
+        crowded = minimum > 0 ? first.y - bar.y - bar.height < minimum - 0.5 : null;
+      }, [{ observation: "crowded", locator: content, measure: async () => crowded }]);
     },
     async "uniform-card-edges"({ cards }) {
       let accent: boolean | null = false;

@@ -321,6 +321,19 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "tab-content-gap": {
+        readonly version: 1;
+        readonly targets: {
+            readonly tabs: "The visible underlined tab list.";
+            readonly content: "First visible text block or frame in the active panel at scroll start, excluding padded containers.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "crowded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "uniform-card-edges": {
         readonly version: 1;
         readonly targets: {
@@ -555,6 +568,10 @@ type Targets = {
         load: () => Promise<void>;
         errorState: Locator;
         emptyState: Locator;
+    };
+    "tab-content-gap": {
+        tabs: Locator;
+        content: Locator;
     };
     "uniform-card-edges": {
         cards: Locator;

@@ -22,6 +22,14 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const panel = { tabs: find("tabs"), content: find("first") };
+  await page.setContent('<div id="tabs" style="--acorn-space-md:1rem">Overview</div><div id="first">Description</div>');
+  await check("tab-content-gap", panel, "fail");
+  await panel.content.evaluate(el => el.style.marginTop = "1rem");
+  await check("tab-content-gap", panel, "pass");
+  await panel.tabs.evaluate(el => el.removeAttribute("style"));
+  await check("tab-content-gap", panel, "unverified");
+
   const cards = page.locator("article");
   await page.setContent('<article style="border:1px solid silver;outline:2px solid blue">Focused</article><article hidden>Hidden</article>');
   await check("uniform-card-edges", { cards }, "pass");

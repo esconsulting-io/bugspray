@@ -164,6 +164,11 @@ export const canonicalProbes = {
             { observation: "empty-state", state: "visible", before: false, after: false }
         ]
     },
+    "tab-content-gap": {
+        version: 1,
+        targets: { tabs: "The visible underlined tab list.", content: "First visible text block or frame in the active panel at scroll start, excluding padded containers." },
+        expect: [{ observation: "crowded", state: "present", before: false, after: false }]
+    },
     "uniform-card-edges": {
         version: 1,
         targets: { cards: "Visible card, alert, row or node surfaces. Target the painted boxes, excluding dividers and navigation indicators." },
@@ -738,6 +743,26 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             finally {
                 await page.unroute(failRequest, abort);
             }
+        },
+        async "tab-content-gap"({ tabs, content }) {
+            let crowded = false;
+            await step("tab-content-gap", "Measure the divider to the first panel content against Acorn md", async () => {
+                const bar = await tabs.boundingBox();
+                const first = await content.boundingBox();
+                if (!bar || !first || !await tabs.isVisible() || !await content.isVisible()) {
+                    crowded = null;
+                    return;
+                }
+                const minimum = await tabs.evaluate(el => {
+                    const ruler = document.createElement("span");
+                    ruler.style.cssText = "position:absolute;visibility:hidden;width:var(--acorn-space-md,0px)";
+                    el.appendChild(ruler);
+                    const width = ruler.getBoundingClientRect().width;
+                    ruler.remove();
+                    return width;
+                });
+                crowded = minimum > 0 ? first.y - bar.y - bar.height < minimum - 0.5 : null;
+            }, [{ observation: "crowded", locator: content, measure: async () => crowded }]);
         },
         async "uniform-card-edges"({ cards }) {
             let accent = false;
