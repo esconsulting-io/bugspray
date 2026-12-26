@@ -167,6 +167,7 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 const interactionNow: Record<CanonicalProbeId, string> = {
   "return-preserves-context": "The detail did not open and close with the original values and scroll position intact.",
   "select-visible-labels": "A selector lacks a visible label or shares its name with a peer.",
+  "uniform-card-edges": "A card or row has a contrasting stripe along its leading edge.",
   "row-roles-aligned": "Values in the same column start or end at different positions.",
   "invalid-field-revealed": "The invalid field or its message stayed hidden, or the field did not receive focus.",
   "dismissal-guards-draft": "One dismissal path skipped the discard decision.",

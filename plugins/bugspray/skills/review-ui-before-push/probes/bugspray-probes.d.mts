@@ -321,6 +321,18 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "uniform-card-edges": {
+        readonly version: 1;
+        readonly targets: {
+            readonly cards: "Visible card, alert, row or node surfaces. Target the painted boxes, excluding dividers and navigation indicators.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "accent-edge";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "no-horizontal-overflow": {
         readonly version: 1;
         readonly targets: {
@@ -543,6 +555,9 @@ type Targets = {
         load: () => Promise<void>;
         errorState: Locator;
         emptyState: Locator;
+    };
+    "uniform-card-edges": {
+        cards: Locator;
     };
     "no-horizontal-overflow": {
         workspace: Locator;

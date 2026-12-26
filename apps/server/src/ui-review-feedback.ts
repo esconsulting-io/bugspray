@@ -64,6 +64,7 @@ const probeFailures: Record<string, string> = {
   "redundant-dismissal-controls.duplicate-dismissal": "Two controls close the same surface with the same outcome.",
   "failed-load-shows-error.error-state-with-retry": "When loading fails, no error with a retry action appears.",
   "failed-load-shows-error.empty-state": "When loading fails, the empty state appears as if there were no data.",
+  "uniform-card-edges.accent-edge": "A leading stripe stands out from the other edges of the surface.",
   "no-horizontal-overflow.workspace-horizontal-scroll": "On a narrow screen the workspace scrolls sideways.",
   "disabled-when-unavailable.control-disabled": "The control stays enabled when it cannot be used."
 };
@@ -75,6 +76,7 @@ const probeFixes: Record<string, string> = {
   "dismiss-returns-focus": "When the surface closes, return focus to the control that opened it.",
   "redundant-dismissal-controls": "Keep one dismissal control and give each other action a distinct consequence.",
   "failed-load-shows-error": "When loading fails, say so and offer Retry instead of showing the empty state.",
+  "uniform-card-edges": "Remove the accent stripe. Keep the ordinary frame and express an exception with a named status and reason.",
   "no-horizontal-overflow": "Let content wrap or stack when there isn't enough room, so nothing scrolls sideways.",
   "disabled-when-unavailable": "Disable the control while it cannot be used, and say why when that isn't obvious."
 };

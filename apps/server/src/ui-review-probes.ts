@@ -185,6 +185,7 @@ type Targets = {
     surface: Locator; close: Locator; actions: readonly Locator[]; effects: readonly Locator[]; reset: () => Promise<void>;
   };
   "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
+  "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
@@ -559,6 +560,32 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       } finally {
         await page.unroute(failRequest, abort);
       }
+    },
+    async "uniform-card-edges"({ cards }) {
+      let accent: boolean | null = false;
+      await step("uniform-card-edges", "Compare the visible leading edge with the rest of each frame", async () => {
+        accent = await cards.evaluateAll(elements => {
+          const measured = elements.filter(el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+            && el.getBoundingClientRect().width && el.getBoundingClientRect().height);
+          if (!measured.length) return null;
+          return measured.some(el => {
+            const style = getComputedStyle(el);
+            const painted = (side: string) => {
+              const border = "border-" + side;
+              const color = style.getPropertyValue(border + "-color");
+              const width = style.getPropertyValue(border + "-width");
+              if (!parseFloat(width) || color === "transparent" || /^rgba\(.*?, 0\)$/.test(color)) return "";
+              return width + " " + color;
+            };
+            // Check physical left as well as logical start in RTL. A symmetric frame is fine.
+            return ["left", ...(style.direction === "rtl" ? ["right"] : [])].some(side => {
+              const edge = painted(side);
+              return edge && edge !== painted(side === "left" ? "right" : "left")
+                && edge !== painted("top") && edge !== painted("bottom");
+            });
+          });
+        });
+      }, [{ observation: "accent-edge", locator: cards, measure: async () => accent }]);
     },
     async "no-horizontal-overflow"({ workspace, width = 360 }) {
       const original = page.viewportSize();

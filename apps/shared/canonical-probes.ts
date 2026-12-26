@@ -168,6 +168,11 @@ export const canonicalProbes = {
       { observation: "empty-state", state: "visible", before: false, after: false }
     ]
   },
+  "uniform-card-edges": {
+    version: 1,
+    targets: { cards: "Visible card, alert, row or node surfaces. Target the painted boxes, excluding dividers and navigation indicators." },
+    expect: [{ observation: "accent-edge", state: "present", before: false, after: false }]
+  },
   "no-horizontal-overflow": {
     version: 1,
     targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },

@@ -164,6 +164,11 @@ export const canonicalProbes = {
             { observation: "empty-state", state: "visible", before: false, after: false }
         ]
     },
+    "uniform-card-edges": {
+        version: 1,
+        targets: { cards: "Visible card, alert, row or node surfaces. Target the painted boxes, excluding dividers and navigation indicators." },
+        expect: [{ observation: "accent-edge", state: "present", before: false, after: false }]
+    },
     "no-horizontal-overflow": {
         version: 1,
         targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
@@ -733,6 +738,34 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             finally {
                 await page.unroute(failRequest, abort);
             }
+        },
+        async "uniform-card-edges"({ cards }) {
+            let accent = false;
+            await step("uniform-card-edges", "Compare the visible leading edge with the rest of each frame", async () => {
+                accent = await cards.evaluateAll(elements => {
+                    const measured = elements.filter(el => el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+                        && el.getBoundingClientRect().width && el.getBoundingClientRect().height);
+                    if (!measured.length)
+                        return null;
+                    return measured.some(el => {
+                        const style = getComputedStyle(el);
+                        const painted = (side) => {
+                            const border = "border-" + side;
+                            const color = style.getPropertyValue(border + "-color");
+                            const width = style.getPropertyValue(border + "-width");
+                            if (!parseFloat(width) || color === "transparent" || /^rgba\(.*?, 0\)$/.test(color))
+                                return "";
+                            return width + " " + color;
+                        };
+                        // Check physical left as well as logical start in RTL. A symmetric frame is fine.
+                        return ["left", ...(style.direction === "rtl" ? ["right"] : [])].some(side => {
+                            const edge = painted(side);
+                            return edge && edge !== painted(side === "left" ? "right" : "left")
+                                && edge !== painted("top") && edge !== painted("bottom");
+                        });
+                    });
+                });
+            }, [{ observation: "accent-edge", locator: cards, measure: async () => accent }]);
         },
         async "no-horizontal-overflow"({ workspace, width = 360 }) {
             const original = page.viewportSize();

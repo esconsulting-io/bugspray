@@ -112,6 +112,7 @@ export const checklistPointSchema = z.strictObject({
 export const probeLabels: Record<CanonicalProbeId, string> = {
   "return-preserves-context": "Returning restores query, selection and scroll position",
   "select-visible-labels": "Selectors have distinct visible labels",
+  "uniform-card-edges": "Card and row frames have no leading accent stripe",
   "row-roles-aligned": "Comparable values share an edge",
   "invalid-field-revealed": "Submission reveals and focuses the invalid field",
   "dismissal-guards-draft": "Escape and Close both guard unsaved changes",

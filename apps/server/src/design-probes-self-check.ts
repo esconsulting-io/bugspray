@@ -22,6 +22,16 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const cards = page.locator("article");
+  await page.setContent('<article style="border:1px solid silver;outline:2px solid blue">Focused</article><article hidden>Hidden</article>');
+  await check("uniform-card-edges", { cards }, "pass");
+  await check("uniform-card-edges", { cards: page.locator("[hidden]") }, "unverified");
+  await check("uniform-card-edges", { cards: page.locator("aside") }, "unverified");
+  for (const dir of ["ltr", "rtl"]) {
+    await page.setContent(`<article>Plain</article><article dir="${dir}" style="border:1px solid silver;border-inline-start:3px solid blue">Trigger</article>`);
+    await check("uniform-card-edges", { cards }, "fail");
+  }
+
   for (const broken of [false, true]) {
     const verdict = broken ? "fail" : "pass";
     await page.setContent(`<label for="a">Origin</label><select id="a"></select>
