@@ -58,6 +58,16 @@ try {
       <section id="host" style="height:192px;overflow:${broken ? "clip" : "auto"}">
       <x-action><span>First</span></x-action><div style="height:500px"></div><x-action><span>Last</span></x-action></section>`);
     await check("actions-reachable-short-host", { host: find("host"), controls: page.locator("x-action button") }, verdict);
+    await page.setContent(`<section id="host" style="height:190px">
+      <button>First</button>
+      <div style="position:relative;height:36px;overflow:auto">
+        <label style="display:block;height:94px">
+          <input type="radio" checked style="position:absolute;inset:0;width:1px;height:1px;clip-path:inset(50%);pointer-events:none">
+          <span style="display:block">Website URL</span>
+        </label>
+        ${broken ? '<div style="position:absolute;inset:0"></div>' : ""}
+      </div><button>Last</button></section>`);
+    await check("actions-reachable-short-host", { host: find("host"), controls: page.locator("button, input") }, verdict);
     await page.setContent(`<button id="save" onclick="this.disabled=${!broken};fetch('https://fixture.invalid/save').catch(()=>{})">Save</button>`);
     await check("pending-action-blocks-repeat", { control: find("save"), name: "Save", request: "**/save" }, verdict);
     await page.setContent(`<style>button:focus-visible {outline:${broken ? "none" : "2px solid blue"}}</style><button>Test</button>`);

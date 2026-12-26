@@ -1,6 +1,6 @@
 {
   "name": "bugspray",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "Run PR preflight checks, submit receipts, build UI from blueprints, review changes and report reproducible bugs.",
   "author": {
     "name": "Bugspray engineering",
