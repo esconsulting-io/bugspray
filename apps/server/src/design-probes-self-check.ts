@@ -30,6 +30,133 @@ try {
   await panel.tabs.evaluate(el => el.removeAttribute("style"));
   await check("tab-content-gap", panel, "unverified");
 
+  const header = { title: find("title"), content: find("body") };
+  await page.setContent('<article style="width:180px;padding:16px"><h3 id="title">Alpine collection design review</h3><div id="body">When</div></article>');
+  await check("card-title-layout", header, "pass");
+  await header.title.evaluate(el => el.style.paddingInlineStart = "16px");
+  await check("card-title-layout", header, "fail");
+  await header.title.evaluate(el => el.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap");
+  await check("card-title-layout", header, "fail");
+  await header.title.evaluate(el => el.style.cssText = "display:none");
+  await check("card-title-layout", header, "unverified");
+
+  const structured = { artifact: find("structured"), shape: "document" as const };
+  await page.setContent('<article id="structured"><div role="status" aria-label="Loading draft" data-acorn-artifact-loading="document"><acorn-skeleton aria-hidden="true" style="display:block;height:12px"></acorn-skeleton></div></article>');
+  await check("structured-loading", structured, "pass");
+  await check("structured-loading", { ...structured, shape: "list" }, "fail");
+  await structured.artifact.evaluate(el => el.insertAdjacentHTML("beforeend", "<acorn-empty-state>No data</acorn-empty-state>"));
+  await check("structured-loading", structured, "fail");
+  await structured.artifact.evaluate(el => el.setAttribute("hidden", ""));
+  await check("structured-loading", structured, "unverified");
+
+  await page.setContent('<article id="artifact"><p id="current">Current data</p></article>');
+  const retained = { artifact: find("artifact"), content: find("current") };
+  await check("artifact-refresh", { ...retained, refresh: async () => { await retained.artifact.evaluate(el => el.setAttribute("aria-busy", "true")); } }, "pass");
+  await check("artifact-refresh", { ...retained, refresh: async () => { await retained.content.evaluate(el => el.replaceWith(el.cloneNode(true))); } }, "fail");
+  await check("artifact-refresh", { ...retained, content: find("missing"), refresh: async () => {} }, "unverified");
+
+  await page.setContent('<article id="draft"><acorn-button><button id="save">Save</button></acorn-button><acorn-button><button id="create">Create</button></acorn-button></article>');
+  const actionButton = { artifact: find("draft"), control: find("save") };
+  const startAction = (id: string) => find(id).evaluate(el => {
+    el.parentElement!.setAttribute("data-acorn-button-loading", "");
+    el.setAttribute("aria-busy", "true");
+    el.setAttribute("aria-disabled", "true");
+  });
+  await check("artifact-action", { ...actionButton, run: () => startAction("save") }, "pass");
+  await check("artifact-action", { ...actionButton, control: find("create"), run: () => startAction("create") }, "fail");
+  await check("artifact-action", { ...actionButton, control: find("missing"), run: async () => {} }, "unverified");
+
+  await page.setContent('<article id="query"><h2>Orders</h2><table><thead><tr><th style="text-align:left"><button style="border:none;padding:0">Date</button></th></tr></thead><tbody><tr><td>2026-01-01</td></tr></tbody></table></article>');
+  const gaps = { container: find("query"), block: page.locator("h2"), next: page.locator("table") };
+  await gaps.container.evaluate(el => el.style.paddingTop = "20px");
+  await gaps.block.evaluate(el => el.style.margin = "0 0 16px");
+  await check("balanced-block-spacing", gaps, "fail");
+  await gaps.block.evaluate(el => el.style.marginBottom = "20px");
+  await check("balanced-block-spacing", gaps, "pass");
+  await gaps.block.evaluate(el => el.style.marginBottom = "28px");
+  await check("balanced-block-spacing", gaps, "fail");
+  await gaps.block.evaluate(el => el.setAttribute("hidden", ""));
+  await check("balanced-block-spacing", gaps, "unverified");
+  await gaps.block.evaluate(el => el.removeAttribute("hidden"));
+  const queryPanel = { artifact: find("query"), columns: 1 };
+  await check("query-table", queryPanel, "pass");
+  await check("query-table", { ...queryPanel, columns: 2 }, "fail");
+  await page.locator("th button").evaluate(el => { el.style.paddingLeft = "12px"; });
+  await check("query-table", queryPanel, "fail");
+  await page.locator("th button").evaluate(el => { el.style.paddingLeft = "0"; });
+  await find("query").evaluate(el => el.insertAdjacentHTML("afterbegin", "<acorn-query-reader><button>View SQL</button></acorn-query-reader>"));
+  await check("query-table", queryPanel, "fail");
+  await page.locator("acorn-query-reader").evaluate(el => el.remove());
+  await find("query").evaluate(el => el.insertAdjacentHTML("afterbegin", "<h3>Orders</h3>"));
+  await check("query-table", queryPanel, "fail");
+
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  const failedRead = { artifact: find("failed"), retryable: true };
+  await check("artifact-recovery", failedRead, "pass");
+  await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
+  await failedRead.artifact.locator("button").evaluate(el => el.remove());
+  await check("artifact-recovery", failedRead, "fail");
+  await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
+  await check("artifact-recovery", { ...failedRead, artifact: find("missing") }, "unverified");
+
+  const player = { artifact: find("audio"), shape: "audio-player" as const };
+  await page.setContent('<article id="audio"><div role="status" aria-label="Loading audio" data-acorn-artifact-loading="audio-player"><acorn-skeleton aria-hidden="true" style="display:block;height:54px"></acorn-skeleton></div></article>');
+  await check("audio-loading", player, "pass");
+  await player.artifact.evaluate(el => el.insertAdjacentHTML("beforeend", "<audio controls></audio>"));
+  await check("audio-loading", player, "fail");
+  await player.artifact.evaluate(el => el.setAttribute("hidden", ""));
+  await check("audio-loading", player, "unverified");
+
+  const tableLoad = { artifact: find("tabular"), shape: "table" as const };
+  await page.setContent('<article id="tabular" style="width:300px"><div role="status" aria-label="Loading table" data-acorn-artifact-loading="table"><acorn-skeleton aria-hidden="true" rows="5" columns="3" style="display:block;height:140px"></acorn-skeleton></div></article>');
+  await check("tabular-loading", tableLoad, "pass");
+  const grid = tableLoad.artifact.locator("acorn-skeleton");
+  await grid.evaluate(el => el.setAttribute("columns", "8"));
+  await check("tabular-loading", tableLoad, "fail");
+  await grid.evaluate(el => el.setAttribute("columns", "1"));
+  await check("tabular-loading", tableLoad, "fail");
+  await tableLoad.artifact.evaluate(el => el.setAttribute("hidden", ""));
+  await check("tabular-loading", tableLoad, "unverified");
+
+  const plot = { artifact: find("plot"), shape: "chart" as const };
+  await page.setContent('<article id="plot"><div role="status" aria-label="Loading chart" data-acorn-artifact-loading="chart"><acorn-skeleton aria-hidden="true" style="display:block;height:240px"></acorn-skeleton></div></article>');
+  await check("visualization-loading", plot, "pass");
+  await check("visualization-loading", { ...plot, shape: "kpi" }, "fail");
+  await plot.artifact.locator("acorn-skeleton").evaluate(el => el.style.height = "12px");
+  await check("visualization-loading", plot, "fail");
+  await plot.artifact.evaluate(el => el.setAttribute("hidden", ""));
+  await check("visualization-loading", plot, "unverified");
+
+  const visual = { artifact: find("visual") };
+  await page.setContent('<article id="visual"><div data-acorn-media-loading data-loading-kind="html" style="display:grid;place-items:center;height:240px"><span role="status">Creating canvas…</span></div></article>');
+  await check("visual-generation", visual, "pass");
+  await visual.artifact.evaluate(el => { el.appendChild(el.ownerDocument.createElement("acorn-skeleton")); });
+  await check("visual-generation", visual, "fail");
+  await visual.artifact.evaluate(el => el.lastElementChild!.remove());
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addStyleTag({ content: "@keyframes drift{to{opacity:.5}} [data-acorn-media-loading]::before{content:'';position:absolute;animation:drift 2s infinite}" });
+  await check("visual-generation", visual, "fail");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await visual.artifact.evaluate(el => el.setAttribute("hidden",""));
+  await check("visual-generation", visual, "unverified");
+
+  const result = find("result");
+  await page.setContent('<article id="result">No results</article>');
+  await check("artifact-empty-state", { result, framed: false }, "fail");
+  await page.setContent('<article id="result"><acorn-empty-state variant="panel"><span slot="graphic"><svg width="20" height="20"></svg></span></acorn-empty-state></article>');
+  await result.locator("acorn-empty-state").evaluate(el => {
+    el.attachShadow({mode:"open"}).innerHTML = '<div data-graphic style="width:20px;height:20px"><slot name="graphic"></slot></div><h3>No results</h3>';
+  });
+  await check("artifact-empty-state", { result, framed: false }, "pass");
+  await check("artifact-empty-state", { result, framed: true }, "fail");
+  await result.evaluate(el => el.style.transform = "translateX(100vw)");
+  await check("artifact-empty-state", { result, framed: false }, "fail");
+  await result.evaluate(el => el.style.removeProperty("transform"));
+  await result.locator("svg").evaluate(el => el.setAttribute("width","32"));
+  await check("artifact-empty-state", { result, framed: false }, "fail");
+  await result.evaluate(el => el.setAttribute("hidden",""));
+  await check("artifact-empty-state", { result, framed: false }, "unverified");
+
   const cards = page.locator("article");
   await page.setContent('<article style="border:1px solid silver;outline:2px solid blue">Focused</article><article hidden>Hidden</article>');
   await check("uniform-card-edges", { cards }, "pass");
@@ -39,6 +166,18 @@ try {
     await page.setContent(`<article>Plain</article><article dir="${dir}" style="border:1px solid silver;border-inline-start:3px solid blue">Trigger</article>`);
     await check("uniform-card-edges", { cards }, "fail");
   }
+
+  for (const style of ["border-inline-start:3px solid blue", "border-right:2px solid red", "box-shadow:inset -3px 0 orange"]) {
+    await page.setContent(`<article><button style="${style}">Design review</button></article>`);
+    await check("uniform-card-edges", { cards }, "fail");
+  }
+  await page.setContent('<article><div id="host"></div></article>');
+  await find("host").evaluate(el => {
+    el.attachShadow({ mode: "open" }).innerHTML = '<style>button{position:relative}button::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:blue}</style><button>Selected</button>';
+  });
+  await check("uniform-card-edges", { cards }, "fail");
+  await page.setContent('<article><div style="border-left:1px solid silver">Grid</div><button style="box-shadow:inset 0 0 0 2px blue">Focused</button></article>');
+  await check("uniform-card-edges", { cards }, "pass");
 
   for (const broken of [false, true]) {
     const verdict = broken ? "fail" : "pass";

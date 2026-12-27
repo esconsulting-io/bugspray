@@ -173,9 +173,75 @@ export const canonicalProbes = {
     targets: { tabs: "The visible underlined tab list.", content: "First visible text block or frame in the active panel at scroll start, excluding padded containers." },
     expect: [{ observation: "crowded", state: "present", before: false, after: false }]
   },
-  "uniform-card-edges": {
+  "card-title-layout": {
     version: 1,
-    targets: { cards: "Visible card, alert, row or node surfaces. Target the painted boxes, excluding dividers and navigation indicators." },
+    targets: { title: "The visible primary title text element.", content: "The first body label or text sharing its logical start edge." },
+    expect: [
+      { observation: "extra-inset", state: "present", before: false, after: false },
+      { observation: "clipped-title", state: "present", before: false, after: false }
+    ]
+  },
+  "structured-loading": {
+    version: 1,
+    targets: { artifact: "One structured artifact body awaiting content.", shape: "Expected layout: meetings, list or document." },
+    expect: [{ observation: "incorrect-skeleton", state: "present", before: false, after: false }]
+  },
+  "visualization-loading": {
+    version: 1,
+    targets: { artifact: "One data visualization body awaiting content.", shape: "Expected layout: chart, map, sparkline or kpi." },
+    expect: [{ observation: "incorrect-skeleton", state: "present", before: false, after: false }]
+  },
+  "tabular-loading": {
+    version: 1,
+    targets: { artifact: "One tabular artifact body awaiting content.", shape: "Expected layout: table." },
+    expect: [{ observation: "incorrect-skeleton", state: "present", before: false, after: false }]
+  },
+  "audio-loading": {
+    version: 1,
+    targets: { artifact: "One audio artifact body awaiting content.", shape: "Expected layout: audio or audio-player." },
+    expect: [{ observation: "incorrect-skeleton", state: "present", before: false, after: false }]
+  },
+  "artifact-refresh": {
+    version: 1,
+    targets: { artifact: "Artifact body.", content: "A visible part of the current result.", refresh: "Start and hold an update." },
+    expect: [{ observation: "lost-content", state: "present", before: false, after: false }]
+  },
+  "artifact-action": {
+    version: 1,
+    targets: { artifact: "Artifact surface.", control: "The initiating button.", run: "Start and hold the action." },
+    expect: [{ observation: "local-progress", state: "present", before: false, after: true }]
+  },
+  "balanced-block-spacing": {
+    version: 1,
+    targets: { container: "Padded body at scroll start.", block: "First visible framed block.", next: "Following content frame." },
+    expect: [{ observation: "uneven-gaps", state: "present", before: false, after: false }]
+  },
+  "query-table": {
+    version: 1,
+    targets: { artifact: "Whole query panel with title and populated results.", columns: "Number of fields returned by the query." },
+    expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
+  },
+  "artifact-recovery": {
+    version: 1,
+    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+    expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
+  },
+  "visual-generation": {
+    version: 1,
+    targets: { artifact: "One generating visual artifact body including any sibling indicators." },
+    expect: [
+      { observation: "conflicting-loader", state: "present", before: false, after: false },
+      { observation: "unsafe-presentation", state: "present", before: false, after: false }
+    ]
+  },
+  "artifact-empty-state": {
+    version: 1,
+    targets: { result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
+    expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
+  },
+  "uniform-card-edges": {
+    version: 2,
+    targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },
     expect: [{ observation: "accent-edge", state: "present", before: false, after: false }]
   },
   "no-horizontal-overflow": {
