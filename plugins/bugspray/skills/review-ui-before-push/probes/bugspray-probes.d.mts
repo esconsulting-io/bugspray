@@ -502,6 +502,19 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "artifact-transcript": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Visible thread reader.";
+            readonly messages: "Ordered supplied rows with title, optional date and description.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unclear-message";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-controls": {
         readonly version: 1;
         readonly targets: {
@@ -545,8 +558,9 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-empty-state": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
+            readonly label: "Original section label when supplied, to distinguish it from an empty heading.";
             readonly result: "Visible empty artifact body or its EmptyState.";
             readonly framed: "True when the result already sits inside a card or panel.";
         };
@@ -846,6 +860,14 @@ type Targets = {
         chat: Locator;
         artifact: Locator;
     };
+    "artifact-transcript": {
+        artifact: Locator;
+        messages: readonly {
+            title: string;
+            date?: string;
+            description?: string;
+        }[];
+    };
     "artifact-controls": {
         artifact: Locator;
         expand: Locator;
@@ -869,6 +891,7 @@ type Targets = {
         }[];
     };
     "artifact-empty-state": {
+        label?: string;
         result: Locator;
         framed: boolean;
     };

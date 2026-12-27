@@ -31,6 +31,13 @@ try {
   await divider.chat.evaluate(node => node.parentElement!.style.cssText = "flex:1;display:flex");
   await check("artifact-divider", divider, "pass");
 
+  const transcript = { artifact: find("thread"), messages: [{ title: "Jo", date: "Today", description: "Ready?" }, { title: "Sam", description: "Yes" }] };
+  await page.setContent('<ol id="thread"><li><strong>Jo</strong><div>Today</div><div>Ready?</div></li><li><acorn-heading><h3>Sam</h3></acorn-heading><acorn-text>Yes</acorn-text></li></ol>');
+  await check("artifact-transcript", transcript, "fail");
+  await transcript.artifact.locator("li").first().evaluate(el => el.innerHTML = '<acorn-heading><h3>Jo</h3></acorn-heading><acorn-text tone="secondary">Today</acorn-text><acorn-text>Ready?</acorn-text>');
+  await check("artifact-transcript", transcript, "pass");
+  await check("artifact-transcript", { ...transcript, messages: [...transcript.messages].reverse() }, "fail");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');
@@ -196,6 +203,10 @@ try {
     el.attachShadow({mode:"open"}).innerHTML = '<div data-graphic style="width:20px;height:20px"><slot name="graphic"></slot></div><h3>No results</h3>';
   });
   await check("artifact-empty-state", { result, framed: false }, "pass");
+  await result.locator("h3").evaluate(el => el.textContent = "Messages");
+  await check("artifact-empty-state", { result, framed: false, label: "Messages" }, "fail");
+  await result.locator("h3").evaluate(el => el.textContent = "No messages");
+  await check("artifact-empty-state", { result, framed: false, label: "Messages" }, "pass");
   await check("artifact-empty-state", { result, framed: true }, "fail");
   await result.evaluate(el => el.style.transform = "translateX(100vw)");
   await check("artifact-empty-state", { result, framed: false }, "fail");

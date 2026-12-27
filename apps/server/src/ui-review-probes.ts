@@ -198,10 +198,11 @@ type Targets = {
   "artifact-refresh": { artifact: Locator; content: Locator; refresh: () => Promise<void> };
   "visual-generation": { artifact: Locator };
   "artifact-divider": { chat: Locator; artifact: Locator };
+  "artifact-transcript": { artifact: Locator; messages: readonly { title: string; date?: string; description?: string }[] };
   "artifact-controls": { artifact: Locator; expand: Locator } & ({ placement: "inline"; download: Locator } | { placement: "sidebar" | "expanded" });
   "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
-  "artifact-empty-state": { result: Locator; framed: boolean };
+  "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
@@ -828,6 +829,25 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           Math.abs(a.y + a.height - b.y - b.height) > 0.5;
       }, [{ observation: "extra-frame", locator: chat, measure: async () => framed }]);
     },
+    async "artifact-transcript"({ artifact, messages }) {
+      let mismatch: boolean | null = false;
+      await step("artifact-transcript", "Inspect the sender, time and reply of each supplied message", async () => {
+        mismatch = await artifact.evaluate((root, supplied) => {
+          if (!root.getClientRects().length || !supplied.length) return null;
+          const rows = root.querySelectorAll("ol > li");
+          return rows.length !== supplied.length || supplied.some((message, index) => {
+            const row = rows[index]!;
+            function matches(selector: string, value: string) {
+              const field = row.querySelector(selector);
+              return field?.textContent === value && field.getClientRects().length > 0 && getComputedStyle(field).visibility === "visible";
+            }
+            return !matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
+              (!!message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
+              (!!message.description && !matches('acorn-text:not([tone="secondary"])', message.description));
+          });
+        }, messages, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "unclear-message", locator: artifact, measure: async () => mismatch }]);
+    },
     async "artifact-controls"(targets) {
       const { artifact, expand, placement } = targets;
       const painted = (control: Locator) => control.evaluateAll(nodes =>
@@ -890,10 +910,10 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         }, events, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "incorrect-event", locator: timeline, measure: async () => mismatch }]);
     },
-    async "artifact-empty-state"({ result, framed }) {
+    async "artifact-empty-state"({ result, framed, label }) {
       let mismatch: boolean | null = false;
       await step("artifact-empty-state", "Inspect the completed empty result and its frame, heading and graphic", async () => {
-        mismatch = await result.evaluate((root, insideFrame) => {
+        mismatch = await result.evaluate((root, { insideFrame, label }) => {
           const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
           if (!visible(root)) return null;
           const states = root.matches("acorn-empty-state") ? [root] : Array.from(root.querySelectorAll("acorn-empty-state")).filter(visible);
@@ -905,7 +925,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const headings = "h1,h2,h3,h4,h5,h6";
           const title = Array.from(shadow.querySelectorAll(headings)).concat(Array.from(state.querySelectorAll("[slot=heading],[slot=heading] *")))
             .find(el => el.matches(headings) && visible(el));
-          if (!title?.textContent?.trim()) return true;
+          if (!title?.textContent?.trim() || title.textContent.trim() === label?.trim()) return true;
           const range = document.createRange();
           range.selectNodeContents(title);
           const bounds = range.getBoundingClientRect();
@@ -920,7 +940,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             }
           }
           return false;
-        }, framed, { timeout: 1000 }).catch(() => null);
+        }, { insideFrame: framed, label }, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
     },
     async "uniform-card-edges"({ cards }) {

@@ -239,6 +239,11 @@ export const canonicalProbes = {
     targets: { chat: "Visible conversation panel inside the inbox.", artifact: "Adjacent visible artifact sidebar." },
     expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
   },
+  "artifact-transcript": {
+    version: 1,
+    targets: { artifact: "Visible thread reader.", messages: "Ordered supplied rows with title, optional date and description." },
+    expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
+  },
   "artifact-controls": {
     version: 1,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
@@ -255,8 +260,8 @@ export const canonicalProbes = {
     expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
   },
   "artifact-empty-state": {
-    version: 1,
-    targets: { result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
+    version: 2,
+    targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },
   "uniform-card-edges": {
