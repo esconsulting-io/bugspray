@@ -1005,7 +1005,17 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             const box = el.getBoundingClientRect();
             if (!box.width || !box.height) continue;
             measured = true;
-            if (stripe(getComputedStyle(el))) return true;
+            const paint = getComputedStyle(el);
+            if (stripe(paint)) return true;
+            if (!matchMedia("(forced-colors: active)").matches && el.matches("[data-acorn-artifact-card][data-selected], [data-pane][tabindex='-1']")) {
+              const colors = [paint.borderTopWidth !== "0px" && paint.borderTopColor, paint.outlineStyle !== "none" && paint.outlineColor];
+              if (colors.some(color => {
+                const rgb = color && /^rgba?\((\d+), (\d+), (\d+)/.exec(color);
+                return rgb && Number(rgb[3]) - Math.max(Number(rgb[1]), Number(rgb[2])) > 32;
+              })) return true;
+            }
+            // The separator occupies its own track between panes, not an edge of either card.
+            if (el.matches("[data-pane=primary] + [data-separator]:has(+ [data-pane=companion])")) continue;
             for (const pseudo of ["::before", "::after"]) {
               const style = getComputedStyle(el, pseudo);
               if (["none", "normal"].includes(style.content) || style.display === "none"

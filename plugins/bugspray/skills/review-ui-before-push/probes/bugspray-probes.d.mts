@@ -584,7 +584,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "uniform-card-edges": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items.";
         };

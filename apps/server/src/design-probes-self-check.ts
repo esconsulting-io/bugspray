@@ -267,6 +267,21 @@ try {
   await page.setContent('<article><div style="border-left:1px solid silver">Grid</div><button style="box-shadow:inset 0 0 0 2px blue">Focused</button></article>');
   await check("uniform-card-edges", { cards }, "pass");
 
+  await page.setContent('<style>[data-separator]{position:relative;width:1px;height:50px}[data-separator]::before{content:"";position:absolute;inset:0;width:1px;background:silver}</style><article><div data-pane="primary"></div><div data-separator></div><div data-pane="companion"></div></article>');
+  await check("uniform-card-edges", { cards }, "pass");
+  await cards.locator("[data-pane=primary]").evaluate(el => el.remove());
+  await check("uniform-card-edges", { cards }, "fail");
+  await page.setContent('<article><div data-acorn-artifact-card data-selected style="border:1px solid #2266fa">Email</div><div id="split"></div></article>');
+  await check("uniform-card-edges", { cards }, "fail");
+  await cards.locator("[data-selected]").evaluate(el => el.style.borderColor = "silver");
+  await check("uniform-card-edges", { cards }, "pass");
+  await find("split").evaluate(el => {
+    el.attachShadow({mode:"open"}).innerHTML = '<div data-pane="companion" tabindex="-1" style="outline:2px solid rgb(0,95,204)">Thread</div>';
+  });
+  await check("uniform-card-edges", { cards }, "fail");
+  await cards.locator("[data-pane]").evaluate(el => el.style.outline = "none");
+  await check("uniform-card-edges", { cards }, "pass");
+
   for (const broken of [false, true]) {
     const verdict = broken ? "fail" : "pass";
     await page.setContent(`<label for="a">Origin</label><select id="a"></select>

@@ -266,7 +266,7 @@ export const canonicalProbes = {
         expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
     },
     "uniform-card-edges": {
-        version: 2,
+        version: 3,
         targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },
         expect: [{ observation: "accent-edge", state: "present", before: false, after: false }]
     },
@@ -1322,8 +1322,20 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         if (!box.width || !box.height)
                             continue;
                         measured = true;
-                        if (stripe(getComputedStyle(el)))
+                        const paint = getComputedStyle(el);
+                        if (stripe(paint))
                             return true;
+                        if (!matchMedia("(forced-colors: active)").matches && el.matches("[data-acorn-artifact-card][data-selected], [data-pane][tabindex='-1']")) {
+                            const colors = [paint.borderTopWidth !== "0px" && paint.borderTopColor, paint.outlineStyle !== "none" && paint.outlineColor];
+                            if (colors.some(color => {
+                                const rgb = color && /^rgba?\((\d+), (\d+), (\d+)/.exec(color);
+                                return rgb && Number(rgb[3]) - Math.max(Number(rgb[1]), Number(rgb[2])) > 32;
+                            }))
+                                return true;
+                        }
+                        // The separator occupies its own track between panes, not an edge of either card.
+                        if (el.matches("[data-pane=primary] + [data-separator]:has(+ [data-pane=companion])"))
+                            continue;
                         for (const pseudo of ["::before", "::after"]) {
                             const style = getComputedStyle(el, pseudo);
                             if (["none", "normal"].includes(style.content) || style.display === "none"

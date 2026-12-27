@@ -85,7 +85,7 @@ const probeFailures: Record<string, string> = {
   "artifact-expansion.wrong-size": "The expand control is missing or the expanded artifact has the wrong dimensions.",
   "timeline-events.incorrect-event": "The timeline changes an event, hides or overemphasizes its status, or shows the wrong marker.",
   "artifact-empty-state.nonstandard-empty-state": "The result lacks one standard empty state, a visible heading distinct from the section label, the right frame or a fitting graphic.",
-  "uniform-card-edges.accent-edge": "A decorative stripe appears on the left or right edge of a component.",
+  "uniform-card-edges.accent-edge": "A component has a side stripe or an artifact has a blue selection or pane outline.",
   "no-horizontal-overflow.workspace-horizontal-scroll": "On a narrow screen the workspace scrolls sideways.",
   "disabled-when-unavailable.control-disabled": "The control stays enabled when it cannot be used."
 };

@@ -270,7 +270,7 @@ export const canonicalProbes = {
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },
   "uniform-card-edges": {
-    version: 2,
+    version: 3,
     targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },
     expect: [{ observation: "accent-edge", state: "present", before: false, after: false }]
   },
