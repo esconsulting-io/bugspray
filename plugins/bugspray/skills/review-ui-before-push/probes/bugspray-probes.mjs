@@ -230,6 +230,11 @@ export const canonicalProbes = {
             { observation: "unsafe-presentation", state: "present", before: false, after: false }
         ]
     },
+    "artifact-controls": {
+        version: 1,
+        targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
+        expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
+    },
     "artifact-expansion": {
         version: 1,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
@@ -1084,6 +1089,28 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 { observation: "conflicting-loader", locator: artifact, measure: async () => issues?.conflict ?? null },
                 { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
             ]);
+        },
+        async "artifact-controls"(targets) {
+            const { artifact, expand, placement } = targets;
+            const painted = (control) => control.evaluateAll(nodes => nodes.length === 1 && nodes[0].checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+            let incorrect = false;
+            await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+                if (targets.placement !== "inline") {
+                    const icon = placement === "sidebar" ? "layout-sidebar-right-expand" : "layout-sidebar-right-collapse";
+                    incorrect = !await painted(expand) || !await painted(expand.locator('[data-acorn-icon="' + icon + '"]'));
+                    return;
+                }
+                const { download } = targets;
+                const hover = await page.evaluate(() => matchMedia("(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))").matches);
+                if (hover && await artifact.evaluate(node => node.matches(":hover,:focus-within"))) {
+                    incorrect = null;
+                    return;
+                }
+                incorrect = await painted(expand) === hover || await painted(download) === hover;
+                if (hover)
+                    await artifact.hover({ timeout: 1500 });
+                incorrect ||= !await painted(expand) || !await painted(download);
+            }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
         },
         async "artifact-expansion"({ opener, surface, split }) {
             let launched;

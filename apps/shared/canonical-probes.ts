@@ -234,6 +234,11 @@ export const canonicalProbes = {
       { observation: "unsafe-presentation", state: "present", before: false, after: false }
     ]
   },
+  "artifact-controls": {
+    version: 1,
+    targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
+    expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
+  },
   "artifact-expansion": {
     version: 1,
     targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },

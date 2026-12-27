@@ -489,6 +489,21 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "artifact-controls": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "A ready inline artifact or open sidebar.";
+            readonly expand: "Its expand or collapse button.";
+            readonly download: "Inline only, the whole artifact download control.";
+            readonly placement: "inline, sidebar or expanded";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-controls";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-expansion": {
         readonly version: 1;
         readonly targets: {
@@ -814,6 +829,15 @@ type Targets = {
     "visual-generation": {
         artifact: Locator;
     };
+    "artifact-controls": {
+        artifact: Locator;
+        expand: Locator;
+    } & ({
+        placement: "inline";
+        download: Locator;
+    } | {
+        placement: "sidebar" | "expanded";
+    });
     "artifact-expansion": {
         opener: Locator;
         surface: Locator;

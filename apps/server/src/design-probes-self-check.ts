@@ -22,6 +22,18 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const controls = { artifact: find("artifact"), expand: find("expand") };
+  const inline = { ...controls, placement: "inline" as const, download: find("download") };
+  await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');
+  await check("artifact-controls", inline, "fail");
+  await check("artifact-controls", { ...controls, placement: "sidebar" }, "fail");
+  await page.mouse.move(0, 0);
+  await page.setContent('<style>article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
+  await check("artifact-controls", inline, "pass");
+  await page.setContent('<article id="artifact"><button id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
+  await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
+  await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
+
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
   await check("artifact-expansion", expansion, "fail");
