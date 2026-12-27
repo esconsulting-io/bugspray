@@ -48,6 +48,16 @@ try {
   await email.thread.locator("p").evaluate(el => el.remove());
   await check("email-thread", email, "pass");
 
+  await email.thread.evaluate(el => el.insertAdjacentHTML("beforeend", '<button data-acorn-popover-trigger style="display:flex;width:120px"><span style="min-width:0">procurement@department.example</span><svg width="12" height="12"></svg></button>'));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("svg").evaluate(el => el.setAttribute("style", "flex:none"));
+  await check("email-thread", email, "pass");
+
+  await email.thread.evaluate(el => el.insertAdjacentHTML("afterbegin", "<header><button>Expand all</button></header>"));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("header button").evaluate(el => el.textContent = "Reply");
+  await check("email-thread", email, "pass");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');
@@ -163,6 +173,15 @@ try {
   await check("artifact-recovery", failedRead, "fail");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
   await check("artifact-recovery", { ...failedRead, artifact: find("missing") }, "unverified");
+
+  await page.setContent('<article id="failed"><div data-document-reader data-state="unavailable"><acorn-inline-alert role="status" style="display:block">Attachment unavailable<button>Try again</button></acorn-inline-alert></div></article>');
+  await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
+  await failedRead.artifact.locator("button").evaluate(el => el.remove());
+  await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
+  await check("artifact-recovery", failedRead, "fail");
+
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block" role="alert">Preview failed<button>Try again</button></acorn-inline-alert></article>');
+  await check("artifact-recovery", failedRead, "pass");
 
   const player = { artifact: find("audio"), shape: "audio-player" as const };
   await page.setContent('<article id="audio"><div role="status" aria-label="Loading audio" data-acorn-artifact-loading="audio-player"><acorn-skeleton aria-hidden="true" style="display:block;height:54px"></acorn-skeleton></div></article>');
@@ -300,6 +319,10 @@ try {
     await check("focus-indicator-visible", { control: page.locator("button") }, verdict);
     await page.setContent('<style>button:focus-visible {outline:none;background:blue}</style><button>Custom focus</button>');
     await check("focus-indicator-visible", { control: page.locator("button") }, "unverified");
+  }
+  for (const blue of [true, false]) {
+    await page.setContent(`<style>button:focus-visible {outline:2px solid ${blue ? "#2064ff" : "#555"}}</style><acorn-popover><button>Recipients</button></acorn-popover>`);
+    await check("focus-indicator-visible", { control: page.locator("button") }, blue ? "fail" : "pass");
   }
   console.log("Design probes verified in Chromium.");
 } finally {

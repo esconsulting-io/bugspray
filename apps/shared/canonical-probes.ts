@@ -60,7 +60,7 @@ export const canonicalProbes = {
     ]
   },
   "focus-indicator-visible": {
-    version: 1,
+    version: 2,
     targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only." },
     expect: [{ observation: "focus-indicator", state: "visible", before: false, after: true }]
   },
@@ -222,7 +222,7 @@ export const canonicalProbes = {
     expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
   },
   "artifact-recovery": {
-    version: 1,
+    version: 2,
     targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },
@@ -245,7 +245,7 @@ export const canonicalProbes = {
     expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
   },
   "email-thread": {
-    version: 1,
+    version: 2,
     targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
     expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
   },

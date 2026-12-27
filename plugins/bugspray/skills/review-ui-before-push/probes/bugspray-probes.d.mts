@@ -115,7 +115,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "focus-indicator-visible": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly control: "One initially unfocused keyboard stop.";
             readonly ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only.";
@@ -460,7 +460,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-recovery": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly artifact: "Failed artifact surface.";
             readonly retryable: "Whether the read can be repeated safely.";
@@ -516,7 +516,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "email-thread": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly thread: "Visible Acorn email reader with at least one message. Also run with a file preview open.";
         };

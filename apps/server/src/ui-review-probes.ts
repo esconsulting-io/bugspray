@@ -501,7 +501,13 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         const outline = parseFloat(style.outlineWidth) > 0 && !["none", "hidden"].includes(style.outlineStyle)
           && opaque(style.outlineColor) ? style.outline : "";
         const shadow = style.boxShadow !== "none" && !style.boxShadow.startsWith("rgba(0, 0, 0, 0)") ? style.boxShadow : "";
-        return { outline, shadow };
+        let acorn = false;
+        for (let node: Element | null = element; node; node = node.parentElement) {
+          if (node.localName.startsWith("acorn-") || node.hasAttribute("data-acorn-email-thread")) { acorn = true; break; }
+        }
+        const blue = acorn && !matchMedia("(forced-colors: active)").matches &&
+          [...(outline + " " + shadow).matchAll(/rgba?\((\d+), (\d+), (\d+)/g)].some(([, r, g, b]) => Number(b) - Math.max(Number(r), Number(g)) > 32);
+        return { outline, shadow, blue };
       }, undefined, { timeout: 1000 }).catch(() => null);
       const initial = await paint();
       // Compare the entire viewport so an outer ring or a focus-within
@@ -518,7 +524,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (!current || !initial || !await ring.isVisible() || !await measureState(control, "focused")) return null;
         const focused = await frame();
         if (!resting || !focused) return null;
-        if (resting.equals(focused)) return false;
+        if (current.blue || resting.equals(focused)) return false;
         if (current.outline && current.outline !== initial.outline || current.shadow && current.shadow !== initial.shadow) return true;
         // A pseudo-element, border or other treatment needs separate visual evidence.
         return null;
@@ -753,8 +759,9 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           if (!inspected) return false;
           if (!await artifact.isVisible()) return null;
           const alert = artifact.locator("acorn-inline-alert:visible");
-          if (await alert.count() !== 1 || await alert.getByRole("alert").count() !== 1 ||
-              !(await alert.getByRole("alert").innerText()).trim()) return true;
+          const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+          const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+          if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim()) return true;
           const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
           return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
             await retry.count() !== Number(retryable) ||
@@ -856,9 +863,14 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
           const headers = Array.from(root.querySelectorAll("[data-email-toggle]")).filter(visible);
           if (!headers.length) return null;
+          if (Array.from(root.querySelectorAll("header button")).some(button => visible(button) && /^(expand|collapse) all$/i.test(button.textContent?.trim() ?? ""))) return true;
           for (const header of headers) {
             const [sender, date] = Array.from(header.querySelectorAll(":scope > span"));
             if (!sender || !date || !visible(sender) || !visible(date) || getComputedStyle(sender).color === getComputedStyle(date).color) return true;
+          }
+          for (const trigger of Array.from(root.querySelectorAll("[data-acorn-popover-trigger]")).filter(visible)) {
+            const icon = trigger.querySelector("svg")?.getBoundingClientRect();
+            if (!icon || icon.height <= 0 || icon.width < icon.height * 0.9) return true;
           }
           for (const title of Array.from(root.querySelectorAll("[data-email-files] [data-document-identity]"))) {
             if (!visible(title)) continue;

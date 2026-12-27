@@ -56,7 +56,7 @@ export const canonicalProbes = {
         ]
     },
     "focus-indicator-visible": {
-        version: 1,
+        version: 2,
         targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only." },
         expect: [{ observation: "focus-indicator", state: "visible", before: false, after: true }]
     },
@@ -218,7 +218,7 @@ export const canonicalProbes = {
         expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
     },
     "artifact-recovery": {
-        version: 1,
+        version: 2,
         targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
         expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
     },
@@ -241,7 +241,7 @@ export const canonicalProbes = {
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
-        version: 1,
+        version: 2,
         targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
         expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
     },
@@ -751,7 +751,16 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 const outline = parseFloat(style.outlineWidth) > 0 && !["none", "hidden"].includes(style.outlineStyle)
                     && opaque(style.outlineColor) ? style.outline : "";
                 const shadow = style.boxShadow !== "none" && !style.boxShadow.startsWith("rgba(0, 0, 0, 0)") ? style.boxShadow : "";
-                return { outline, shadow };
+                let acorn = false;
+                for (let node = element; node; node = node.parentElement) {
+                    if (node.localName.startsWith("acorn-") || node.hasAttribute("data-acorn-email-thread")) {
+                        acorn = true;
+                        break;
+                    }
+                }
+                const blue = acorn && !matchMedia("(forced-colors: active)").matches &&
+                    [...(outline + " " + shadow).matchAll(/rgba?\((\d+), (\d+), (\d+)/g)].some(([, r, g, b]) => Number(b) - Math.max(Number(r), Number(g)) > 32);
+                return { outline, shadow, blue };
             }, undefined, { timeout: 1000 }).catch(() => null);
             const initial = await paint();
             // Compare the entire viewport so an outer ring or a focus-within
@@ -772,7 +781,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         const focused = await frame();
                         if (!resting || !focused)
                             return null;
-                        if (resting.equals(focused))
+                        if (current.blue || resting.equals(focused))
                             return false;
                         if (current.outline && current.outline !== initial.outline || current.shadow && current.shadow !== initial.shadow)
                             return true;
@@ -1032,8 +1041,9 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         if (!await artifact.isVisible())
                             return null;
                         const alert = artifact.locator("acorn-inline-alert:visible");
-                        if (await alert.count() !== 1 || await alert.getByRole("alert").count() !== 1 ||
-                            !(await alert.getByRole("alert").innerText()).trim())
+                        const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+                        const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+                        if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim())
                             return true;
                         const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
                         return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
@@ -1146,9 +1156,16 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     const headers = Array.from(root.querySelectorAll("[data-email-toggle]")).filter(visible);
                     if (!headers.length)
                         return null;
+                    if (Array.from(root.querySelectorAll("header button")).some(button => visible(button) && /^(expand|collapse) all$/i.test(button.textContent?.trim() ?? "")))
+                        return true;
                     for (const header of headers) {
                         const [sender, date] = Array.from(header.querySelectorAll(":scope > span"));
                         if (!sender || !date || !visible(sender) || !visible(date) || getComputedStyle(sender).color === getComputedStyle(date).color)
+                            return true;
+                    }
+                    for (const trigger of Array.from(root.querySelectorAll("[data-acorn-popover-trigger]")).filter(visible)) {
+                        const icon = trigger.querySelector("svg")?.getBoundingClientRect();
+                        if (!icon || icon.height <= 0 || icon.width < icon.height * 0.9)
                             return true;
                     }
                     for (const title of Array.from(root.querySelectorAll("[data-email-files] [data-document-identity]"))) {
