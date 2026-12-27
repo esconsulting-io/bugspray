@@ -503,10 +503,10 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-transcript": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly artifact: "Visible thread reader.";
-            readonly messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views.";
+            readonly messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width and visible emoji counts.";
         };
         readonly expect: readonly [{
             readonly observation: "unclear-message";
@@ -743,6 +743,7 @@ type TranscriptMessage = {
     }[];
     reactions?: readonly {
         name: string;
+        emoji?: string;
         count?: number;
     }[];
     replies?: readonly TranscriptMessage[];

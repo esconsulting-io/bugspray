@@ -169,7 +169,7 @@ export async function measureState(locator: Locator, state: MeasuredState): Prom
 type TranscriptMessage = {
   title: string; date?: string; description?: string;
   attachments?: readonly { name: string }[];
-  reactions?: readonly { name: string; count?: number }[];
+  reactions?: readonly { name: string; emoji?: string; count?: number }[];
   replies?: readonly TranscriptMessage[];
 };
 type Targets = {
@@ -859,6 +859,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         mismatch = await artifact.evaluate((root, supplied) => {
           if (!root.getClientRects().length || !supplied.length) return null;
           const visible = (node: Element) => !!node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+          const rem = parseFloat(getComputedStyle(root.ownerDocument.documentElement).fontSize);
           const rows = (root.matches("ol") ? root : root.querySelector("ol"))?.children;
           function missing(container: Element, message: TranscriptMessage): boolean {
             const row = container.querySelector(":scope > article") ?? container;
@@ -870,9 +871,23 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
               (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
               (message.description && !matches('acorn-text:not([tone="secondary"])', message.description))) return true;
             const files = Array.from(row.querySelectorAll('acorn-file-thumbnail[presentation="compact"]')).filter(visible);
-            if (message.attachments?.some((file, i) => !files[i]?.textContent?.includes(file.name))) return true;
+            if (message.attachments?.some((file, i) => {
+              const thumbnail = files[i];
+              if (!thumbnail?.textContent?.includes(file.name)) return true;
+              const card = thumbnail.closest("[data-email-file]") ?? thumbnail;
+              return card.getBoundingClientRect().width > 17 * rem + 1;
+            })) return true;
             const badges = Array.from(row.querySelectorAll("acorn-badge")).filter(visible);
-            if (message.reactions?.some(r => !badges.some(b => b.getAttribute("aria-label") === r.name + ": " + (r.count ?? 1)))) return true;
+            if (message.reactions?.some(reaction => {
+              const count = reaction.count ?? 1;
+              const badge = badges.find(b => b.getAttribute("aria-label") === reaction.name + ": " + count);
+              if (!badge) return true;
+              const [emoji, total] = Array.from(badge.children);
+              return !emoji || !total || !visible(emoji) || !visible(total) ||
+                (reaction.emoji !== undefined && emoji.textContent !== reaction.emoji) || total.textContent !== String(count) ||
+                parseFloat(getComputedStyle(emoji).fontSize) < rem * 0.875 || parseFloat(getComputedStyle(total).fontSize) < rem * 0.6875 ||
+                parseFloat(getComputedStyle(badge).borderTopLeftRadius) < badge.getBoundingClientRect().height / 2;
+            })) return true;
             if (!message.replies?.length) return false;
             const button = row.querySelector("button[aria-controls][aria-expanded]");
             const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls")!);

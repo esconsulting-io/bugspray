@@ -236,8 +236,8 @@ export const canonicalProbes = {
         expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
     },
     "artifact-transcript": {
-        version: 2,
-        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views." },
+        version: 3,
+        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width and visible emoji counts." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
@@ -1147,6 +1147,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     if (!root.getClientRects().length || !supplied.length)
                         return null;
                     const visible = (node) => !!node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+                    const rem = parseFloat(getComputedStyle(root.ownerDocument.documentElement).fontSize);
                     const rows = (root.matches("ol") ? root : root.querySelector("ol"))?.children;
                     function missing(container, message) {
                         const row = container.querySelector(":scope > article") ?? container;
@@ -1159,10 +1160,26 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             (message.description && !matches('acorn-text:not([tone="secondary"])', message.description)))
                             return true;
                         const files = Array.from(row.querySelectorAll('acorn-file-thumbnail[presentation="compact"]')).filter(visible);
-                        if (message.attachments?.some((file, i) => !files[i]?.textContent?.includes(file.name)))
+                        if (message.attachments?.some((file, i) => {
+                            const thumbnail = files[i];
+                            if (!thumbnail?.textContent?.includes(file.name))
+                                return true;
+                            const card = thumbnail.closest("[data-email-file]") ?? thumbnail;
+                            return card.getBoundingClientRect().width > 17 * rem + 1;
+                        }))
                             return true;
                         const badges = Array.from(row.querySelectorAll("acorn-badge")).filter(visible);
-                        if (message.reactions?.some(r => !badges.some(b => b.getAttribute("aria-label") === r.name + ": " + (r.count ?? 1))))
+                        if (message.reactions?.some(reaction => {
+                            const count = reaction.count ?? 1;
+                            const badge = badges.find(b => b.getAttribute("aria-label") === reaction.name + ": " + count);
+                            if (!badge)
+                                return true;
+                            const [emoji, total] = Array.from(badge.children);
+                            return !emoji || !total || !visible(emoji) || !visible(total) ||
+                                (reaction.emoji !== undefined && emoji.textContent !== reaction.emoji) || total.textContent !== String(count) ||
+                                parseFloat(getComputedStyle(emoji).fontSize) < rem * 0.875 || parseFloat(getComputedStyle(total).fontSize) < rem * 0.6875 ||
+                                parseFloat(getComputedStyle(badge).borderTopLeftRadius) < badge.getBoundingClientRect().height / 2;
+                        }))
                             return true;
                         if (!message.replies?.length)
                             return false;
