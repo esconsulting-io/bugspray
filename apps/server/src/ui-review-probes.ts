@@ -185,6 +185,20 @@ type Targets = {
     surface: Locator; close: Locator; actions: readonly Locator[]; effects: readonly Locator[]; reset: () => Promise<void>;
   };
   "failed-load-shows-error": { failRequest: string | RegExp; load: () => Promise<void>; errorState: Locator; emptyState: Locator };
+  "tab-content-gap": { tabs: Locator; content: Locator };
+  "card-title-layout": { title: Locator; content: Locator };
+  "structured-loading": { artifact: Locator; shape: "meetings" | "list" | "document" };
+  "visualization-loading": { artifact: Locator; shape: "chart" | "map" | "sparkline" | "kpi" };
+  "tabular-loading": { artifact: Locator; shape: "table" };
+  "audio-loading": { artifact: Locator; shape: "audio" | "audio-player" };
+  "balanced-block-spacing": { container: Locator; block: Locator; next: Locator };
+  "query-table": { artifact: Locator; columns: number };
+  "artifact-recovery": { artifact: Locator; retryable: boolean };
+  "artifact-action": { artifact: Locator; control: Locator; run: () => Promise<void> };
+  "artifact-refresh": { artifact: Locator; content: Locator; refresh: () => Promise<void> };
+  "visual-generation": { artifact: Locator };
+  "artifact-empty-state": { result: Locator; framed: boolean };
+  "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
@@ -252,6 +266,50 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       }
       return { x: box.width / 2, y: box.height / 2, interactive: true };
     }, INTERACTIVE);
+  }
+
+  function inspectSkeleton(id: "structured-loading" | "visualization-loading" | "tabular-loading" | "audio-loading", { artifact, shape }: Targets[typeof id]) {
+    let mismatch: boolean | null = false;
+    return step(id, "Inspect the initial artifact placeholder", async () => {
+      mismatch = await artifact.evaluate((root, expected) => {
+        const visible = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible";
+        if (!visible(root)) return null;
+        const all = (selector: string) => Array.from(root.querySelectorAll(selector)).filter(visible);
+        const statuses = all('[role="status"]');
+        const loader = statuses[0];
+        if (statuses.length !== 1 || !loader || loader.getAttribute("data-acorn-artifact-loading") !== expected ||
+          !loader.getAttribute("aria-label")?.trim() || loader.textContent?.trim() ||
+          all("acorn-loading-indicator,acorn-empty-state,[data-acorn-media-loading],[role=progressbar]").length) return true;
+        const cards = loader.querySelectorAll("acorn-card").length;
+        if (expected === "meetings" ? cards < 2 : cards !== (expected === "list" ? 1 : 0)) return true;
+        const bars = all("acorn-skeleton");
+        const box = root.getBoundingClientRect();
+        const plot = bars.at(-1)?.getBoundingClientRect();
+        if (!plot) return true;
+        if (expected === "chart" || expected === "map" || expected === "sparkline") {
+          if (plot.width < loader.clientWidth * 0.9 || plot.height < (expected === "sparkline" ? 32 : 160)) return true;
+        }
+        if (expected === "audio" || expected === "audio-player") {
+          if (bars.length !== (expected === "audio" ? 2 : 1) || plot.width < loader.clientWidth * 0.9 ||
+              plot.height < 40 || plot.height > 72 || all('audio[controls], [role=slider], [aria-label="Download MP3"]').length) return true;
+        }
+        if (expected === "table") {
+          const grid = bars[0]!;
+          const columns = Number(grid.getAttribute("columns"));
+          const rows = Number(grid.getAttribute("rows"));
+          if (bars.length !== 1 || !(columns >= 2 && rows >= 3) || plot.width < loader.clientWidth * 0.9 ||
+              plot.width / columns < 56 || plot.height < rows * 12 ||
+              all("table, [role=grid], [role=table]").length) return true;
+        }
+        if (expected === "kpi" && (bars.length < 2 || plot.height <= bars[0]!.clientHeight || loader.clientHeight > 160)) return true;
+        return bars.some(bar => {
+          const rect = bar.getBoundingClientRect();
+          return !loader.contains(bar) || bar.getAttribute("aria-hidden") !== "true" ||
+            !rect.width || !rect.height || rect.left < Math.max(0,box.left)-1 ||
+            rect.right > Math.min(document.documentElement.clientWidth,box.right)+1;
+        });
+      }, shape, { timeout: 1000 }).catch(() => null);
+    }, [{ observation: "incorrect-skeleton", locator: artifact, measure: async () => mismatch }]);
   }
 
   async function tabTo(target: Locator) {
@@ -581,6 +639,257 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       } finally {
         await page.unroute(failRequest, abort);
       }
+    },
+    async "tab-content-gap"({ tabs, content }) {
+      let crowded: boolean | null = false;
+      await step("tab-content-gap", "Measure the divider to the first panel content against Acorn md", async () => {
+        const bar = await tabs.boundingBox();
+        const first = await content.boundingBox();
+        if (!bar || !first || !await tabs.isVisible() || !await content.isVisible()) {
+          crowded = null;
+          return;
+        }
+        const minimum = await tabs.evaluate(el => {
+          const ruler = document.createElement("span");
+          ruler.style.cssText = "position:absolute;visibility:hidden;width:var(--acorn-space-md,0px)";
+          el.appendChild(ruler);
+          const width = ruler.getBoundingClientRect().width;
+          ruler.remove();
+          return width;
+        });
+        crowded = minimum > 0 ? first.y - bar.y - bar.height < minimum - 0.5 : null;
+      }, [{ observation: "crowded", locator: content, measure: async () => crowded }]);
+    },
+    async "card-title-layout"({ title, content }) {
+      let inset: boolean | null = false;
+      let clipped: boolean | null = false;
+      await step("card-title-layout", "Compare the title and body after fonts settle and check title overflow", async () => {
+        const measure = (locator: Locator) => locator.evaluate(async element => {
+          await document.fonts.ready;
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          if (!rect.width || !rect.height || style.visibility !== "visible") return null;
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const text = range.getBoundingClientRect();
+          if (!text.width) return null;
+          return {
+            start: style.direction === "rtl" ? text.right : text.left,
+            overflow: text.width > rect.width + 1 || text.height > rect.height + 1
+              || element.scrollWidth > rect.width + 1 || element.scrollHeight > rect.height + 1
+          };
+        });
+        const [heading, body] = await Promise.all([measure(title), measure(content)]);
+        inset = heading && body ? Math.abs(heading.start - body.start) > 1 : null;
+        clipped = heading?.overflow ?? null;
+      }, [
+        { observation: "extra-inset", locator: content, measure: async () => inset },
+        { observation: "clipped-title", locator: title, measure: async () => clipped }
+      ]);
+    },
+    "audio-loading": target => inspectSkeleton("audio-loading", target),
+    "tabular-loading": target => inspectSkeleton("tabular-loading", target),
+    "structured-loading": target => inspectSkeleton("structured-loading", target),
+    "visualization-loading": target => inspectSkeleton("visualization-loading", target),
+    async "balanced-block-spacing"({ container, block, next }) {
+      let uneven: boolean | null = false;
+      await step("balanced-block-spacing", "Compare space above and below the first framed block", async () => {
+        uneven = null;
+        if (!await container.isVisible() || !await block.isVisible() || !await next.isVisible()) return;
+        const [body, frame, following] = await Promise.all([container.boundingBox(), block.boundingBox(), next.boundingBox()]);
+        if (!body || !frame || !following) return;
+        const above = frame.y - body.y;
+        const below = following.y - frame.y - frame.height;
+        uneven = above <= 0 || below <= 0 || Math.abs(above - below) > 1;
+      }, [{ observation: "uneven-gaps", locator: container, measure: async () => uneven }]);
+    },
+    async "query-table"({ artifact, columns }) {
+      let inspected = false;
+      await step("query-table", "Inspect populated query panel", async () => { inspected = true; }, [{
+        observation: "broken-layout", locator: artifact,
+        measure: async () => {
+          if (!inspected) return false;
+          if (!await artifact.isVisible() || !Number.isInteger(columns) || columns < 1) return null;
+          return artifact.evaluate((panel, expected) => {
+            const visible = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible";
+            const table = Array.from(panel.querySelectorAll("table")).find(visible);
+            const row = table?.tBodies[0]?.rows[0];
+            if (!table || !row) return null;
+            if (Array.from(panel.querySelectorAll("acorn-query-reader button"))
+              .some(el => visible(el) && /^(view|hide) sql$/i.test(el.textContent?.trim() ?? ""))) return true;
+            const titles = Array.from(panel.querySelectorAll("h1,h2,h3,[role=heading]"))
+              .filter(visible).map(el => el.textContent?.trim()).filter(Boolean);
+            if (new Set(titles).size !== titles.length) return true;
+            const headers = Array.from(table.tHead?.rows[0]?.cells ?? []).filter(visible);
+            const cells = Array.from(row.cells).filter(visible);
+            if (headers.length !== expected || cells.length !== expected) return true;
+            const bounds = (el: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(el);
+              return range.getBoundingClientRect();
+            };
+            return headers.some((header, i) => {
+              const label = bounds(header.querySelector("button") ?? header);
+              const value = bounds(cells[i].querySelector("[data-acorn-query-cell] span") ?? cells[i]);
+              return value.width > 0 && label.width > 0 &&
+                Math.min(Math.abs(label.left - value.left), Math.abs(label.right - value.right),
+                  Math.abs(label.left + label.right - value.left - value.right) / 2) > 3;
+            });
+          }, columns);
+        }
+      }]);
+    },
+    async "artifact-recovery"({ artifact, retryable }) {
+      let inspected = false;
+      await step("artifact-recovery", "Inspect failed artifact read", async () => { inspected = true; }, [{
+        observation: "bad-recovery", locator: artifact,
+        measure: async () => {
+          if (!inspected) return false;
+          if (!await artifact.isVisible()) return null;
+          const alert = artifact.locator("acorn-inline-alert:visible");
+          if (await alert.count() !== 1 || await alert.getByRole("alert").count() !== 1 ||
+              !(await alert.getByRole("alert").innerText()).trim()) return true;
+          const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
+          return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
+            await retry.count() !== Number(retryable) ||
+            (retryable && (!await retry.isEnabled() || await alert.getByRole("button").and(retry).count() !== 1));
+        }
+      }]);
+    },
+    async "artifact-action"({ artifact, control, run }) {
+      await step("artifact-action", "Hold the artifact action", run, [{
+        observation: "local-progress", locator: control,
+        measure: async () => {
+          if (!await control.isVisible()) return null;
+          const active = artifact.locator('acorn-button[data-acorn-button-loading] > button[aria-busy=true]:visible');
+          return await active.count() === 1 && await active.and(control).count() === 1 &&
+            await control.isDisabled() && !await artifact.locator('[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible').count();
+        }
+      }]);
+    },
+    async "artifact-refresh"({ artifact, content, refresh }) {
+      const prior = await content.elementHandle({ timeout: 1000 }).catch(() => null);
+      try {
+        await step("artifact-refresh", "Hold an update to an existing artifact", refresh, [{
+          observation: "lost-content", locator: artifact,
+          measure: async () => {
+            if (!prior) return null;
+            if (!await prior.isVisible() || !await content.isVisible()) return true;
+            return artifact.evaluate((root, original) => !root.contains(original) ||
+              Array.from(root.querySelectorAll("[data-acorn-artifact-loading],[data-acorn-media-loading],acorn-empty-state,acorn-skeleton"))
+                .some(node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true })),
+              prior, { timeout: 1000 }).catch(() => null);
+          }
+        }]);
+      } finally {
+        await prior?.dispose();
+      }
+    },
+    async "visual-generation"({ artifact }) {
+      let issues: { conflict: boolean; unsafe: boolean } | null = { conflict: false, unsafe: false };
+      await step("visual-generation", "Inspect the active visual generation preview", async () => {
+        issues = await artifact.evaluate(root => {
+          const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+          if (!visible(root)) return null;
+          const all = (selector: string) => Array.from(root.querySelectorAll(selector)).filter(visible);
+          const covers = all("[data-acorn-media-loading]");
+          const statuses = all('[role="status"]');
+          const cover = covers[0], status = statuses[0];
+          if (!cover || !status || !cover.contains(status)) return { conflict: true, unsafe: false };
+          const text = status.textContent?.trim();
+          const conflict = covers.length !== 1 || statuses.length !== 1 || !text ||
+            cover.textContent?.trim() !== text || cover.getAttribute("data-loading-kind") === "audio" ||
+            all('acorn-loading-indicator,acorn-skeleton,acorn-empty-state,[role="progressbar"]').length > 0;
+          const box = cover.getBoundingClientRect(), label = status.getBoundingClientRect();
+          const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+          const unsafe = box.width <= 0 || box.height <= 0 || box.left < -1 || box.right > document.documentElement.clientWidth + 1 ||
+            label.width > box.width || label.height > box.height || status.scrollWidth > status.clientWidth + 1 ||
+            Math.abs(label.left + label.right - box.left - box.right) > 4 ||
+            Math.abs(label.top + label.bottom - box.top - box.bottom) > 4 ||
+            (reduced && cover.getAnimations({ subtree: true }).some(animation => animation.playState === "running"));
+          return { conflict, unsafe };
+        }, undefined, { timeout: 1000 }).catch(() => null);
+      }, [
+        { observation: "conflicting-loader", locator: artifact, measure: async () => issues?.conflict ?? null },
+        { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
+      ]);
+    },
+    async "artifact-empty-state"({ result, framed }) {
+      let mismatch: boolean | null = false;
+      await step("artifact-empty-state", "Inspect the completed empty result and its frame, heading and graphic", async () => {
+        mismatch = await result.evaluate((root, insideFrame) => {
+          const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+          if (!visible(root)) return null;
+          const states = root.matches("acorn-empty-state") ? [root] : Array.from(root.querySelectorAll("acorn-empty-state")).filter(visible);
+          if (states.length !== 1) return true;
+          const state = states[0]!;
+          if ((state.getAttribute("variant") || "plain") !== (insideFrame ? "plain" : "panel")) return true;
+          const shadow = state.shadowRoot;
+          if (!shadow) return true;
+          const headings = "h1,h2,h3,h4,h5,h6";
+          const title = Array.from(shadow.querySelectorAll(headings)).concat(Array.from(state.querySelectorAll("[slot=heading],[slot=heading] *")))
+            .find(el => el.matches(headings) && visible(el));
+          if (!title?.textContent?.trim()) return true;
+          const range = document.createRange();
+          range.selectNodeContents(title);
+          const bounds = range.getBoundingClientRect();
+          if (!bounds.width || bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1) return true;
+          const graphic = shadow.querySelector("[data-graphic]");
+          if (graphic && visible(graphic)) {
+            const box = graphic.getBoundingClientRect();
+            for (const icon of Array.from(state.querySelectorAll("[slot=graphic], [slot=graphic] svg"))) {
+              if (!visible(icon)) continue;
+              const bounds = icon.getBoundingClientRect();
+              if (bounds.width > box.width + 1 || bounds.height > box.height + 1) return true;
+            }
+          }
+          return false;
+        }, framed, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
+    },
+    async "uniform-card-edges"({ cards }) {
+      let accent: boolean | null = false;
+      await step("uniform-card-edges", "Check both sides of every visible component for accent stripes", async () => {
+        accent = await cards.evaluateAll(elements => {
+          const targets = new Set<Element>(elements);
+          let measured = false;
+          const visible = (color: string) => color !== "transparent" && !/^rgba\(.*?, 0\)$/.test(color);
+          function stripe(style: CSSStyleDeclaration) {
+            const edge = (side: string) => {
+              const width = parseFloat(style.getPropertyValue("border-" + side + "-width"));
+              const color = style.getPropertyValue("border-" + side + "-color");
+              return width && visible(color) ? width + " " + color : "";
+            };
+            const left = edge("left"), right = edge("right");
+            // A one-pixel grid divider has no surrounding frame.
+            if (left !== right && [left, right].some(side => side && side !== edge("top") && side !== edge("bottom")
+              && (parseFloat(side) > 1 || !!(left && right)))) return true;
+            return style.boxShadow.split(/,(?![^(]*\))/).some(shadow =>
+              shadow.includes("inset") && visible(shadow.split(")")[0] + ")")
+              && /(?:^| )-?[1-9]\d*(?:\.\d+)?px 0px 0px 0px(?: |$)/.test(shadow));
+          }
+          for (const el of targets) {
+            for (const child of Array.from(el.children)) targets.add(child);
+            if (el.shadowRoot) for (const child of Array.from(el.shadowRoot.children)) targets.add(child);
+            if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+            const box = el.getBoundingClientRect();
+            if (!box.width || !box.height) continue;
+            measured = true;
+            if (stripe(getComputedStyle(el))) return true;
+            for (const pseudo of ["::before", "::after"]) {
+              const style = getComputedStyle(el, pseudo);
+              if (["none", "normal"].includes(style.content) || style.display === "none"
+                || style.visibility !== "visible" || style.opacity === "0") continue;
+              if (stripe(style)) return true;
+              const width = parseFloat(style.width);
+              if (style.position === "absolute" && width > 0 && width <= 6 && visible(style.backgroundColor)
+                && (style.left === "0px" || style.right === "0px")
+                && (parseFloat(style.height) >= box.height * 0.7 || (style.top === "0px" && style.bottom === "0px"))) return true;
+            }
+          }
+          return measured ? false : null;
+        });
+      }, [{ observation: "accent-edge", locator: cards, measure: async () => accent }]);
     },
     async "no-horizontal-overflow"({ workspace, width = 360 }) {
       const original = page.viewportSize();

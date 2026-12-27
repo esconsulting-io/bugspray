@@ -333,6 +333,7 @@ async function listJourney(base: string, page: Page, fake: TraceApiFake) {
   await expect(traceRows(page)).toHaveCount(1);
   await expect(traceRows(page).first()).toContainText("store");
   await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(traceRows(page)).toHaveCount(2);
   const ruleField = page.getByRole("searchbox", { name: "Rule ID" });
   await ruleField.fill("color/no-raw-hex");
   await ruleField.press("Enter");

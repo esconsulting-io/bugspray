@@ -321,6 +321,199 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "tab-content-gap": {
+        readonly version: 1;
+        readonly targets: {
+            readonly tabs: "The visible underlined tab list.";
+            readonly content: "First visible text block or frame in the active panel at scroll start, excluding padded containers.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "crowded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "card-title-layout": {
+        readonly version: 1;
+        readonly targets: {
+            readonly title: "The visible primary title text element.";
+            readonly content: "The first body label or text sharing its logical start edge.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "extra-inset";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "clipped-title";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "structured-loading": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "One structured artifact body awaiting content.";
+            readonly shape: "Expected layout: meetings, list or document.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-skeleton";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "visualization-loading": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "One data visualization body awaiting content.";
+            readonly shape: "Expected layout: chart, map, sparkline or kpi.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-skeleton";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "tabular-loading": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "One tabular artifact body awaiting content.";
+            readonly shape: "Expected layout: table.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-skeleton";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "audio-loading": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "One audio artifact body awaiting content.";
+            readonly shape: "Expected layout: audio or audio-player.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-skeleton";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-refresh": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Artifact body.";
+            readonly content: "A visible part of the current result.";
+            readonly refresh: "Start and hold an update.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "lost-content";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-action": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Artifact surface.";
+            readonly control: "The initiating button.";
+            readonly run: "Start and hold the action.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "local-progress";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "balanced-block-spacing": {
+        readonly version: 1;
+        readonly targets: {
+            readonly container: "Padded body at scroll start.";
+            readonly block: "First visible framed block.";
+            readonly next: "Following content frame.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "uneven-gaps";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "query-table": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Whole query panel with title and populated results.";
+            readonly columns: "Number of fields returned by the query.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "broken-layout";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-recovery": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Failed artifact surface.";
+            readonly retryable: "Whether the read can be repeated safely.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "bad-recovery";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "visual-generation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "One generating visual artifact body including any sibling indicators.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "conflicting-loader";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "unsafe-presentation";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-empty-state": {
+        readonly version: 1;
+        readonly targets: {
+            readonly result: "Visible empty artifact body or its EmptyState.";
+            readonly framed: "True when the result already sits inside a card or panel.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "nonstandard-empty-state";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "uniform-card-edges": {
+        readonly version: 2;
+        readonly targets: {
+            readonly cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "accent-edge";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "no-horizontal-overflow": {
         readonly version: 1;
         readonly targets: {
@@ -543,6 +736,63 @@ type Targets = {
         load: () => Promise<void>;
         errorState: Locator;
         emptyState: Locator;
+    };
+    "tab-content-gap": {
+        tabs: Locator;
+        content: Locator;
+    };
+    "card-title-layout": {
+        title: Locator;
+        content: Locator;
+    };
+    "structured-loading": {
+        artifact: Locator;
+        shape: "meetings" | "list" | "document";
+    };
+    "visualization-loading": {
+        artifact: Locator;
+        shape: "chart" | "map" | "sparkline" | "kpi";
+    };
+    "tabular-loading": {
+        artifact: Locator;
+        shape: "table";
+    };
+    "audio-loading": {
+        artifact: Locator;
+        shape: "audio" | "audio-player";
+    };
+    "balanced-block-spacing": {
+        container: Locator;
+        block: Locator;
+        next: Locator;
+    };
+    "query-table": {
+        artifact: Locator;
+        columns: number;
+    };
+    "artifact-recovery": {
+        artifact: Locator;
+        retryable: boolean;
+    };
+    "artifact-action": {
+        artifact: Locator;
+        control: Locator;
+        run: () => Promise<void>;
+    };
+    "artifact-refresh": {
+        artifact: Locator;
+        content: Locator;
+        refresh: () => Promise<void>;
+    };
+    "visual-generation": {
+        artifact: Locator;
+    };
+    "artifact-empty-state": {
+        result: Locator;
+        framed: boolean;
+    };
+    "uniform-card-edges": {
+        cards: Locator;
     };
     "no-horizontal-overflow": {
         workspace: Locator;
