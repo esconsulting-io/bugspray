@@ -231,7 +231,7 @@ export const canonicalProbes = {
         ]
     },
     "timeline-events": {
-        version: 1,
+        version: 2,
         targets: { timeline: "Visible Acorn milestones body.", events: "Ordered source titles, explicit status or null and expected Tabler marker names." },
         expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
     },
@@ -1094,6 +1094,8 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         return row.querySelector("h3")?.textContent !== event.title ||
                             (state?.textContent?.trim().toLowerCase() || null) !== event.status ||
                             (event.status !== null && (!state?.checkVisibility() || state.getBoundingClientRect().width <= 1)) ||
+                            (event.status !== null && event.status !== "error" && state !== null &&
+                                (state.matches("acorn-badge") || getComputedStyle(state.firstElementChild ?? state).color !== getComputedStyle(row).color)) ||
                             icons.length !== 1 || !icons[0].checkVisibility() || icons[0].getAttribute("data-acorn-icon") !== event.icon;
                     });
                 }, events, { timeout: 1000 }).catch(() => null);

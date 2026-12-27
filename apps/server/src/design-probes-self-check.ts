@@ -29,6 +29,13 @@ try {
   await check("timeline-events", { timeline, events }, "fail");
   await timeline.locator("[data-acorn-milestone-state]").evaluate(el => el.textContent = "");
   await check("timeline-events", { timeline, events }, "pass");
+  const completed = [{ ...events[0]!, status: "completed" }];
+  const status = timeline.locator("[data-acorn-milestone-state]");
+  await status.evaluate(el => el.innerHTML = '<span style="color:green">Completed</span>');
+  await check("timeline-events", { timeline, events: completed }, "fail");
+  await status.evaluate(el => el.textContent = "Completed");
+  await check("timeline-events", { timeline, events: completed }, "pass");
+  await status.evaluate(el => el.textContent = "");
   await timeline.locator("svg").evaluate(el => el.remove());
   await check("timeline-events", { timeline, events }, "fail");
 

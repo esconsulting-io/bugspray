@@ -235,7 +235,7 @@ export const canonicalProbes = {
     ]
   },
   "timeline-events": {
-    version: 1,
+    version: 2,
     targets: { timeline: "Visible Acorn milestones body.", events: "Ordered source titles, explicit status or null and expected Tabler marker names." },
     expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
   },

@@ -490,7 +490,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "timeline-events": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly timeline: "Visible Acorn milestones body.";
             readonly events: "Ordered source titles, explicit status or null and expected Tabler marker names.";
