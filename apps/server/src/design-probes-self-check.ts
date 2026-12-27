@@ -38,6 +38,16 @@ try {
   await check("artifact-transcript", transcript, "pass");
   await check("artifact-transcript", { ...transcript, messages: [...transcript.messages].reverse() }, "fail");
 
+  const email = { thread: find("email") };
+  await page.setContent('<section id="email"><button data-email-toggle><span>Alex</span><span>Today</span></button><div data-email-files><acorn-file-thumbnail>Terms.pdf</acorn-file-thumbnail><acorn-document-reader><p data-document-identity hidden>Terms.pdf</p></acorn-document-reader></div></section>');
+  await check("email-thread", email, "fail");
+  await email.thread.locator("span").last().evaluate(el => el.style.color = "#666");
+  await check("email-thread", email, "pass");
+  await email.thread.locator("p").evaluate(el => el.removeAttribute("hidden"));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("p").evaluate(el => el.remove());
+  await check("email-thread", email, "pass");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');

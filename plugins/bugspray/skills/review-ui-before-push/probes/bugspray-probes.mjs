@@ -240,6 +240,11 @@ export const canonicalProbes = {
         targets: { artifact: "Visible thread reader.", messages: "Ordered supplied rows with title, optional date and description." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
+    "email-thread": {
+        version: 1,
+        targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
+        expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
+    },
     "artifact-controls": {
         version: 1,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
@@ -1132,6 +1137,31 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     });
                 }, messages, { timeout: 1000 }).catch(() => null);
             }, [{ observation: "unclear-message", locator: artifact, measure: async () => mismatch }]);
+        },
+        async "email-thread"({ thread }) {
+            let mismatch = false;
+            await step("email-thread", "Compare rendered sender and timestamp colors and inspect visible file labels", async () => {
+                mismatch = await thread.evaluate(root => {
+                    const visible = (node) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+                    const headers = Array.from(root.querySelectorAll("[data-email-toggle]")).filter(visible);
+                    if (!headers.length)
+                        return null;
+                    for (const header of headers) {
+                        const [sender, date] = Array.from(header.querySelectorAll(":scope > span"));
+                        if (!sender || !date || !visible(sender) || !visible(date) || getComputedStyle(sender).color === getComputedStyle(date).color)
+                            return true;
+                    }
+                    for (const title of Array.from(root.querySelectorAll("[data-email-files] [data-document-identity]"))) {
+                        if (!visible(title))
+                            continue;
+                        const name = title.textContent?.trim();
+                        const file = title.closest("acorn-document-reader")?.parentElement?.querySelector("acorn-file-thumbnail");
+                        if (name && file && visible(file) && file.textContent?.includes(name))
+                            return true;
+                    }
+                    return false;
+                }, undefined, { timeout: 1000 }).catch(() => null);
+            }, [{ observation: "unclear-email", locator: thread, measure: async () => mismatch }]);
         },
         async "artifact-controls"(targets) {
             const { artifact, expand, placement } = targets;

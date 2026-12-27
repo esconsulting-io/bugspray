@@ -515,6 +515,18 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "email-thread": {
+        readonly version: 1;
+        readonly targets: {
+            readonly thread: "Visible Acorn email reader with at least one message. Also run with a file preview open.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unclear-email";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-controls": {
         readonly version: 1;
         readonly targets: {
@@ -867,6 +879,9 @@ type Targets = {
             date?: string;
             description?: string;
         }[];
+    };
+    "email-thread": {
+        thread: Locator;
     };
     "artifact-controls": {
         artifact: Locator;

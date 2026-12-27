@@ -244,6 +244,11 @@ export const canonicalProbes = {
     targets: { artifact: "Visible thread reader.", messages: "Ordered supplied rows with title, optional date and description." },
     expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
   },
+  "email-thread": {
+    version: 1,
+    targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
+    expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
+  },
   "artifact-controls": {
     version: 1,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },

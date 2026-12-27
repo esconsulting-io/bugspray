@@ -126,6 +126,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "visual-generation": "Visual generation uses one accessible Acorn preview",
   "artifact-divider": "Keep one flush divider between conversation and artifact",
   "artifact-transcript": "Keep senders, dates and replies distinguishable in transcript order",
+  "email-thread": "Distinguish email senders from timestamps and label attachments once",
   "artifact-controls": "Check inline download and expansion controls and drawer direction",
   "artifact-expansion": "Expand inline artifacts to fullscreen and sidebars to three quarters",
   "timeline-events": "Timeline events retain their supplied status and marker",

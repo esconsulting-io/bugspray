@@ -199,6 +199,7 @@ type Targets = {
   "visual-generation": { artifact: Locator };
   "artifact-divider": { chat: Locator; artifact: Locator };
   "artifact-transcript": { artifact: Locator; messages: readonly { title: string; date?: string; description?: string }[] };
+  "email-thread": { thread: Locator };
   "artifact-controls": { artifact: Locator; expand: Locator } & ({ placement: "inline"; download: Locator } | { placement: "sidebar" | "expanded" });
   "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
@@ -847,6 +848,27 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           });
         }, messages, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "unclear-message", locator: artifact, measure: async () => mismatch }]);
+    },
+    async "email-thread"({ thread }) {
+      let mismatch: boolean | null = false;
+      await step("email-thread", "Compare rendered sender and timestamp colors and inspect visible file labels", async () => {
+        mismatch = await thread.evaluate(root => {
+          const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+          const headers = Array.from(root.querySelectorAll("[data-email-toggle]")).filter(visible);
+          if (!headers.length) return null;
+          for (const header of headers) {
+            const [sender, date] = Array.from(header.querySelectorAll(":scope > span"));
+            if (!sender || !date || !visible(sender) || !visible(date) || getComputedStyle(sender).color === getComputedStyle(date).color) return true;
+          }
+          for (const title of Array.from(root.querySelectorAll("[data-email-files] [data-document-identity]"))) {
+            if (!visible(title)) continue;
+            const name = title.textContent?.trim();
+            const file = title.closest("acorn-document-reader")?.parentElement?.querySelector("acorn-file-thumbnail");
+            if (name && file && visible(file) && file.textContent?.includes(name)) return true;
+          }
+          return false;
+        }, undefined, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "unclear-email", locator: thread, measure: async () => mismatch }]);
     },
     async "artifact-controls"(targets) {
       const { artifact, expand, placement } = targets;
