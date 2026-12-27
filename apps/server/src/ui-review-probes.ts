@@ -502,12 +502,13 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           && opaque(style.outlineColor) ? style.outline : "";
         const shadow = style.boxShadow !== "none" && !style.boxShadow.startsWith("rgba(0, 0, 0, 0)") ? style.boxShadow : "";
         let acorn = false;
-        for (let node: Element | null = element; node; node = node.parentElement) {
+        for (let node: Element | null = element; node;) {
           if (node.localName.startsWith("acorn-") || node.hasAttribute("data-acorn-email-thread")) { acorn = true; break; }
+          const root = node.getRootNode();
+          node = node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
         }
-        const blue = acorn && !matchMedia("(forced-colors: active)").matches &&
-          [...(outline + " " + shadow).matchAll(/rgba?\((\d+), (\d+), (\d+)/g)].some(([, r, g, b]) => Number(b) - Math.max(Number(r), Number(g)) > 32);
-        return { outline, shadow, blue };
+        return { outline, shadow, background: style.backgroundColor, underline: style.textDecorationLine.includes("underline"),
+          requireFill: acorn && !matchMedia("(forced-colors: active)").matches };
       }, undefined, { timeout: 1000 }).catch(() => null);
       const initial = await paint();
       // Compare the entire viewport so an outer ring or a focus-within
@@ -524,7 +525,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (!current || !initial || !await ring.isVisible() || !await measureState(control, "focused")) return null;
         const focused = await frame();
         if (!resting || !focused) return null;
-        if (current.blue || resting.equals(focused)) return false;
+        if (resting.equals(focused)) return false;
+        if (current.requireFill) {
+          return current.background !== initial.background && !current.outline &&
+            current.shadow === initial.shadow && !(current.underline && !initial.underline);
+        }
         if (current.outline && current.outline !== initial.outline || current.shadow && current.shadow !== initial.shadow) return true;
         // A pseudo-element, border or other treatment needs separate visual evidence.
         return null;
@@ -871,6 +876,9 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           for (const trigger of Array.from(root.querySelectorAll("[data-acorn-popover-trigger]")).filter(visible)) {
             const icon = trigger.querySelector("svg")?.getBoundingClientRect();
             if (!icon || icon.height <= 0 || icon.width < icon.height * 0.9) return true;
+          }
+          for (const file of Array.from(root.querySelectorAll("[data-email-file]")).filter(visible)) {
+            if (!file.querySelector('acorn-file-thumbnail[presentation="compact"]')) return true;
           }
           for (const title of Array.from(root.querySelectorAll("[data-email-files] [data-document-identity]"))) {
             if (!visible(title)) continue;

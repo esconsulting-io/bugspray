@@ -58,6 +58,11 @@ try {
   await email.thread.locator("header button").evaluate(el => el.textContent = "Reply");
   await check("email-thread", email, "pass");
 
+  await email.thread.evaluate(el => el.insertAdjacentHTML("beforeend", '<div data-email-file><acorn-file-thumbnail presentation="list">Renewal.pdf</acorn-file-thumbnail></div>'));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("[data-email-file] acorn-file-thumbnail").evaluate(el => el.setAttribute("presentation", "compact"));
+  await check("email-thread", email, "pass");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');
@@ -335,9 +340,9 @@ try {
     await page.setContent('<style>button:focus-visible {outline:none;background:blue}</style><button>Custom focus</button>');
     await check("focus-indicator-visible", { control: page.locator("button") }, "unverified");
   }
-  for (const blue of [true, false]) {
-    await page.setContent(`<style>button:focus-visible {outline:2px solid ${blue ? "#2064ff" : "#555"}}</style><acorn-popover><button>Recipients</button></acorn-popover>`);
-    await check("focus-indicator-visible", { control: page.locator("button") }, blue ? "fail" : "pass");
+  for (const treatment of ["outline:2px solid #2064ff", "outline:2px solid #555", "box-shadow:inset 0 -2px #555", "text-decoration:underline", ""]) {
+    await page.setContent(`<style>button:focus-visible {outline:none;background:#eee;${treatment}}</style><acorn-popover><button>Recipients</button></acorn-popover>`);
+    await check("focus-indicator-visible", { control: page.locator("button") }, treatment ? "fail" : "pass");
   }
   console.log("Design probes verified in Chromium.");
 } finally {

@@ -60,8 +60,8 @@ export const canonicalProbes = {
     ]
   },
   "focus-indicator-visible": {
-    version: 2,
-    targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only." },
+    version: 3,
+    targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Check Acorn for a changed background without focus outlines, shadows or underlines. Respect forced colors." },
     expect: [{ observation: "focus-indicator", state: "visible", before: false, after: true }]
   },
   "pending-action-blocks-repeat": {
@@ -245,7 +245,7 @@ export const canonicalProbes = {
     expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
   },
   "email-thread": {
-    version: 2,
+    version: 3,
     targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
     expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
   },

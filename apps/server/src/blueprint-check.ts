@@ -190,7 +190,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "row-roles-aligned": "Values in the same column start or end at different positions.",
   "invalid-field-revealed": "The invalid field or its message stayed hidden, or the field did not receive focus.",
   "dismissal-guards-draft": "One dismissal path skipped the discard decision.",
-  "focus-indicator-visible": "The keyboard stop has no visible focus ring.",
+  "focus-indicator-visible": "The keyboard stop lacks the expected visible focus treatment.",
   "pending-action-blocks-repeat": "A pending action changed name, stayed enabled or sent a second request.",
   "actions-reachable-short-host": "A keyboard stop was clipped or covered in a short surface.",
   "remove-last-filter": "Clearing the last filter lost the query or left the wrong results visible.",

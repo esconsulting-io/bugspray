@@ -115,10 +115,10 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "focus-indicator-visible": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly control: "One initially unfocused keyboard stop.";
-            readonly ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only.";
+            readonly ring: "Control or its visible focus wrapper. Check Acorn for a changed background without focus outlines, shadows or underlines. Respect forced colors.";
         };
         readonly expect: readonly [{
             readonly observation: "focus-indicator";
@@ -516,7 +516,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "email-thread": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly thread: "Visible Acorn email reader with at least one message. Also run with a file preview open.";
         };
