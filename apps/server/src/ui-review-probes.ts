@@ -507,8 +507,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const root = node.getRootNode();
           node = node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
         }
-        return { outline, shadow, background: style.backgroundColor, underline: style.textDecorationLine.includes("underline"),
-          requireFill: acorn && !matchMedia("(forced-colors: active)").matches };
+        const recipient = element.matches("[data-acorn-email-thread] [data-acorn-popover-trigger]");
+        const chevron = recipient && element.querySelector(":scope > svg");
+        return { recipient, chevronWeight: chevron ? getComputedStyle(chevron).strokeWidth : null,
+          outline, shadow, background: style.backgroundColor, underline: style.textDecorationLine.includes("underline"),
+          acornFocus: acorn && !matchMedia("(forced-colors: active)").matches };
       }, undefined, { timeout: 1000 }).catch(() => null);
       const initial = await paint();
       // Compare the entire viewport so an outer ring or a focus-within
@@ -526,9 +529,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         const focused = await frame();
         if (!resting || !focused) return null;
         if (resting.equals(focused)) return false;
-        if (current.requireFill) {
-          return current.background !== initial.background && !current.outline &&
-            current.shadow === initial.shadow && !(current.underline && !initial.underline);
+        if (current.acornFocus) {
+          if (current.outline || current.shadow !== initial.shadow || (current.underline && !initial.underline)) return false;
+          if (current.recipient) return current.background === "rgba(0, 0, 0, 0)" && !current.underline &&
+            !!current.chevronWeight && current.chevronWeight !== initial.chevronWeight;
+          return current.background !== initial.background;
         }
         if (current.outline && current.outline !== initial.outline || current.shadow && current.shadow !== initial.shadow) return true;
         // A pseudo-element, border or other treatment needs separate visual evidence.

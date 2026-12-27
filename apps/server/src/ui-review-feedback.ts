@@ -112,7 +112,7 @@ const probeFixes: Record<string, string> = {
   "artifact-divider": "Keep the conversation flush with the split and retain a single one-pixel divider in both sidebar sizes.",
   "artifact-transcript": "Use a sender heading, secondary timestamp and separate body text for each supplied message in order.",
   "email-thread": "Use compact FileThumbnail attachments and keep the recipient chevron visible. Use primary text for senders, secondary text for timestamps and one visible filename per attachment preview.",
-  "focus-indicator-visible": "Keep keyboard focus visible. Use a subtle background change alone on Acorn controls and preserve forced colors.",
+  "focus-indicator-visible": "Keep keyboard focus visible. Use a subtle background change on Acorn controls except transparent Email Thread recipients, where only the chevron weight changes, and preserve forced colors.",
   "artifact-controls": "Show download and fullscreen on inline hover, keyboard focus and touch. Use directional right-sidebar icons for panel expansion and collapse.",
   "artifact-expansion": "Use the shared fullscreen reader or expand the companion to 75% of the split while keeping the minimum chat width.",
   "timeline-events": "Keep event order and supplied icons. Leave unspecified progress unlabeled. Use plain text for routine progress and reserve emphasis for errors.",

@@ -135,7 +135,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "row-roles-aligned": "Comparable values share an edge",
   "invalid-field-revealed": "Submission reveals and focuses the invalid field",
   "dismissal-guards-draft": "Escape and Close both guard unsaved changes",
-  "focus-indicator-visible": "Tab focus shows a visible ring",
+  "focus-indicator-visible": "Tab focus is visible",
   "pending-action-blocks-repeat": "A pending commit retains its name and blocks repeats",
   "actions-reachable-short-host": "Surface controls remain reachable in a short host",
   "remove-last-filter": "Clearing a filter restores results and retains search",

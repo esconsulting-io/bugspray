@@ -344,6 +344,12 @@ try {
     await page.setContent(`<style>button:focus-visible {outline:none;background:#eee;${treatment}}</style><acorn-popover><button>Recipients</button></acorn-popover>`);
     await check("focus-indicator-visible", { control: page.locator("button") }, treatment ? "fail" : "pass");
   }
+  for (const highlight of [true, false]) {
+    await page.setContent(`<style>button {background:transparent} button:focus-visible {outline:none;${highlight ? "background:#eee" : ""}}
+      button:focus-visible svg {stroke-width:3}</style><div data-acorn-email-thread><button data-acorn-popover-trigger>
+      To Maya <svg width="16" height="16" stroke="black" fill="none"><path d="M2 5L8 11L14 5"/></svg></button></div>`);
+    await check("focus-indicator-visible", { control: page.locator("button") }, highlight ? "fail" : "pass");
+  }
   console.log("Design probes verified in Chromium.");
 } finally {
   await browser.close();
