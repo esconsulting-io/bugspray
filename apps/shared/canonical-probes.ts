@@ -78,10 +78,11 @@ export const canonicalProbes = {
     ]
   },
   "actions-reachable-short-host": {
-    version: 3,
+    version: 4,
     targets: {
-      host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.",
-      controls: "First and last body controls and all enabled header and footer actions, in the host."
+      host: "The panel, drawer or dialog to check. The helper shortens the window; the host's content must then overflow.",
+      controls: "First and last body controls and all enabled header and footer actions, in the host.",
+      height: "Optional short window height in CSS pixels (default 192)."
     },
     expect: [{ observation: "unreachable-control", state: "present", before: false, after: false }]
   },

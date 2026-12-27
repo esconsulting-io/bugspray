@@ -152,10 +152,11 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "actions-reachable-short-host": {
-        readonly version: 3;
+        readonly version: 4;
         readonly targets: {
-            readonly host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.";
+            readonly host: "The panel, drawer or dialog to check. The helper shortens the window; the host's content must then overflow.";
             readonly controls: "First and last body controls and all enabled header and footer actions, in the host.";
+            readonly height: "Optional short window height in CSS pixels (default 192).";
         };
         readonly expect: readonly [{
             readonly observation: "unreachable-control";
@@ -691,6 +692,7 @@ type Targets = {
     "actions-reachable-short-host": {
         host: Locator;
         controls: Locator;
+        height?: number;
     };
     "remove-last-filter": {
         remove: Locator;
