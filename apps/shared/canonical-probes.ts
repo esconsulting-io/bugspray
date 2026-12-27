@@ -234,6 +234,11 @@ export const canonicalProbes = {
       { observation: "unsafe-presentation", state: "present", before: false, after: false }
     ]
   },
+  "timeline-events": {
+    version: 1,
+    targets: { timeline: "Visible Acorn milestones body.", events: "Ordered source titles, explicit status or null and expected Tabler marker names." },
+    expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
+  },
   "artifact-empty-state": {
     version: 1,
     targets: { result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },

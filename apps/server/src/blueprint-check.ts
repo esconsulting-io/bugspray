@@ -179,6 +179,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "query-table": "The query title repeats, SQL has its own action row or a column is hidden or misaligned.",
   "artifact-recovery": "The artifact has a misleading error or retry state.",
   "visual-generation": "Visual generation uses a competing or inaccessible preview.",
+  "timeline-events": "A timeline event has the wrong status, order or marker.",
   "artifact-empty-state": "An empty artifact uses inconsistent framing or content.",
   "uniform-card-edges": "A component has a decorative stripe on one side.",
   "row-roles-aligned": "Values in the same column start or end at different positions.",

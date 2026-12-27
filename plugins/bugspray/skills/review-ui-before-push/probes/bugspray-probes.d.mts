@@ -489,6 +489,19 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "timeline-events": {
+        readonly version: 1;
+        readonly targets: {
+            readonly timeline: "Visible Acorn milestones body.";
+            readonly events: "Ordered source titles, explicit status or null and expected Tabler marker names.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-event";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-empty-state": {
         readonly version: 1;
         readonly targets: {
@@ -786,6 +799,14 @@ type Targets = {
     };
     "visual-generation": {
         artifact: Locator;
+    };
+    "timeline-events": {
+        timeline: Locator;
+        events: readonly {
+            title: string;
+            status: string | null;
+            icon: string;
+        }[];
     };
     "artifact-empty-state": {
         result: Locator;

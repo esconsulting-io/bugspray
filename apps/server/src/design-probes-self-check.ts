@@ -22,6 +22,16 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const timeline = find("timeline");
+  const events = [{ title: "Call", status: null, icon: "phone" }];
+  await page.setContent(`<ol id="timeline"><li data-acorn-milestone-row><span data-acorn-milestone-marker>
+    <svg data-acorn-icon="phone"></svg></span><h3>Call</h3><span data-acorn-milestone-state>Completed</span></li></ol>`);
+  await check("timeline-events", { timeline, events }, "fail");
+  await timeline.locator("[data-acorn-milestone-state]").evaluate(el => el.textContent = "");
+  await check("timeline-events", { timeline, events }, "pass");
+  await timeline.locator("svg").evaluate(el => el.remove());
+  await check("timeline-events", { timeline, events }, "fail");
+
   const panel = { tabs: find("tabs"), content: find("first") };
   await page.setContent('<div id="tabs" style="--acorn-space-md:1rem">Overview</div><div id="first">Description</div>');
   await check("tab-content-gap", panel, "fail");

@@ -230,6 +230,11 @@ export const canonicalProbes = {
             { observation: "unsafe-presentation", state: "present", before: false, after: false }
         ]
     },
+    "timeline-events": {
+        version: 1,
+        targets: { timeline: "Visible Acorn milestones body.", events: "Ordered source titles, explicit status or null and expected Tabler marker names." },
+        expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
+    },
     "artifact-empty-state": {
         version: 1,
         targets: { result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
@@ -1074,6 +1079,25 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 { observation: "conflicting-loader", locator: artifact, measure: async () => issues?.conflict ?? null },
                 { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
             ]);
+        },
+        async "timeline-events"({ timeline, events }) {
+            let mismatch = false;
+            await step("timeline-events", "Compare ordered event markers and status with the source", async () => {
+                mismatch = await timeline.evaluate((root, expected) => {
+                    if (!root.checkVisibility() || !expected.length)
+                        return null;
+                    const rows = Array.from(root.querySelectorAll("[data-acorn-milestone-row]"));
+                    return rows.length !== expected.length || rows.some((row, index) => {
+                        const event = expected[index];
+                        const state = row.querySelector("[data-acorn-milestone-state]");
+                        const icons = row.querySelectorAll("[data-acorn-milestone-marker] svg");
+                        return row.querySelector("h3")?.textContent !== event.title ||
+                            (state?.textContent?.trim().toLowerCase() || null) !== event.status ||
+                            (event.status !== null && (!state?.checkVisibility() || state.getBoundingClientRect().width <= 1)) ||
+                            icons.length !== 1 || !icons[0].checkVisibility() || icons[0].getAttribute("data-acorn-icon") !== event.icon;
+                    });
+                }, events, { timeout: 1000 }).catch(() => null);
+            }, [{ observation: "incorrect-event", locator: timeline, measure: async () => mismatch }]);
         },
         async "artifact-empty-state"({ result, framed }) {
             let mismatch = false;

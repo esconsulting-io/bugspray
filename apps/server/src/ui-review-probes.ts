@@ -197,6 +197,7 @@ type Targets = {
   "artifact-action": { artifact: Locator; control: Locator; run: () => Promise<void> };
   "artifact-refresh": { artifact: Locator; content: Locator; refresh: () => Promise<void> };
   "visual-generation": { artifact: Locator };
+  "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
   "artifact-empty-state": { result: Locator; framed: boolean };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
@@ -813,6 +814,24 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         { observation: "conflicting-loader", locator: artifact, measure: async () => issues?.conflict ?? null },
         { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
       ]);
+    },
+    async "timeline-events"({ timeline, events }) {
+      let mismatch: boolean | null = false;
+      await step("timeline-events", "Compare ordered event markers and status with the source", async () => {
+        mismatch = await timeline.evaluate((root, expected) => {
+          if (!root.checkVisibility() || !expected.length) return null;
+          const rows = Array.from(root.querySelectorAll("[data-acorn-milestone-row]"));
+          return rows.length !== expected.length || rows.some((row, index) => {
+            const event = expected[index]!;
+            const state = row.querySelector("[data-acorn-milestone-state]");
+            const icons = row.querySelectorAll("[data-acorn-milestone-marker] svg");
+            return row.querySelector("h3")?.textContent !== event.title ||
+              (state?.textContent?.trim().toLowerCase() || null) !== event.status ||
+              (event.status !== null && (!state?.checkVisibility() || state.getBoundingClientRect().width <= 1)) ||
+              icons.length !== 1 || !icons[0]!.checkVisibility() || icons[0]!.getAttribute("data-acorn-icon") !== event.icon;
+          });
+        }, events, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "incorrect-event", locator: timeline, measure: async () => mismatch }]);
     },
     async "artifact-empty-state"({ result, framed }) {
       let mismatch: boolean | null = false;
