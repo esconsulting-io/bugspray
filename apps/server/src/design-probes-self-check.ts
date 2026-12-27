@@ -22,6 +22,15 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const divider = { chat: find("chat"), artifact: find("sidebar") };
+  await page.setContent('<main style="display:flex;height:300px;gap:1px"><div style="flex:1;display:flex"><section id="chat" style="flex:1"></section></div><aside id="sidebar" style="width:45%"></aside></main>');
+  await check("artifact-divider", divider, "pass");
+  await divider.artifact.evaluate(node => node.style.width = "75%");
+  await divider.chat.evaluate(node => node.parentElement!.style.cssText += ";padding:8px;border:1px solid;border-radius:8px");
+  await check("artifact-divider", divider, "fail");
+  await divider.chat.evaluate(node => node.parentElement!.style.cssText = "flex:1;display:flex");
+  await check("artifact-divider", divider, "pass");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');

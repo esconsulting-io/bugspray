@@ -230,6 +230,11 @@ export const canonicalProbes = {
             { observation: "unsafe-presentation", state: "present", before: false, after: false }
         ]
     },
+    "artifact-divider": {
+        version: 1,
+        targets: { chat: "Visible conversation panel inside the inbox.", artifact: "Adjacent visible artifact sidebar." },
+        expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
+    },
     "artifact-controls": {
         version: 1,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
@@ -1089,6 +1094,19 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 { observation: "conflicting-loader", locator: artifact, measure: async () => issues?.conflict ?? null },
                 { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
             ]);
+        },
+        async "artifact-divider"({ chat, artifact }) {
+            let framed = false;
+            await step("artifact-divider", "Measure the divider and alignment of the visible panels", async () => {
+                const [a, b] = await Promise.all([chat.boundingBox(), artifact.boundingBox()]);
+                if (!a || !b) {
+                    framed = null;
+                    return;
+                }
+                const gap = Math.max(b.x - a.x - a.width, a.x - b.x - b.width);
+                framed = Math.abs(gap - 1) > 0.5 || Math.abs(a.y - b.y) > 0.5 ||
+                    Math.abs(a.y + a.height - b.y - b.height) > 0.5;
+            }, [{ observation: "extra-frame", locator: chat, measure: async () => framed }]);
         },
         async "artifact-controls"(targets) {
             const { artifact, expand, placement } = targets;

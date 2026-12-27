@@ -489,6 +489,19 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "artifact-divider": {
+        readonly version: 1;
+        readonly targets: {
+            readonly chat: "Visible conversation panel inside the inbox.";
+            readonly artifact: "Adjacent visible artifact sidebar.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "extra-frame";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-controls": {
         readonly version: 1;
         readonly targets: {
@@ -827,6 +840,10 @@ type Targets = {
         refresh: () => Promise<void>;
     };
     "visual-generation": {
+        artifact: Locator;
+    };
+    "artifact-divider": {
+        chat: Locator;
         artifact: Locator;
     };
     "artifact-controls": {

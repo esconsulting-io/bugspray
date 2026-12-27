@@ -234,6 +234,11 @@ export const canonicalProbes = {
       { observation: "unsafe-presentation", state: "present", before: false, after: false }
     ]
   },
+  "artifact-divider": {
+    version: 1,
+    targets: { chat: "Visible conversation panel inside the inbox.", artifact: "Adjacent visible artifact sidebar." },
+    expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
+  },
   "artifact-controls": {
     version: 1,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
