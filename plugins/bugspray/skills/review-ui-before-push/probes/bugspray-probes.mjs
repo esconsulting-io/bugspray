@@ -236,8 +236,8 @@ export const canonicalProbes = {
         expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
     },
     "artifact-transcript": {
-        version: 1,
-        targets: { artifact: "Visible thread reader.", messages: "Ordered supplied rows with title, optional date and description." },
+        version: 2,
+        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
@@ -1146,17 +1146,37 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 mismatch = await artifact.evaluate((root, supplied) => {
                     if (!root.getClientRects().length || !supplied.length)
                         return null;
-                    const rows = root.querySelectorAll("ol > li");
-                    return rows.length !== supplied.length || supplied.some((message, index) => {
-                        const row = rows[index];
+                    const visible = (node) => !!node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+                    const rows = (root.matches("ol") ? root : root.querySelector("ol"))?.children;
+                    function missing(container, message) {
+                        const row = container.querySelector(":scope > article") ?? container;
                         function matches(selector, value) {
                             const field = row.querySelector(selector);
-                            return field?.textContent === value && field.getClientRects().length > 0 && getComputedStyle(field).visibility === "visible";
+                            return field?.textContent === value && visible(field);
                         }
-                        return !matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
-                            (!!message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
-                            (!!message.description && !matches('acorn-text:not([tone="secondary"])', message.description));
-                    });
+                        if (!matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
+                            (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
+                            (message.description && !matches('acorn-text:not([tone="secondary"])', message.description)))
+                            return true;
+                        const files = Array.from(row.querySelectorAll('acorn-file-thumbnail[presentation="compact"]')).filter(visible);
+                        if (message.attachments?.some((file, i) => !files[i]?.textContent?.includes(file.name)))
+                            return true;
+                        const badges = Array.from(row.querySelectorAll("acorn-badge")).filter(visible);
+                        if (message.reactions?.some(r => !badges.some(b => b.getAttribute("aria-label") === r.name + ": " + (r.count ?? 1))))
+                            return true;
+                        if (!message.replies?.length)
+                            return false;
+                        const button = row.querySelector("button[aria-controls][aria-expanded]");
+                        const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls"));
+                        if (!button || !visible(button) || !pane || !container.contains(pane))
+                            return true;
+                        if (button.getAttribute("aria-expanded") === "false")
+                            return visible(pane);
+                        const replies = Array.from(pane.querySelectorAll("article")).filter(visible);
+                        return !visible(pane) || replies.length !== message.replies.length ||
+                            message.replies.some((reply, i) => missing(replies[i], reply));
+                    }
+                    return !rows || rows.length !== supplied.length || supplied.some((message, index) => missing(rows[index], message));
                 }, messages, { timeout: 1000 }).catch(() => null);
             }, [{ observation: "unclear-message", locator: artifact, measure: async () => mismatch }]);
         },

@@ -79,7 +79,7 @@ const probeFailures: Record<string, string> = {
   "visual-generation.conflicting-loader": "Use one Acorn visual generation cover with one short status and no competing placeholder.",
   "visual-generation.unsafe-presentation": "Keep the status centered within the visible preview and disable animation for reduced motion.",
   "artifact-divider.extra-frame": "The conversation is inset or separated from the artifact by more than a single divider.",
-  "artifact-transcript.unclear-message": "A supplied message is missing, out of order or lacks distinct sender, timestamp and body styles.",
+  "artifact-transcript.unclear-message": "Check message order, sender, timestamp, body, compact attachments, reactions and reply disclosure against the supplied transcript.",
   "email-thread.unclear-email": "Check for bulk expand controls, sender contrast, compressed recipient chevrons and repeated preview filenames.",
   "artifact-controls.incorrect-controls": "The inline actions have incorrect visibility or the sidebar uses the wrong expansion icon.",
   "artifact-expansion.wrong-size": "The expand control is missing or the expanded artifact has the wrong dimensions.",

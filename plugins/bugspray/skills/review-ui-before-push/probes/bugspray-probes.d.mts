@@ -503,10 +503,10 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-transcript": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly artifact: "Visible thread reader.";
-            readonly messages: "Ordered supplied rows with title, optional date and description.";
+            readonly messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views.";
         };
         readonly expect: readonly [{
             readonly observation: "unclear-message";
@@ -734,6 +734,19 @@ export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
  */
 export declare function readVisibleText(locator: Locator): Promise<string | undefined>;
 export declare function measureState(locator: Locator, state: MeasuredState): Promise<boolean | null>;
+type TranscriptMessage = {
+    title: string;
+    date?: string;
+    description?: string;
+    attachments?: readonly {
+        name: string;
+    }[];
+    reactions?: readonly {
+        name: string;
+        count?: number;
+    }[];
+    replies?: readonly TranscriptMessage[];
+};
 type Targets = {
     "return-preserves-context": {
         launcher: Locator;
@@ -874,11 +887,7 @@ type Targets = {
     };
     "artifact-transcript": {
         artifact: Locator;
-        messages: readonly {
-            title: string;
-            date?: string;
-            description?: string;
-        }[];
+        messages: readonly TranscriptMessage[];
     };
     "email-thread": {
         thread: Locator;

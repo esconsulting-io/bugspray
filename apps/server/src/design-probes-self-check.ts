@@ -36,6 +36,20 @@ try {
   await check("artifact-transcript", transcript, "fail");
   await transcript.artifact.locator("li").first().evaluate(el => el.innerHTML = '<acorn-heading><h3>Jo</h3></acorn-heading><acorn-text tone="secondary">Today</acorn-text><acorn-text>Ready?</acorn-text>');
   await check("artifact-transcript", transcript, "pass");
+  const rich = { ...transcript, messages: [{ ...transcript.messages[0]!, reactions: [{ name: "Seen", count: 2 }],
+    attachments: [{ name: "Quote.pdf" }], replies: [{ title: "Kim", description: "Sent" }] }, transcript.messages[1]!] };
+  await check("artifact-transcript", rich, "fail");
+  await transcript.artifact.locator("li").first().evaluate(el => el.insertAdjacentHTML("beforeend",
+    '<acorn-badge aria-label="Seen: 2">👀 2</acorn-badge><acorn-file-thumbnail presentation="compact">Quote.pdf</acorn-file-thumbnail>' +
+    '<button aria-controls="reply" aria-expanded="false">View 1 reply</button><div hidden id="reply"></div>'));
+  await check("artifact-transcript", rich, "pass");
+  await transcript.artifact.locator("button").evaluate(el => el.setAttribute("aria-expanded", "true"));
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("#reply").evaluate(el => {
+    el.removeAttribute("hidden");
+    el.innerHTML = "<article><acorn-heading><h3>Kim</h3></acorn-heading><acorn-text>Sent</acorn-text></article>";
+  });
+  await check("artifact-transcript", rich, "pass");
   await check("artifact-transcript", { ...transcript, messages: [...transcript.messages].reverse() }, "fail");
 
   const email = { thread: find("email") };
