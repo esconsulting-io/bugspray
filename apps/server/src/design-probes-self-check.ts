@@ -22,6 +22,16 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const expansion = { opener: find("expand"), surface: find("surface") };
+  await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.opener.evaluate(button => button.removeAttribute("hidden"));
+  await check("artifact-expansion", expansion, "pass");
+  for (const width of [980, 1050]) {
+    await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
+    await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");
+  }
+
   const timeline = find("timeline");
   const events = [{ title: "Call", status: null, icon: "phone" }];
   await page.setContent(`<ol id="timeline"><li data-acorn-milestone-row><span data-acorn-milestone-marker>

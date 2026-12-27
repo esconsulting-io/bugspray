@@ -489,6 +489,20 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "artifact-expansion": {
+        readonly version: 1;
+        readonly targets: {
+            readonly opener: "The ready artifact's expand button.";
+            readonly surface: "The fullscreen dialog or sidebar panel.";
+            readonly split: "For sidebar expansion only, the containing split layout.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "wrong-size";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "timeline-events": {
         readonly version: 2;
         readonly targets: {
@@ -799,6 +813,11 @@ type Targets = {
     };
     "visual-generation": {
         artifact: Locator;
+    };
+    "artifact-expansion": {
+        opener: Locator;
+        surface: Locator;
+        split?: Locator;
     };
     "timeline-events": {
         timeline: Locator;

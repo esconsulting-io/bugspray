@@ -230,6 +230,11 @@ export const canonicalProbes = {
             { observation: "unsafe-presentation", state: "present", before: false, after: false }
         ]
     },
+    "artifact-expansion": {
+        version: 1,
+        targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
+        expect: [{ observation: "wrong-size", state: "present", before: false, after: false }]
+    },
     "timeline-events": {
         version: 2,
         targets: { timeline: "Visible Acorn milestones body.", events: "Ordered source titles, explicit status or null and expected Tabler marker names." },
@@ -1079,6 +1084,31 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 { observation: "conflicting-loader", locator: artifact, measure: async () => issues?.conflict ?? null },
                 { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
             ]);
+        },
+        async "artifact-expansion"({ opener, surface, split }) {
+            let launched;
+            await step("artifact-expansion", "Expand the artifact and check its bounds", async () => {
+                launched = await opener.isVisible() && await opener.isEnabled();
+                if (launched)
+                    await opener.click({ timeout: 1500 });
+            }, [{ observation: "wrong-size", locator: surface, measure: async () => {
+                        if (launched === undefined)
+                            return false;
+                        if (!launched || !await surface.isVisible())
+                            return true;
+                        const box = await surface.boundingBox();
+                        if (!box)
+                            return true;
+                        if (split) {
+                            const layout = await split.boundingBox();
+                            if (!layout)
+                                return null;
+                            const available = layout.width - 1;
+                            return Math.abs(box.width - Math.min(available * 0.75, available - 320)) > 1;
+                        }
+                        const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+                        return Math.max(Math.abs(box.x), Math.abs(box.y), Math.abs(box.width - viewport.width), Math.abs(box.height - viewport.height)) > 1;
+                    } }]);
         },
         async "timeline-events"({ timeline, events }) {
             let mismatch = false;

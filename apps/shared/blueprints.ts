@@ -124,6 +124,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "query-table": "Query panels show one title and aligned columns",
   "artifact-recovery": "Artifact failures have one local recovery path",
   "visual-generation": "Visual generation uses one accessible Acorn preview",
+  "artifact-expansion": "Expand inline artifacts to fullscreen and sidebars to three quarters",
   "timeline-events": "Timeline events retain their supplied status and marker",
   "artifact-empty-state": "Empty artifacts use the shared empty state with one frame",
   "uniform-card-edges": "No component has a decorative side stripe in any state",
