@@ -60,8 +60,8 @@ export const canonicalProbes = {
     ]
   },
   "focus-indicator-visible": {
-    version: 1,
-    targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only." },
+    version: 4,
+    targets: { control: "One initially unfocused keyboard stop.", ring: "Control or its visible focus wrapper. Check Acorn for a changed background without focus outlines, shadows or underlines. Keep Email Thread recipients transparent and change the chevron weight instead. Respect forced colors." },
     expect: [{ observation: "focus-indicator", state: "visible", before: false, after: true }]
   },
   "pending-action-blocks-repeat": {
@@ -223,7 +223,7 @@ export const canonicalProbes = {
     expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
   },
   "artifact-recovery": {
-    version: 1,
+    version: 2,
     targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },
@@ -235,13 +235,43 @@ export const canonicalProbes = {
       { observation: "unsafe-presentation", state: "present", before: false, after: false }
     ]
   },
-  "artifact-empty-state": {
+  "artifact-divider": {
     version: 1,
-    targets: { result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
+    targets: { chat: "Visible conversation panel inside the inbox.", artifact: "Adjacent visible artifact sidebar." },
+    expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
+  },
+  "artifact-transcript": {
+    version: 7,
+    targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message. Supply attachment mimeType to check automatic photos and compact documents, or expanded for intentional toggles. Check matching row backgrounds and independent scrolling." },
+    expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
+  },
+  "email-thread": {
+    version: 3,
+    targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
+    expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
+  },
+  "artifact-controls": {
+    version: 1,
+    targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
+    expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
+  },
+  "artifact-expansion": {
+    version: 2,
+    targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
+    expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
+  },
+  "timeline-events": {
+    version: 2,
+    targets: { timeline: "Visible Acorn milestones body.", events: "Ordered source titles, explicit status or null and expected Tabler marker names." },
+    expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
+  },
+  "artifact-empty-state": {
+    version: 2,
+    targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },
   "uniform-card-edges": {
-    version: 2,
+    version: 3,
     targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },
     expect: [{ observation: "accent-edge", state: "present", before: false, after: false }]
   },
