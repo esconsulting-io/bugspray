@@ -4,7 +4,7 @@ import type { RuleFieldChange, RuleSetRepository } from "../../shared/design-rul
 import { CatalogError } from "./catalog-common.js";
 import type { CatalogRow } from "./catalog-store.js";
 
-export const maxRulesPerSet = 200;
+export { maxRulesPerSet } from "../../shared/design-rules.js";
 
 /** Like parseCatalog, but field errors are keyed by the full dotted path (`judge.criterion`, `rules.3.id`). */
 export function parseDesignRules<T>(schema: z.ZodType<T>, value: unknown, prefix = ""): T {

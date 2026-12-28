@@ -145,6 +145,11 @@ assert(!designRuleManifestSchema.safeParse({ version: 1, owner: "acorn-ui", rule
 assert(!designRuleManifestSchema.safeParse({ version: 1, owner: "acorn-ui", rules: [
   { id: "layout/x", summary: "S.", source: "../a.md", priority: "P2", enforcement: "agent", agent: { check: "C." } }] }).success);
 
+// The Acorn manifest grew beyond 200 rules. Preserve the last rule and the input bounded.
+const catalog = Array.from({ length: 226 }, (_, index) => ({ ...lenient.rules[0], id: `layout/item-${index}` }));
+assert.equal(designRuleManifestSchema.parse({ ...lenient, rules: catalog.slice(0, 225) }).rules.at(-1)?.id, "layout/item-224");
+assert(!designRuleManifestSchema.safeParse({ ...lenient, rules: catalog }).success);
+
 // Canonical probe evaluation: only helper-stamped observations count.
 const destructive = uiReviewFixtureManifest.rules.find(rule => rule.id === "workflows/irreversible-action-requires-confirmation") as Extract<DesignRule, { enforcement: "probe" }>;
 const stamp = { id: "destructive-opens-confirmation", version: 1 };

@@ -218,9 +218,14 @@ export const canonicalProbes = {
         targets: { artifact: "Whole query panel with title and populated results.", columns: "Number of fields returned by the query." },
         expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
     },
+    "report-navigation": {
+        version: 1,
+        targets: { report: "Visible standalone report.", headings: "Expected nonempty section labels in order.", citations: "Number of visible inline citations.", sources: "Number of distinct web destinations." },
+        expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
+    },
     "artifact-recovery": {
-        version: 2,
-        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+        version: 3,
+        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
         expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
     },
     "visual-generation": {
@@ -246,14 +251,19 @@ export const canonicalProbes = {
         targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
         expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
     },
-    "artifact-controls": {
+    "saved-file": {
         version: 1,
+        targets: { artifact: "Complete Saved File surface including its header.", state: "Expected document state, such as loading or ready." },
+        expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
+    },
+    "artifact-controls": {
+        version: 3,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 2,
-        targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
+        version: 4,
+        targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
     "timeline-events": {
@@ -265,6 +275,21 @@ export const canonicalProbes = {
         version: 2,
         targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
         expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
+    },
+    "inline-sparkline": {
+        version: 1,
+        targets: { trend: "One visible inline sparkline wrapper in a sentence." },
+        expect: [{ observation: "extra-content-or-controls", state: "present", before: false, after: false }]
+    },
+    "citation-reader": {
+        version: 1,
+        targets: { reader: "Visible citation panel containing the title and loaded passage." },
+        expect: [{ observation: "invalid-passage", state: "present", before: false, after: false }]
+    },
+    "inline-citation": {
+        version: 2,
+        targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
+        expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
     },
     "uniform-card-edges": {
         version: 3,
@@ -496,6 +521,20 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             });
         }
     }
+    // Disabled ghost buttons can acquire a visible frame despite sharing the same variant.
+    const framedIcon = (buttons) => buttons.evaluateAll(nodes => {
+        if (matchMedia("(forced-colors: active)").matches)
+            return false;
+        return nodes.some(node => {
+            if (!node.checkVisibility())
+                return false;
+            const css = getComputedStyle(node);
+            const clear = (color) => color === "transparent" || color === "rgba(0, 0, 0, 0)";
+            return ["top", "right", "bottom", "left"].some(side => parseFloat(css.getPropertyValue("border-" + side + "-width")) > 0 &&
+                !clear(css.getPropertyValue("border-" + side + "-color"))) ||
+                (node.matches(":disabled,[aria-disabled=true]") && !clear(css.backgroundColor));
+        });
+    });
     async function clickNoninteractive(cell) {
         // Find a point in the cell whose hit target is not inside a link or control.
         return cell.evaluate((element, selector) => {
@@ -1065,24 +1104,68 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     }
                 }]);
         },
-        async "artifact-recovery"({ artifact, retryable }) {
+        async "report-navigation"({ report, headings, citations, sources }) {
+            let broken = null;
+            const trigger = report.getByRole("button", { name: "Table of contents", exact: true });
+            const check = async () => {
+                if (!await report.isVisible())
+                    return;
+                const labels = await report.locator("acorn-source-citation[data-acorn-inline-citation]:visible").allInnerTexts();
+                const links = await report.locator("[data-report-sources] a").evaluateAll(nodes => nodes.map(node => node.href));
+                broken = labels.length !== citations || labels.some(label => !label.trim()) ||
+                    links.length !== sources || new Set(links).size !== sources;
+                const expected = sources ? [...headings, "Sources"] : headings;
+                if (expected.length < 2) {
+                    broken ||= await trigger.isVisible();
+                    return;
+                }
+                if (await trigger.count() !== 1 || !await trigger.isVisible() || !await trigger.isEnabled()) {
+                    broken = true;
+                    return;
+                }
+                await trigger.press("Enter");
+                const entries = report.page().getByRole("menuitem");
+                await entries.first().waitFor({ state: "visible", timeout: 1200 }).catch(() => { });
+                const actual = await entries.allInnerTexts();
+                broken ||= actual.length !== expected.length || actual.some((name, i) => name.trim() !== expected[i]);
+                await report.page().keyboard.press("Escape");
+            };
+            await step("report-navigation", "Open the contents with Enter and check citation destinations", check, [{
+                    observation: "broken-report", locator: report,
+                    measure: async () => await report.isVisible() ? broken ?? false : null
+                }]);
+        },
+        async "artifact-recovery"({ artifact, retryable, recovered, retained }) {
             let inspected = false;
-            await step("artifact-recovery", "Inspect failed artifact read", async () => { inspected = true; }, [{
+            let invalid = false;
+            const alert = artifact.locator("acorn-inline-alert:visible");
+            const retry = alert.getByRole("button", { name: /^(try again|retry)($| )/i });
+            const check = async () => {
+                if (!await artifact.isVisible())
+                    return;
+                inspected = true;
+                const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+                const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+                invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
+                    await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
+                    await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
+                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+                    (!!retained && !await retained.isVisible());
+                if (invalid || !recovered)
+                    return;
+                if (!retryable || await recovered.isVisible()) {
+                    invalid = true;
+                    return;
+                }
+                await retry.press("Enter");
+                await recovered.waitFor({ state: "visible", timeout: 5000 }).catch(() => { invalid = true; });
+            };
+            await step("artifact-recovery", recovered ? "Retry the failed artifact and verify recovery" : "Inspect failed artifact", check, [{
                     observation: "bad-recovery", locator: artifact,
                     measure: async () => {
                         if (!inspected)
-                            return false;
-                        if (!await artifact.isVisible())
-                            return null;
-                        const alert = artifact.locator("acorn-inline-alert:visible");
-                        const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
-                        const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
-                        if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim())
-                            return true;
-                        const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
-                        return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
-                            await retry.count() !== Number(retryable) ||
-                            (retryable && (!await retry.isEnabled() || await alert.getByRole("button").and(retry).count() !== 1));
+                            return await artifact.isVisible() ? false : null;
+                        return invalid || (!!recovered && (!await recovered.isVisible() || await alert.count() !== 0));
                     }
                 }]);
         },
@@ -1324,11 +1407,77 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 }, undefined, { timeout: 1000 }).catch(() => null);
             }, [{ observation: "unclear-email", locator: thread, measure: async () => mismatch }]);
         },
+        async "saved-file"({ artifact, state }) {
+            let inspected = false;
+            await step("saved-file", "Inspect file header, preview and feedback", async () => { inspected = true; }, [{
+                    observation: "inconsistent-reader", locator: artifact,
+                    measure: async () => !inspected ? false : await framedIcon(artifact.locator('button[aria-label="Download file"],button[aria-label^="Expand "],button[aria-label="Collapse artifact panel"]')) || artifact.evaluate((root, expected) => {
+                        const reader = root.querySelector("[data-document-reader]");
+                        if (!reader || !reader.checkVisibility())
+                            return null;
+                        if (reader.getAttribute("data-state") !== expected)
+                            return true;
+                        const visible = (selector) => Array.from(reader.querySelectorAll(selector)).filter(el => el.checkVisibility());
+                        if (expected === "loading") {
+                            const [status] = visible('[role=status]');
+                            const spinner = status?.querySelector("acorn-loading-indicator");
+                            if (!status || !spinner?.checkVisibility() || status.querySelector("h1,h2,h3,strong"))
+                                return true;
+                            const css = getComputedStyle(status);
+                            return Number(css.fontWeight) > 500 || status.getBoundingClientRect().height > Math.max(spinner.getBoundingClientRect().height, parseFloat(css.lineHeight) || 24) + 4;
+                        }
+                        if (expected === "error" || expected === "unavailable") {
+                            const [alert] = visible("acorn-inline-alert");
+                            return !alert || !!alert.querySelector("h1,h2,h3,strong") ||
+                                (expected === "error" && (!alert.matches('[actions-layout="inline"]') || !alert.querySelector('acorn-button[variant="secondary"] button')));
+                        }
+                        if (expected === "empty")
+                            return visible("acorn-empty-state").length !== 1;
+                        if (visible("[data-acorn-pdf-reader]").length) {
+                            const bar = root.querySelector("[data-acorn-pdf-toolbar]");
+                            if (!bar?.checkVisibility() || visible("[data-acorn-pdf-reader] > acorn-disclosure").length)
+                                return true;
+                            const title = root.querySelector("[data-acorn-dialog-title]");
+                            if (title && title.scrollWidth > title.clientWidth + 1 && title.clientWidth < Math.min(160, root.clientWidth / 3))
+                                return true;
+                            if (bar.querySelector("[data-acorn-pdf-jump][hidden]")?.checkVisibility())
+                                return true;
+                            if (root.matches("acorn-panel,[role=dialog]") && !bar.closest('[slot="header"],[slot="heading"]'))
+                                return true;
+                        }
+                        const downloads = Array.from(root.querySelectorAll('button[aria-label="Download file"]')).filter(button => button.checkVisibility());
+                        if (downloads.length !== 1 || downloads[0].matches(":disabled"))
+                            return true;
+                        const box = root.getBoundingClientRect(), action = downloads[0].getBoundingClientRect();
+                        if (action.right > box.right + 1 || box.right - action.right > 128 || action.top - box.top > 40)
+                            return true;
+                        const [title] = visible("[data-document-identity]");
+                        // The panel has a separate header and divider. Inline navigation can wrap before the title.
+                        const inline = root.matches("[data-acorn-chat-inline-media]");
+                        const [toolbar] = visible("[data-acorn-pdf-toolbar]");
+                        if (title && inline && title.getBoundingClientRect().top - (toolbar ?? downloads[0]).getBoundingClientRect().bottom > 16)
+                            return true;
+                        const [pager] = visible("[data-acorn-pdf-navigation]");
+                        if (pager && inline) {
+                            const nav = pager.getBoundingClientRect();
+                            if (nav.right > action.left || Math.abs(nav.top + nav.height / 2 - action.top - action.height / 2) > 4)
+                                return true;
+                        }
+                        if (visible("button").some(button => button.textContent?.trim() === "Show all columns"))
+                            return true;
+                        return visible("acorn-table").some(table => table.scrollWidth > table.clientWidth + 1 && !table.hasAttribute("data-acorn-table-scroll-fades"));
+                    }, state)
+                }]);
+        },
         async "artifact-controls"(targets) {
             const { artifact, expand, placement } = targets;
             const painted = (control) => control.evaluateAll(nodes => nodes.length === 1 && nodes[0].checkVisibility({ opacityProperty: true, visibilityProperty: true }));
             let incorrect = false;
             await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+                if (await framedIcon(expand) || (targets.placement === "inline" && await framedIcon(targets.download))) {
+                    incorrect = true;
+                    return;
+                }
                 if (targets.placement !== "inline") {
                     const icon = placement === "sidebar" ? "layout-sidebar-right-expand" : "layout-sidebar-right-collapse";
                     incorrect = !await painted(expand) || !await painted(expand.locator('[data-acorn-icon="' + icon + '"]'));
@@ -1344,14 +1493,25 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 if (hover)
                     await artifact.hover({ timeout: 1500 });
                 incorrect ||= !await painted(expand) || !await painted(download);
+                if (incorrect)
+                    return;
+                const [a, b] = await Promise.all([expand.boundingBox(), download.boundingBox()]);
+                // Separate action rows and opposite corners can both pass a visibility check.
+                incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
+                    Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16;
             }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
         },
-        async "artifact-expansion"({ opener, surface, split }) {
+        async "artifact-expansion"({ opener, surface, split, navigation }) {
             let launched;
             await step("artifact-expansion", "Expand the artifact and check its bounds and title", async () => {
                 launched = await opener.isVisible() && await opener.isEnabled();
-                if (launched)
-                    await opener.click({ timeout: 1500 });
+                if (!launched)
+                    return;
+                await opener.click({ timeout: 1500 });
+                if (navigation) {
+                    await navigation.trigger.click({ timeout: 1500 });
+                    await navigation.destination.click({ timeout: 1500 });
+                }
             }, [{ observation: "wrong-size", locator: surface, measure: async () => {
                         if (launched === undefined)
                             return false;
@@ -1359,6 +1519,17 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return true;
                         const box = await surface.boundingBox();
                         if (!box)
+                            return true;
+                        const missingTrend = await surface.evaluate(root => {
+                            const frame = root.querySelector('[data-acorn-structured-block]:only-child > [data-acorn-structured-display] > [data-acorn-structured-chart-frame][data-presentation="sparkline"]');
+                            if (!frame || frame.closest("[data-acorn-report-region]"))
+                                return false;
+                            const chart = frame.querySelector("acorn-chart");
+                            const line = chart?.shadowRoot?.querySelector("path[stroke]:not(.domain)");
+                            return !chart || chart.clientWidth + 1 < frame.parentElement.clientWidth ||
+                                !line?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !line.getBoundingClientRect().width;
+                        });
+                        if (missingTrend)
                             return true;
                         if (split) {
                             const layout = await split.boundingBox();
@@ -1374,7 +1545,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return false;
                         return surface.evaluate(root => {
                             const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading"))
+                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
                                 .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
                         });
                     } }]);
@@ -1448,6 +1619,83 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     return false;
                 }, { insideFrame: framed, label }, { timeout: 1000 }).catch(() => null);
             }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
+        },
+        async "inline-sparkline"({ trend }) {
+            let mismatch = false;
+            await step("inline-sparkline", "Check that the inline sparkline has no visible text or controls", async () => {
+                mismatch = await trend.evaluate(el => {
+                    const bounds = el.getBoundingClientRect();
+                    if (!bounds.width || !bounds.height)
+                        return null;
+                    const chart = el.querySelector(":scope > acorn-chart");
+                    return Math.abs(bounds.width - 44) > 0.5 || Math.abs(bounds.height - 14) > 0.5
+                        || !el.getAttribute("aria-label")?.trim() || el.children.length !== 1 || !!el.textContent?.trim()
+                        || !chart?.hasAttribute("inert") || getComputedStyle(el).pointerEvents !== "none"
+                        || el.hasAttribute("tabindex") || !!el.closest("button,a,[role=button],[title],acorn-source-citation");
+                }, undefined, { timeout: 1000 }).catch(() => null);
+            }, [{ observation: "extra-content-or-controls", locator: trend, measure: async () => mismatch }]);
+        },
+        async "citation-reader"({ reader }) {
+            let invalid = false;
+            await step("citation-reader", "Inspect the loaded source title and passage", async () => {
+                invalid = await reader.evaluate(panel => {
+                    const title = panel.querySelector("h1,h2,h3,[role=heading]")?.textContent?.trim();
+                    const text = Array.from(panel.querySelectorAll("[data-acorn-structured-text],pre")).find(node => node.getBoundingClientRect().width);
+                    if (!title || !text)
+                        return null;
+                    const titles = Array.from(panel.querySelectorAll("*")).filter(node => node.getBoundingClientRect().width && Array.from(node.childNodes).some(child => child.nodeType === 3 && child.textContent?.trim() === title));
+                    return titles.length > 1 || text.scrollWidth > text.clientWidth + 1;
+                }, undefined, { timeout: 1000 }).catch(() => null);
+            }, [{ observation: "invalid-passage", locator: reader, measure: async () => invalid }]);
+        },
+        async "inline-citation"({ citations, fileTypes }) {
+            let mismatch = false;
+            await step("inline-citation", "Compare inline source labels with their surrounding text", async () => {
+                mismatch = await citations.evaluateAll((nodes, formats) => {
+                    if (!nodes.length || (formats && nodes.length !== formats.length))
+                        return null;
+                    for (const [index, host] of nodes.entries()) {
+                        const trigger = host.querySelector("[data-acorn-source-trigger]");
+                        const label = trigger?.querySelector("[data-acorn-resource-reference-label]");
+                        if (!host.parentElement || !trigger || !label || !label.getBoundingClientRect().width)
+                            return null;
+                        if (formats && !host.hasAttribute("hide-icons")) {
+                            for (const owner of [trigger, host.querySelector("[data-acorn-source-header]")]) {
+                                const icon = owner?.querySelector("acorn-file-type");
+                                if ((icon?.getAttribute("type") ?? null) !== formats[index])
+                                    return true;
+                                if (icon && owner === trigger && !icon.getBoundingClientRect().width)
+                                    return true;
+                            }
+                        }
+                        const name = host.querySelector("[data-acorn-source-name]")?.textContent?.trim();
+                        const title = host.querySelector("[data-acorn-source-title]");
+                        if (name && title?.getBoundingClientRect().width && name === title.textContent?.trim())
+                            return true;
+                        const prose = getComputedStyle(host.parentElement), text = getComputedStyle(label), control = getComputedStyle(trigger);
+                        if (text.fontSize !== prose.fontSize || text.fontWeight !== prose.fontWeight || text.lineHeight !== prose.lineHeight
+                            || parseFloat(control.paddingInlineStart) || parseFloat(control.paddingInlineEnd))
+                            return true;
+                        const marker = host.ownerDocument.createElement("span");
+                        marker.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+                        const reference = marker.cloneNode();
+                        try {
+                            host.parentElement.insertBefore(reference, host);
+                            label.insertBefore(marker, label.firstChild);
+                            const offset = Math.abs(marker.getBoundingClientRect().top - reference.getBoundingClientRect().top);
+                            // A source can wrap as a unit onto the following line.
+                            const line = parseFloat(prose.lineHeight);
+                            if (offset > 1 && !(line > 0 && Math.abs(offset - line) <= 1))
+                                return true;
+                        }
+                        finally {
+                            marker.remove();
+                            reference.remove();
+                        }
+                    }
+                    return false;
+                }, fileTypes).catch(() => null);
+            }, [{ observation: "misaligned-source", locator: citations, measure: async () => mismatch }]);
         },
         async "uniform-card-edges"({ cards }) {
             let accent = false;

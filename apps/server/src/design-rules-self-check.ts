@@ -244,15 +244,18 @@ export async function checkDesignRules(store: CatalogStore) {
 
   // Limit and atomic rollback: a failing statement after admission leaves no receipt, revision or rule.
   // Statement count is constant in the number of rules: D1 counts each batch statement as a query.
-  const many = Array.from({ length: 200 }, (_, i) => lint(`bulk/rule-${String(i).padStart(3, "0")}`));
+  const many = Array.from({ length: 225 }, (_, i) => lint(`bulk/rule-${String(i).padStart(3, "0")}`));
+  const full = { version: 1, owner: "empty", rules: many };
+  assert.equal(designRuleManifestSchema.parse(full).rules.length, 225);
+  assert.equal(designRuleManifestSchema.safeParse({ ...full, rules: [...many, lint("bulk/over")] }).success, false);
   const statements = async (rules: DesignRule[], requestId: string) => {
     await admin.importRules("empty", { owner: "empty", rules }, source, requestId);
     return batches.at(-1)!.length;
   };
   const small = await statements(many.slice(0, 2), "import-two");
-  assert.equal(await statements(many, "import-many"), small, "a 200-rule import uses as many statements as a 2-rule import");
+  assert.equal(await statements(many, "import-many"), small, "a 225-rule import uses as many statements as a 2-rule import");
   assert.ok(small <= 6, `${small} statements`);
-  assert.equal((await reader.getRuleSet("empty")).ruleCount, 200);
+  assert.equal((await reader.getRuleSet("empty")).ruleCount, 225);
   await rejects(editor.createRule("empty", { requestId: "over", rule: lint("bulk/over") }), "rule_limit", 409);
   const tables = ["catalog_mutations", "design_rule_revisions", "design_rule_revision_changes", "design_rules"];
   const snapshot = async () => Promise.all(tables.map(count));

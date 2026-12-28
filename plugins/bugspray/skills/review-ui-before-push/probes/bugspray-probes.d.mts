@@ -460,11 +460,28 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "report-navigation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly report: "Visible standalone report.";
+            readonly headings: "Expected nonempty section labels in order.";
+            readonly citations: "Number of visible inline citations.";
+            readonly sources: "Number of distinct web destinations.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "broken-report";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-recovery": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly artifact: "Failed artifact surface.";
             readonly retryable: "Whether the read can be repeated safely.";
+            readonly recovered: "Optional fresh content to expect after pressing Try again with Enter.";
+            readonly retained: "Optional last usable content that must remain visible on a failed refresh.";
         };
         readonly expect: readonly [{
             readonly observation: "bad-recovery";
@@ -528,8 +545,21 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
-    readonly "artifact-controls": {
+    readonly "saved-file": {
         readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Complete Saved File surface including its header.";
+            readonly state: "Expected document state, such as loading or ready.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "inconsistent-reader";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-controls": {
+        readonly version: 3;
         readonly targets: {
             readonly artifact: "A ready inline artifact or open sidebar.";
             readonly expand: "Its expand or collapse button.";
@@ -544,11 +574,12 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 2;
+        readonly version: 4;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";
             readonly split: "For sidebar expansion only, the containing split layout.";
+            readonly navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation.";
         };
         readonly expect: readonly [{
             readonly observation: "wrong-size";
@@ -584,6 +615,43 @@ export declare const canonicalProbes: {
         };
         readonly expect: readonly [{
             readonly observation: "nonstandard-empty-state";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "inline-sparkline": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trend: "One visible inline sparkline wrapper in a sentence.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "extra-content-or-controls";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "citation-reader": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reader: "Visible citation panel containing the title and loaded passage.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "invalid-passage";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "inline-citation": {
+        readonly version: 2;
+        readonly targets: {
+            readonly citations: "Visible inline citation hosts with source labels, including web links and document buttons.";
+            readonly fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "misaligned-source";
             readonly state: "present";
             readonly before: false;
             readonly after: false;
@@ -875,9 +943,17 @@ type Targets = {
         artifact: Locator;
         columns: number;
     };
+    "report-navigation": {
+        report: Locator;
+        headings: readonly string[];
+        citations: number;
+        sources: number;
+    };
     "artifact-recovery": {
         artifact: Locator;
         retryable: boolean;
+        recovered?: Locator;
+        retained?: Locator;
     };
     "artifact-action": {
         artifact: Locator;
@@ -903,6 +979,10 @@ type Targets = {
     "email-thread": {
         thread: Locator;
     };
+    "saved-file": {
+        artifact: Locator;
+        state: "ready" | "empty" | "loading" | "error" | "unavailable";
+    };
     "artifact-controls": {
         artifact: Locator;
         expand: Locator;
@@ -916,6 +996,10 @@ type Targets = {
         opener: Locator;
         surface: Locator;
         split?: Locator;
+        navigation?: {
+            trigger: Locator;
+            destination: Locator;
+        };
     };
     "timeline-events": {
         timeline: Locator;
@@ -929,6 +1013,16 @@ type Targets = {
         label?: string;
         result: Locator;
         framed: boolean;
+    };
+    "inline-sparkline": {
+        trend: Locator;
+    };
+    "citation-reader": {
+        reader: Locator;
+    };
+    "inline-citation": {
+        citations: Locator;
+        fileTypes?: (string | null)[];
     };
     "uniform-card-edges": {
         cards: Locator;
