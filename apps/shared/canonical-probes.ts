@@ -222,9 +222,14 @@ export const canonicalProbes = {
     targets: { artifact: "Whole query panel with title and populated results.", columns: "Number of fields returned by the query." },
     expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
   },
+  "report-navigation": {
+    version: 1,
+    targets: { report: "Visible standalone report.", headings: "Expected nonempty section labels in order.", citations: "Number of visible inline citations.", sources: "Number of distinct web destinations." },
+    expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
+  },
   "artifact-recovery": {
-    version: 2,
-    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+    version: 3,
+    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },
   "visual-generation": {
@@ -250,14 +255,19 @@ export const canonicalProbes = {
     targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
     expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
   },
-  "artifact-controls": {
+  "saved-file": {
     version: 1,
+    targets: { artifact: "Complete Saved File surface including its header.", state: "Expected document state, such as loading or ready." },
+    expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
+  },
+  "artifact-controls": {
+    version: 3,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
   "artifact-expansion": {
-    version: 2,
-    targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
+    version: 4,
+    targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
     expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
   },
   "timeline-events": {
@@ -269,6 +279,21 @@ export const canonicalProbes = {
     version: 2,
     targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
+  },
+  "inline-sparkline": {
+    version: 1,
+    targets: { trend: "One visible inline sparkline wrapper in a sentence." },
+    expect: [{ observation: "extra-content-or-controls", state: "present", before: false, after: false }]
+  },
+  "citation-reader": {
+    version: 1,
+    targets: { reader: "Visible citation panel containing the title and loaded passage." },
+    expect: [{ observation: "invalid-passage", state: "present", before: false, after: false }]
+  },
+  "inline-citation": {
+    version: 2,
+    targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
+    expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
   },
   "uniform-card-edges": {
     version: 3,

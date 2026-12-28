@@ -177,15 +177,71 @@ try {
   await email.thread.locator("[data-email-file] acorn-file-thumbnail").evaluate(el => el.setAttribute("presentation", "compact"));
   await check("email-thread", email, "pass");
 
+  const trend = find("trend");
+  const line = '<acorn-chart inert></acorn-chart>';
+  const plainTrend = '<span id="trend" aria-label="Rising" style="display:inline-block;width:44px;height:14px;pointer-events:none">' + line + '</span>';
+  for (const invalid of ['<button>' + plainTrend + '</button>', plainTrend.replace(line, '84' + line),
+    plainTrend.replace(line, '<svg></svg>' + line), plainTrend.replace(" inert", ""), plainTrend.replace("44px", "112px")]) {
+    await page.setContent(invalid);
+    await check("inline-sparkline", { trend }, "fail");
+  }
+  await page.setContent('<main tabindex="-1">Orders ' + plainTrend + " rose.</main>");
+  await check("inline-sparkline", { trend }, "pass");
+  const reader = find("readerFixture");
+  await page.setContent('<section id="readerFixture" style="width:140px"><h3>Policy</h3><pre hidden></pre><pre>A long passage about the delivery period</pre></section>');
+  await check("citation-reader", { reader }, "fail");
+  await reader.locator("pre:visible").evaluate(node => { node.style.whiteSpace = "pre-wrap"; });
+  await check("citation-reader", { reader }, "pass");
+  await reader.evaluate(node => node.insertAdjacentHTML("beforeend", "<b>Policy</b>"));
+  await check("citation-reader", { reader }, "fail");
+
+  const citations = page.locator(".source");
+  const source = (tag: string) => `<span class="source"><${tag} data-acorn-source-trigger><span data-acorn-resource-reference-label>Guide</span></${tag}></span>`;
+  await page.setContent(`<style>p{font:16px/24px sans-serif}button{font:inherit;padding:0;border:0}</style><p>See ${source("a")} and ${source("button")}.</p>`);
+  await check("inline-citation", { citations }, "pass");
+  await check("inline-citation", { citations: page.locator(".missing") }, "unverified");
+  for (const badStyle of ["font-size:12px", "padding-inline:6px", "vertical-align:6px"]) {
+    await page.locator("button").evaluate((button, style) => { button.style.cssText = style; }, badStyle);
+    await check("inline-citation", { citations }, "fail");
+  }
+
+  await page.setContent('<p>See <span class="source"><a data-acorn-source-trigger><span data-acorn-resource-reference-label>Guide</span></a><span data-acorn-source-name>Guide</span><span data-acorn-source-title>Guide</span></span></p>');
+  await check("inline-citation", { citations }, "fail");
+  await page.locator("[data-acorn-source-title]").evaluate(node => node.setAttribute("hidden", ""));
+  await check("inline-citation", { citations }, "pass");
+
+  const expectedFile = { citations, fileTypes: ["pdf"] };
+  await page.setContent('<p>See ' + source("a") + '</p>');
+  await check("inline-citation", expectedFile, "fail");
+  await citations.evaluate(host => {
+    const icon = '<acorn-file-type type="pdf" style="display:inline-block;width:14px;height:14px"></acorn-file-type>';
+    host.querySelector("a")!.insertAdjacentHTML("afterbegin", icon);
+    host.insertAdjacentHTML("beforeend", '<span hidden data-acorn-source-header>' + icon + '</span>');
+  });
+  await check("inline-citation", expectedFile, "pass");
+  await citations.locator("[data-acorn-source-header] acorn-file-type").evaluate(el => el.setAttribute("type", "csv"));
+  await check("inline-citation", expectedFile, "fail");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');
   await check("artifact-controls", inline, "fail");
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "fail");
   await page.mouse.move(0, 0);
-  await page.setContent('<style>article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
+  await page.setContent('<style>button{border:0;background:transparent}article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
   await check("artifact-controls", inline, "pass");
-  await page.setContent('<article id="artifact"><button id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
+  await page.mouse.move(0, 0);
+  await find("download").evaluate(el => { el.setAttribute("disabled", ""); el.style.border = "1px solid gray"; });
+  await check("artifact-controls", inline, "fail");
+  await find("download").evaluate(el => { el.style.border = "1px solid transparent"; });
+  await check("artifact-controls", inline, "pass");
+  await page.mouse.move(0, 0);
+  await find("download").evaluate(el => el.style.float = "right");
+  await check("artifact-controls", inline, "fail");
+  await page.mouse.move(0, 0);
+  await find("download").evaluate(el => { el.style.float = ""; el.style.display = "block"; });
+  await check("artifact-controls", inline, "fail");
+  await page.setContent('<article id="artifact"><button style="border:0" id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
   await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
 
@@ -202,6 +258,38 @@ try {
   await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
   await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
   await check("artifact-expansion", expansion, "pass");
+  await expansion.surface.evaluate(root => {
+    root.setAttribute("hidden", "");
+    root.innerHTML = '<div data-acorn-structured-block><div data-acorn-structured-display><div data-acorn-structured-chart-frame data-presentation="sparkline"><acorn-chart style="display:block;width:120px"></acorn-chart></div></div></div>';
+    root.querySelector("acorn-chart")!.attachShadow({ mode: "open" }).innerHTML = '<svg width="100%"><path data-chart-line stroke="black" d="M1 20 L100 10"/></svg>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  const expandedTrend = expansion.surface.locator("acorn-chart");
+  await expandedTrend.evaluate(el => el.style.width = "100%");
+  await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "pass");
+  await expandedTrend.locator("path").evaluate(path => path.remove());
+  await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.innerHTML = '<h2 data-acorn-dialog-title>Brief.pdf</h2><p data-document-identity>Brief.pdf</p>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.querySelector("p")!.textContent = "Appendix.pdf";
+  });
+  await check("artifact-expansion", expansion, "pass");
+  // A section jump must scroll only the report, keeping its fullscreen shell in the viewport.
+  for (const offset of [60, 0]) {
+    await page.setContent(`<button id="expand" onclick="this.nextElementSibling.hidden=false">Expand</button>
+      <section id="surface" hidden style="position:fixed;inset:0">
+        <button id="contents" onclick="this.nextElementSibling.hidden=false">Contents</button>
+        <button hidden id="section" onclick="this.parentElement.style.transform='translateY(-${offset}px)'">Results</button>
+      </section>`);
+    await check("artifact-expansion", { ...expansion, navigation: { trigger: find("contents"), destination: find("section") } }, offset ? "fail" : "pass");
+  }
   for (const width of [980, 1050]) {
     await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
     await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");
@@ -292,8 +380,69 @@ try {
   await find("query").evaluate(el => el.insertAdjacentHTML("afterbegin", "<h3>Orders</h3>"));
   await check("query-table", queryPanel, "fail");
 
+  await page.setContent('<article id="failed"></article>');
+  const fileReader = { artifact: find("failed"), state: "loading" as const };
+  await fileReader.artifact.evaluate(el => {
+    el.innerHTML = '<div data-document-reader data-state="loading"><div role="status"><acorn-loading-indicator style="display:inline-block;width:16px;height:16px"></acorn-loading-indicator><h3>Loading document</h3></div></div>';
+  });
+  await check("saved-file", fileReader, "fail");
+  await fileReader.artifact.locator("h3").evaluate(el => el.replaceWith("Loading document"));
+  await check("saved-file", fileReader, "pass");
+  await fileReader.artifact.evaluate(el => {
+    el.innerHTML = '<div data-document-reader data-state="error"><acorn-inline-alert style="display:block"><h3>Unable to preview file</h3>Read failed<acorn-button><button>Try again</button></acorn-button></acorn-inline-alert></div>';
+  });
+  await check("saved-file", { ...fileReader, state: "error" }, "fail");
+  await fileReader.artifact.evaluate(el => {
+    el.querySelector("h3")!.remove();
+    el.querySelector("acorn-inline-alert")!.setAttribute("actions-layout", "inline");
+    el.querySelector("acorn-button")!.setAttribute("variant", "secondary");
+  });
+  await check("saved-file", { ...fileReader, state: "error" }, "pass");
+  await fileReader.artifact.evaluate(el => {
+    el.setAttribute("data-acorn-chat-inline-media", "");
+    el.innerHTML = '<button style="float:right;border:0" aria-label="Download file">Download</button><div data-document-reader data-state="ready"><span data-document-identity>Notes.csv</span><button>Show all columns</button></div>';
+  });
+  const readyFile = { ...fileReader, state: "ready" as const };
+  await check("saved-file", readyFile, "fail");
+  await fileReader.artifact.locator("[data-document-reader] button").evaluate(el => el.remove());
+  await check("saved-file", readyFile, "pass");
+  await fileReader.artifact.locator("button").evaluate(el => { el.style.float = "left"; });
+  await check("saved-file", readyFile, "fail");
   await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  const reportCheck = { report: find("report"), headings: ["One", "Two"], citations: 1, sources: 1 };
+  await check("report-navigation", reportCheck, "unverified");
+  const failedMarkup = await page.content();
+  await page.setContent(`<section id="report"><button>Table of contents</button>
+    <h2>One</h2><h3></h3><h2>Two</h2><acorn-source-citation data-acorn-inline-citation>Study</acorn-source-citation>
+    <div data-report-sources hidden><a href="https://example.org">Study</a></div>
+    <div id="items" hidden><div role="menuitem">One</div><div role="menuitem">Two</div><div role="menuitem">Sources</div></div></section>`);
+  await check("report-navigation", reportCheck, "fail");
+  await page.evaluate(() => {
+    document.querySelector("button")!.onclick = () => { document.getElementById("items")!.hidden = false; };
+    document.onkeydown = e => { if (e.key === "Escape") document.getElementById("items")!.hidden = true; };
+  });
+  await check("report-navigation", reportCheck, "pass");
+  await page.locator("[data-report-sources]").evaluate(el => el.insertAdjacentHTML("beforeend", '<a href="https://example.org/">Duplicate</a>'));
+  await check("report-navigation", reportCheck, "fail");
+  await page.locator("[data-report-sources] a").last().evaluate(el => el.remove());
+  await page.locator("acorn-source-citation").evaluate(el => { el.textContent = ""; });
+  await check("report-navigation", reportCheck, "fail");
+  await page.setContent(failedMarkup);
   const failedRead = { artifact: find("failed"), retryable: true };
+  const retryFlow = { ...failedRead, recovered: find("recovered") };
+  // A convincing but inert retry button must not count as recovery.
+  await check("artifact-recovery", retryFlow, "fail");
+  await failedRead.artifact.evaluate(el => el.insertAdjacentHTML("beforeend", '<p id="prior">Last version</p>'));
+  const refresh = { ...retryFlow, retained: find("prior") };
+  await failedRead.artifact.locator("button").evaluate(button => {
+    button.onclick = () => {
+      button.closest("acorn-inline-alert")!.remove();
+      document.getElementById("prior")!.id = "recovered";
+    };
+  });
+  await check("artifact-recovery", refresh, "pass");
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  await check("artifact-recovery", refresh, "fail");
   await check("artifact-recovery", failedRead, "pass");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
   await failedRead.artifact.locator("button").evaluate(el => el.remove());
