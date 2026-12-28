@@ -36,6 +36,20 @@ try {
   await check("artifact-transcript", transcript, "fail");
   await transcript.artifact.locator("li").first().evaluate(el => el.innerHTML = '<acorn-heading><h3>Jo</h3></acorn-heading><acorn-text tone="secondary">Today</acorn-text><acorn-text>Ready?</acorn-text>');
   await check("artifact-transcript", transcript, "pass");
+  const cited = transcript.artifact.locator("li").first();
+  await cited.evaluate(row => row.insertAdjacentHTML("afterbegin",
+    '<acorn-source-citation><div hidden><acorn-heading><h3>Report</h3></acorn-heading></div></acorn-source-citation>'));
+  await check("artifact-transcript", transcript, "pass");
+  await cited.evaluate(row => {
+    row.querySelector("[hidden]")!.removeAttribute("hidden");
+    row.querySelector("h3")!.textContent = "Jo";
+    row.querySelector(":scope > acorn-heading")!.setAttribute("hidden", "");
+  });
+  await check("artifact-transcript", transcript, "fail");
+  await cited.evaluate(row => {
+    row.querySelector("acorn-source-citation")!.remove();
+    row.querySelector(":scope > acorn-heading")!.removeAttribute("hidden");
+  });
   const plain = transcript.artifact.locator("li").last();
   await plain.evaluate(row => row.insertAdjacentHTML("beforeend", "<footer><p>Thread replies are unavailable.</p></footer>"));
   await check("artifact-transcript", transcript, "fail");

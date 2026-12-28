@@ -865,7 +865,8 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           function missing(container: Element, message: TranscriptMessage): boolean {
             const row = container.querySelector(":scope > article") ?? container;
             function matches(selector: string, value: string) {
-              const field = row.querySelector(selector);
+              // A citation preview has its own heading even while closed.
+              const field = row.querySelector(`${selector}:not(acorn-source-citation *)`);
               return field?.textContent === value && visible(field);
             }
             if (!matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
