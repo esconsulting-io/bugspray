@@ -1032,6 +1032,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         incorrect = await painted(expand) === hover || await painted(download) === hover;
         if (hover) await artifact.hover({ timeout: 1500 });
         incorrect ||= !await painted(expand) || !await painted(download);
+        if (incorrect) return;
+        const [a, b] = await Promise.all([expand.boundingBox(), download.boundingBox()]);
+        // Separate action rows and opposite corners can both pass a visibility check.
+        incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
+          Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16;
       }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
     },
     async "artifact-expansion"({ opener, surface, split }) {
@@ -1056,7 +1061,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (!await surface.isVisible()) return false;
         return surface.evaluate(root => {
           const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-          return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading"))
+          return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
             .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
         });
       } }]);

@@ -252,17 +252,17 @@ try {
   await new Promise<void>(resolve => server.close(() => resolve()));
 }
 
-// A project at the limit (4 sets of 200 rules) writes in a few multi-row inserts, inside D1's per-invocation budget.
+// A project at the limit (4 sets of 225 rules) writes in a few multi-row inserts, inside D1's per-invocation budget.
 {
   let statements = 0;
   const counted = createUiRuleTraces({ all: store.all, batch: async commands => { statements += commands.length;
     assert(commands.every(command => command.values.length <= 100), "D1 binds at most 100 parameters per statement");
     await store.batch(commands); } });
-  const many: RuleConsideration[] = Array.from({ length: 800 }, (_, index) => ({ ruleId: `bulk/rule-${index}`, ruleSet: { id: `rs_${index % 4}`, name: `set-${index % 4}` },
+  const many: RuleConsideration[] = Array.from({ length: 900 }, (_, index) => ({ ruleId: `bulk/rule-${index}`, ruleSet: { id: `rs_${index % 4}`, name: `set-${index % 4}` },
     revisionId: `rev_${index}`, source: `rule-set:set-${index % 4}`, enforcement: "agent", priority: "P2", summary: `Bulk rule ${index}.`,
     explanation: { outcome: "recommended", summary: "Recommended: global.", conditions: [] }, instructions: { check: "Look." } }));
   const bulk = await counted.create({ project: "webhooks", origin: "select", screen: { name: "/bulk" }, change: { changedFiles: ["src/bulk.vue"] }, considerations: many });
-  assert(statements <= 200, `${statements} statements for 800 rules`);
+  assert(statements <= 200, `${statements} statements for 900 rules`);
   const read = await counted.get(bulk);
   assert.deepEqual(read.rules.map(item => item.ruleId), many.map(item => item.ruleId), "positions keep selection order across chunks");
   assert(read.rules.every(item => item.timeline.length === 1 && item.timeline[0].kind === "recommended"));

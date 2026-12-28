@@ -251,12 +251,12 @@ export const canonicalProbes = {
     expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
   },
   "artifact-controls": {
-    version: 1,
+    version: 2,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
   "artifact-expansion": {
-    version: 2,
+    version: 3,
     targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
     expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
   },

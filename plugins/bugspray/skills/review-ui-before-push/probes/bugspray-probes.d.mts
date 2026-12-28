@@ -529,7 +529,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-controls": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly artifact: "A ready inline artifact or open sidebar.";
             readonly expand: "Its expand or collapse button.";
@@ -544,7 +544,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";

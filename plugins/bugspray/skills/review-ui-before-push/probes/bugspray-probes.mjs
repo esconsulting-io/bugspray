@@ -247,12 +247,12 @@ export const canonicalProbes = {
         expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
     },
     "artifact-controls": {
-        version: 1,
+        version: 2,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 2,
+        version: 3,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
@@ -1344,6 +1344,12 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 if (hover)
                     await artifact.hover({ timeout: 1500 });
                 incorrect ||= !await painted(expand) || !await painted(download);
+                if (incorrect)
+                    return;
+                const [a, b] = await Promise.all([expand.boundingBox(), download.boundingBox()]);
+                // Separate action rows and opposite corners can both pass a visibility check.
+                incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
+                    Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16;
             }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
         },
         async "artifact-expansion"({ opener, surface, split }) {
@@ -1374,7 +1380,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return false;
                         return surface.evaluate(root => {
                             const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading"))
+                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
                                 .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
                         });
                     } }]);

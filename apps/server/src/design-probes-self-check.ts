@@ -185,6 +185,12 @@ try {
   await page.mouse.move(0, 0);
   await page.setContent('<style>article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
   await check("artifact-controls", inline, "pass");
+  await page.mouse.move(0, 0);
+  await find("download").evaluate(el => el.style.float = "right");
+  await check("artifact-controls", inline, "fail");
+  await page.mouse.move(0, 0);
+  await find("download").evaluate(el => { el.style.float = ""; el.style.display = "block"; });
+  await check("artifact-controls", inline, "fail");
   await page.setContent('<article id="artifact"><button id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
   await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
@@ -201,6 +207,16 @@ try {
   await check("artifact-expansion", expansion, "fail");
   await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
   await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "pass");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.innerHTML = '<h2 data-acorn-dialog-title>Brief.pdf</h2><p data-document-identity>Brief.pdf</p>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.querySelector("p")!.textContent = "Appendix.pdf";
+  });
   await check("artifact-expansion", expansion, "pass");
   for (const width of [980, 1050]) {
     await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
