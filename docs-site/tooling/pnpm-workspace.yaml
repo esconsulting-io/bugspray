@@ -6,3 +6,12 @@ allowBuilds:
   esbuild: true
   keytar: false
   sharp: true
+
+overrides:
+  "axios@1": "^1.22.0"
+  "adm-zip@0.6": "^0.6.1"
+  "fast-xml-parser@5": "^5.12.1"
+  "js-yaml@4": "^4.3.2"
+  "qs@6": "^6.16.1"
+  "re2js@2": "^2.8.7"
+  "smol-toml@1": "^1.9.0"
