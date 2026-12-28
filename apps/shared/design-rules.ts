@@ -89,10 +89,13 @@ export const designRuleSchema = z.discriminatedUnion("enforcement", [
   z.object({ ...base, enforcement: z.literal("agent"), agent: z.object({ check: longText }) })
 ]);
 
+// Four full sets must fit the trace writer’s 200-statement budget.
+export const maxRulesPerSet = 225;
+
 export const designRuleManifestSchema = z.object({
   version: z.literal(1),
   owner: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
-  rules: z.array(designRuleSchema).min(1).max(200)
+  rules: z.array(designRuleSchema).min(1).max(maxRulesPerSet)
     .refine(rules => distinct(rules.map(rule => rule.id)), "Rule IDs must be unique.")
 });
 

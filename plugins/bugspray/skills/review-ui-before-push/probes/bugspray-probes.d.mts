@@ -460,11 +460,28 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "report-navigation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly report: "Visible standalone report.";
+            readonly headings: "Expected nonempty section labels in order.";
+            readonly citations: "Number of visible inline citations.";
+            readonly sources: "Number of distinct web destinations.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "broken-report";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-recovery": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly artifact: "Failed artifact surface.";
             readonly retryable: "Whether the read can be repeated safely.";
+            readonly recovered: "Optional fresh content to expect after pressing Try again with Enter.";
+            readonly retained: "Optional last usable content that must remain visible on a failed refresh.";
         };
         readonly expect: readonly [{
             readonly observation: "bad-recovery";
@@ -544,11 +561,12 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";
             readonly split: "For sidebar expansion only, the containing split layout.";
+            readonly navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation.";
         };
         readonly expect: readonly [{
             readonly observation: "wrong-size";
@@ -875,9 +893,17 @@ type Targets = {
         artifact: Locator;
         columns: number;
     };
+    "report-navigation": {
+        report: Locator;
+        headings: readonly string[];
+        citations: number;
+        sources: number;
+    };
     "artifact-recovery": {
         artifact: Locator;
         retryable: boolean;
+        recovered?: Locator;
+        retained?: Locator;
     };
     "artifact-action": {
         artifact: Locator;
@@ -916,6 +942,10 @@ type Targets = {
         opener: Locator;
         surface: Locator;
         split?: Locator;
+        navigation?: {
+            trigger: Locator;
+            destination: Locator;
+        };
     };
     "timeline-events": {
         timeline: Locator;

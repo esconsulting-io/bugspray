@@ -202,6 +202,15 @@ try {
   await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
   await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
   await check("artifact-expansion", expansion, "pass");
+  // A section jump must scroll only the report, keeping its fullscreen shell in the viewport.
+  for (const offset of [60, 0]) {
+    await page.setContent(`<button id="expand" onclick="this.nextElementSibling.hidden=false">Expand</button>
+      <section id="surface" hidden style="position:fixed;inset:0">
+        <button id="contents" onclick="this.nextElementSibling.hidden=false">Contents</button>
+        <button hidden id="section" onclick="this.parentElement.style.transform='translateY(-${offset}px)'">Results</button>
+      </section>`);
+    await check("artifact-expansion", { ...expansion, navigation: { trigger: find("contents"), destination: find("section") } }, offset ? "fail" : "pass");
+  }
   for (const width of [980, 1050]) {
     await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
     await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");
@@ -293,7 +302,40 @@ try {
   await check("query-table", queryPanel, "fail");
 
   await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  const reportCheck = { report: find("report"), headings: ["One", "Two"], citations: 1, sources: 1 };
+  await check("report-navigation", reportCheck, "unverified");
+  const failedMarkup = await page.content();
+  await page.setContent(`<section id="report"><button>Table of contents</button>
+    <h2>One</h2><h3></h3><h2>Two</h2><acorn-source-citation data-acorn-inline-citation>Study</acorn-source-citation>
+    <div data-report-sources hidden><a href="https://example.org">Study</a></div>
+    <div id="items" hidden><div role="menuitem">One</div><div role="menuitem">Two</div><div role="menuitem">Sources</div></div></section>`);
+  await check("report-navigation", reportCheck, "fail");
+  await page.evaluate(() => {
+    document.querySelector("button")!.onclick = () => { document.getElementById("items")!.hidden = false; };
+    document.onkeydown = e => { if (e.key === "Escape") document.getElementById("items")!.hidden = true; };
+  });
+  await check("report-navigation", reportCheck, "pass");
+  await page.locator("[data-report-sources]").evaluate(el => el.insertAdjacentHTML("beforeend", '<a href="https://example.org/">Duplicate</a>'));
+  await check("report-navigation", reportCheck, "fail");
+  await page.locator("[data-report-sources] a").last().evaluate(el => el.remove());
+  await page.locator("acorn-source-citation").evaluate(el => { el.textContent = ""; });
+  await check("report-navigation", reportCheck, "fail");
+  await page.setContent(failedMarkup);
   const failedRead = { artifact: find("failed"), retryable: true };
+  const retryFlow = { ...failedRead, recovered: find("recovered") };
+  // A convincing but inert retry button must not count as recovery.
+  await check("artifact-recovery", retryFlow, "fail");
+  await failedRead.artifact.evaluate(el => el.insertAdjacentHTML("beforeend", '<p id="prior">Last version</p>'));
+  const refresh = { ...retryFlow, retained: find("prior") };
+  await failedRead.artifact.locator("button").evaluate(button => {
+    button.onclick = () => {
+      button.closest("acorn-inline-alert")!.remove();
+      document.getElementById("prior")!.id = "recovered";
+    };
+  });
+  await check("artifact-recovery", refresh, "pass");
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  await check("artifact-recovery", refresh, "fail");
   await check("artifact-recovery", failedRead, "pass");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
   await failedRead.artifact.locator("button").evaluate(el => el.remove());

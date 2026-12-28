@@ -122,6 +122,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "artifact-action": "Show progress on the active artifact control",
   "balanced-block-spacing": "First block has equal space above and below",
   "query-table": "Query panels show one title and aligned columns",
+  "report-navigation": "Report contents and citations remain usable",
   "artifact-recovery": "Artifact failures have one local recovery path",
   "visual-generation": "Visual generation uses one accessible Acorn preview",
   "artifact-divider": "Keep one flush divider between conversation and artifact",

@@ -222,9 +222,14 @@ export const canonicalProbes = {
     targets: { artifact: "Whole query panel with title and populated results.", columns: "Number of fields returned by the query." },
     expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
   },
+  "report-navigation": {
+    version: 1,
+    targets: { report: "Visible standalone report.", headings: "Expected nonempty section labels in order.", citations: "Number of visible inline citations.", sources: "Number of distinct web destinations." },
+    expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
+  },
   "artifact-recovery": {
-    version: 2,
-    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+    version: 3,
+    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },
   "visual-generation": {
@@ -256,8 +261,8 @@ export const canonicalProbes = {
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
   "artifact-expansion": {
-    version: 2,
-    targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
+    version: 3,
+    targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
     expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
   },
   "timeline-events": {

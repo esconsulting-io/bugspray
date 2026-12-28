@@ -177,6 +177,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "artifact-action": "The active artifact button lacks isolated progress.",
   "balanced-block-spacing": "Space above and below the first block is uneven or missing.",
   "query-table": "The query title repeats, SQL has its own action row or a column is hidden or misaligned.",
+  "report-navigation": "The report has a broken contents menu, missing citations or duplicate sources.",
   "artifact-recovery": "The artifact has a misleading error or retry state.",
   "visual-generation": "Visual generation uses a competing or inaccessible preview.",
   "artifact-divider": "The conversation and artifact have an extra frame or gap.",

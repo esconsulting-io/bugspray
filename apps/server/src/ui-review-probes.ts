@@ -200,7 +200,8 @@ type Targets = {
   "audio-loading": { artifact: Locator; shape: "audio" | "audio-player" };
   "balanced-block-spacing": { container: Locator; block: Locator; next: Locator };
   "query-table": { artifact: Locator; columns: number };
-  "artifact-recovery": { artifact: Locator; retryable: boolean };
+  "report-navigation": { report: Locator; headings: readonly string[]; citations: number; sources: number };
+  "artifact-recovery": { artifact: Locator; retryable: boolean; recovered?: Locator; retained?: Locator };
   "artifact-action": { artifact: Locator; control: Locator; run: () => Promise<void> };
   "artifact-refresh": { artifact: Locator; content: Locator; refresh: () => Promise<void> };
   "visual-generation": { artifact: Locator };
@@ -208,7 +209,7 @@ type Targets = {
   "artifact-transcript": { artifact: Locator; messages: readonly TranscriptMessage[] };
   "email-thread": { thread: Locator };
   "artifact-controls": { artifact: Locator; expand: Locator } & ({ placement: "inline"; download: Locator } | { placement: "sidebar" | "expanded" });
-  "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
+  "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator; navigation?: { trigger: Locator; destination: Locator } };
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
   "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
   "uniform-card-edges": { cards: Locator };
@@ -788,21 +789,55 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         }
       }]);
     },
-    async "artifact-recovery"({ artifact, retryable }) {
+    async "report-navigation"({ report, headings, citations, sources }) {
+      let broken: boolean | null = null;
+      const trigger = report.getByRole("button", { name: "Table of contents", exact: true });
+      const check = async () => {
+        if (!await report.isVisible()) return;
+        const labels = await report.locator("acorn-source-citation[data-acorn-inline-citation]:visible").allInnerTexts();
+        const links = await report.locator("[data-report-sources] a").evaluateAll(nodes => nodes.map(node => (node as HTMLAnchorElement).href));
+        broken = labels.length !== citations || labels.some(label => !label.trim()) ||
+          links.length !== sources || new Set(links).size !== sources;
+        const expected = sources ? [...headings, "Sources"] : headings;
+        if (expected.length < 2) { broken ||= await trigger.isVisible(); return; }
+        if (await trigger.count() !== 1 || !await trigger.isVisible() || !await trigger.isEnabled()) { broken = true; return; }
+        await trigger.press("Enter");
+        const entries = report.page().getByRole("menuitem");
+        await entries.first().waitFor({ state: "visible", timeout: 1200 }).catch(() => {});
+        const actual = await entries.allInnerTexts();
+        broken ||= actual.length !== expected.length || actual.some((name, i) => name.trim() !== expected[i]);
+        await report.page().keyboard.press("Escape");
+      };
+      await step("report-navigation", "Open the contents with Enter and check citation destinations", check, [{
+        observation: "broken-report", locator: report,
+        measure: async () => await report.isVisible() ? broken ?? false : null
+      }]);
+    },
+    async "artifact-recovery"({ artifact, retryable, recovered, retained }) {
       let inspected = false;
-      await step("artifact-recovery", "Inspect failed artifact read", async () => { inspected = true; }, [{
+      let invalid = false;
+      const alert = artifact.locator("acorn-inline-alert:visible");
+      const retry = alert.getByRole("button", { name: /^(try again|retry)($| )/i });
+      const check = async () => {
+        if (!await artifact.isVisible()) return;
+        inspected = true;
+        const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+        const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+        invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
+          await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
+          await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
+          (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+          (!!retained && !await retained.isVisible());
+        if (invalid || !recovered) return;
+        if (!retryable || await recovered.isVisible()) { invalid = true; return; }
+        await retry.press("Enter");
+        await recovered.waitFor({ state: "visible", timeout: 5000 }).catch(() => { invalid = true; });
+      };
+      await step("artifact-recovery", recovered ? "Retry the failed artifact and verify recovery" : "Inspect failed artifact", check, [{
         observation: "bad-recovery", locator: artifact,
         measure: async () => {
-          if (!inspected) return false;
-          if (!await artifact.isVisible()) return null;
-          const alert = artifact.locator("acorn-inline-alert:visible");
-          const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
-          const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
-          if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim()) return true;
-          const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
-          return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
-            await retry.count() !== Number(retryable) ||
-            (retryable && (!await retry.isEnabled() || await alert.getByRole("button").and(retry).count() !== 1));
+          if (!inspected) return await artifact.isVisible() ? false : null;
+          return invalid || (!!recovered && (!await recovered.isVisible() || await alert.count() !== 0));
         }
       }]);
     },
@@ -1034,11 +1069,16 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         incorrect ||= !await painted(expand) || !await painted(download);
       }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
     },
-    async "artifact-expansion"({ opener, surface, split }) {
+    async "artifact-expansion"({ opener, surface, split, navigation }) {
       let launched: boolean | undefined;
       await step("artifact-expansion", "Expand the artifact and check its bounds and title", async () => {
         launched = await opener.isVisible() && await opener.isEnabled();
-        if (launched) await opener.click({ timeout: 1500 });
+        if (!launched) return;
+        await opener.click({ timeout: 1500 });
+        if (navigation) {
+          await navigation.trigger.click({ timeout: 1500 });
+          await navigation.destination.click({ timeout: 1500 });
+        }
       }, [{ observation: "wrong-size", locator: surface, measure: async () => {
         if (launched === undefined) return false;
         if (!launched || !await surface.isVisible()) return true;

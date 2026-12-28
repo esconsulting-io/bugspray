@@ -218,9 +218,14 @@ export const canonicalProbes = {
         targets: { artifact: "Whole query panel with title and populated results.", columns: "Number of fields returned by the query." },
         expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
     },
+    "report-navigation": {
+        version: 1,
+        targets: { report: "Visible standalone report.", headings: "Expected nonempty section labels in order.", citations: "Number of visible inline citations.", sources: "Number of distinct web destinations." },
+        expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
+    },
     "artifact-recovery": {
-        version: 2,
-        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+        version: 3,
+        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
         expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
     },
     "visual-generation": {
@@ -252,8 +257,8 @@ export const canonicalProbes = {
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 2,
-        targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
+        version: 3,
+        targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
     "timeline-events": {
@@ -1065,24 +1070,68 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     }
                 }]);
         },
-        async "artifact-recovery"({ artifact, retryable }) {
+        async "report-navigation"({ report, headings, citations, sources }) {
+            let broken = null;
+            const trigger = report.getByRole("button", { name: "Table of contents", exact: true });
+            const check = async () => {
+                if (!await report.isVisible())
+                    return;
+                const labels = await report.locator("acorn-source-citation[data-acorn-inline-citation]:visible").allInnerTexts();
+                const links = await report.locator("[data-report-sources] a").evaluateAll(nodes => nodes.map(node => node.href));
+                broken = labels.length !== citations || labels.some(label => !label.trim()) ||
+                    links.length !== sources || new Set(links).size !== sources;
+                const expected = sources ? [...headings, "Sources"] : headings;
+                if (expected.length < 2) {
+                    broken ||= await trigger.isVisible();
+                    return;
+                }
+                if (await trigger.count() !== 1 || !await trigger.isVisible() || !await trigger.isEnabled()) {
+                    broken = true;
+                    return;
+                }
+                await trigger.press("Enter");
+                const entries = report.page().getByRole("menuitem");
+                await entries.first().waitFor({ state: "visible", timeout: 1200 }).catch(() => { });
+                const actual = await entries.allInnerTexts();
+                broken ||= actual.length !== expected.length || actual.some((name, i) => name.trim() !== expected[i]);
+                await report.page().keyboard.press("Escape");
+            };
+            await step("report-navigation", "Open the contents with Enter and check citation destinations", check, [{
+                    observation: "broken-report", locator: report,
+                    measure: async () => await report.isVisible() ? broken ?? false : null
+                }]);
+        },
+        async "artifact-recovery"({ artifact, retryable, recovered, retained }) {
             let inspected = false;
-            await step("artifact-recovery", "Inspect failed artifact read", async () => { inspected = true; }, [{
+            let invalid = false;
+            const alert = artifact.locator("acorn-inline-alert:visible");
+            const retry = alert.getByRole("button", { name: /^(try again|retry)($| )/i });
+            const check = async () => {
+                if (!await artifact.isVisible())
+                    return;
+                inspected = true;
+                const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+                const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+                invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
+                    await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
+                    await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
+                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+                    (!!retained && !await retained.isVisible());
+                if (invalid || !recovered)
+                    return;
+                if (!retryable || await recovered.isVisible()) {
+                    invalid = true;
+                    return;
+                }
+                await retry.press("Enter");
+                await recovered.waitFor({ state: "visible", timeout: 5000 }).catch(() => { invalid = true; });
+            };
+            await step("artifact-recovery", recovered ? "Retry the failed artifact and verify recovery" : "Inspect failed artifact", check, [{
                     observation: "bad-recovery", locator: artifact,
                     measure: async () => {
                         if (!inspected)
-                            return false;
-                        if (!await artifact.isVisible())
-                            return null;
-                        const alert = artifact.locator("acorn-inline-alert:visible");
-                        const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
-                        const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
-                        if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim())
-                            return true;
-                        const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
-                        return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
-                            await retry.count() !== Number(retryable) ||
-                            (retryable && (!await retry.isEnabled() || await alert.getByRole("button").and(retry).count() !== 1));
+                            return await artifact.isVisible() ? false : null;
+                        return invalid || (!!recovered && (!await recovered.isVisible() || await alert.count() !== 0));
                     }
                 }]);
         },
@@ -1346,12 +1395,17 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 incorrect ||= !await painted(expand) || !await painted(download);
             }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
         },
-        async "artifact-expansion"({ opener, surface, split }) {
+        async "artifact-expansion"({ opener, surface, split, navigation }) {
             let launched;
             await step("artifact-expansion", "Expand the artifact and check its bounds and title", async () => {
                 launched = await opener.isVisible() && await opener.isEnabled();
-                if (launched)
-                    await opener.click({ timeout: 1500 });
+                if (!launched)
+                    return;
+                await opener.click({ timeout: 1500 });
+                if (navigation) {
+                    await navigation.trigger.click({ timeout: 1500 });
+                    await navigation.destination.click({ timeout: 1500 });
+                }
             }, [{ observation: "wrong-size", locator: surface, measure: async () => {
                         if (launched === undefined)
                             return false;
