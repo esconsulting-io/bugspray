@@ -52,7 +52,15 @@ try {
     badge.setAttribute("style", "border-radius:999px;align-items:center;gap:4px;padding:2px 8px");
   });
   await check("artifact-transcript", rich, "pass");
-  const disclosure = transcript.artifact.locator("button");
+  const disclosure = transcript.artifact.locator('button[aria-controls="reply"]');
+  // Document previews can have their own disclosure before the message footer.
+  await disclosure.evaluate(button => {
+    const footer = document.createElement("footer");
+    button.replaceWith(footer);
+    footer.appendChild(button);
+    footer.insertAdjacentHTML("beforebegin", '<button aria-controls="columns" aria-expanded="false">Show columns</button><div hidden id="columns"></div>');
+  });
+  await check("artifact-transcript", rich, "pass");
   await disclosure.evaluate(el => { el.textContent = "1 reply"; });
   await check("artifact-transcript", rich, "fail");
   await disclosure.evaluate(el => { el.textContent = "Hide 1 reply"; el.setAttribute("aria-expanded", "true"); });

@@ -889,7 +889,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
                 parseFloat(getComputedStyle(badge).borderTopLeftRadius) < badge.getBoundingClientRect().height / 2;
             })) return true;
             if (!message.replies?.length) return false;
-            const button = row.querySelector("button[aria-controls][aria-expanded]");
+            const button = (row.querySelector(":scope > footer") ?? row).querySelector("button[aria-controls][aria-expanded]");
             const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls")!);
             if (!button || !visible(button) || !pane || !container.contains(pane)) return true;
             const collapsed = button.getAttribute("aria-expanded") === "false";
