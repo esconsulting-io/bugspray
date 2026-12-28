@@ -22,6 +22,208 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const divider = { chat: find("chat"), artifact: find("sidebar") };
+  await page.setContent('<main style="display:flex;height:300px;gap:1px"><div style="flex:1;display:flex"><section id="chat" style="flex:1"></section></div><aside id="sidebar" style="width:45%"></aside></main>');
+  await check("artifact-divider", divider, "pass");
+  await divider.artifact.evaluate(node => node.style.width = "75%");
+  await divider.chat.evaluate(node => node.parentElement!.style.cssText += ";padding:8px;border:1px solid;border-radius:8px");
+  await check("artifact-divider", divider, "fail");
+  await divider.chat.evaluate(node => node.parentElement!.style.cssText = "flex:1;display:flex");
+  await check("artifact-divider", divider, "pass");
+
+  const transcript = { artifact: find("thread"), messages: [{ title: "Jo", date: "Today", description: "Ready?" }, { title: "Sam", description: "Yes" }] };
+  await page.setContent('<ol id="thread"><li><strong>Jo</strong><div>Today</div><div>Ready?</div></li><li><acorn-heading><h3>Sam</h3></acorn-heading><acorn-text>Yes</acorn-text></li></ol>');
+  await check("artifact-transcript", transcript, "fail");
+  await transcript.artifact.locator("li").first().evaluate(el => el.innerHTML = '<acorn-heading><h3>Jo</h3></acorn-heading><acorn-text tone="secondary">Today</acorn-text><acorn-text>Ready?</acorn-text>');
+  await check("artifact-transcript", transcript, "pass");
+  const cited = transcript.artifact.locator("li").first();
+  await cited.evaluate(row => row.insertAdjacentHTML("afterbegin",
+    '<acorn-source-citation><div hidden><acorn-heading><h3>Report</h3></acorn-heading></div></acorn-source-citation>'));
+  await check("artifact-transcript", transcript, "pass");
+  await cited.evaluate(row => {
+    row.querySelector("[hidden]")!.removeAttribute("hidden");
+    row.querySelector("h3")!.textContent = "Jo";
+    row.querySelector(":scope > acorn-heading")!.setAttribute("hidden", "");
+  });
+  await check("artifact-transcript", transcript, "fail");
+  await cited.evaluate(row => {
+    row.querySelector("acorn-source-citation")!.remove();
+    row.querySelector(":scope > acorn-heading")!.removeAttribute("hidden");
+  });
+  const headline = cited.locator("h3");
+  await headline.evaluate(h => h.innerHTML = '<a href="/article">Jo<span data-acorn-web-source-external style="display:block;width:16px;height:16px"></span></a>');
+  await check("artifact-transcript", transcript, "fail");
+  await headline.locator("span").evaluate(icon => icon.style.display = "inline-block");
+  await check("artifact-transcript", transcript, "pass");
+  await cited.evaluate(row => row.insertAdjacentHTML("afterbegin", '<acorn-source-citation><a href="/article">Publisher</a></acorn-source-citation>'));
+  await check("artifact-transcript", transcript, "fail");
+  await cited.locator("acorn-source-citation").evaluate(el => el.remove());
+  await cited.evaluate(row => {
+    row.setAttribute("data-news-extra", "");
+    row.tabIndex = -1;
+    row.style.outline = "2px solid blue";
+    row.focus();
+  });
+  await check("artifact-transcript", transcript, "fail");
+  await cited.evaluate(row => { row.style.outline = "none"; row.style.backgroundColor = "#eee"; });
+  await check("artifact-transcript", transcript, "pass");
+  await cited.evaluate(row => { row.blur(); row.removeAttribute("style"); row.removeAttribute("tabindex"); row.removeAttribute("data-news-extra"); });
+  await headline.evaluate(h => h.textContent = "Jo");
+  const plain = transcript.artifact.locator("li").last();
+  await plain.evaluate(row => row.insertAdjacentHTML("beforeend", "<footer><p>Thread replies are unavailable.</p></footer>"));
+  await check("artifact-transcript", transcript, "fail");
+  await plain.locator("footer").evaluate(footer => footer.remove());
+  const rich = { ...transcript, messages: [{ ...transcript.messages[0]!, reactions: [{ name: "Seen", emoji: "👀", count: 2 }],
+    attachments: [{ name: "Quote.pdf" }], replies: [{ title: "Kim", description: "Sent" }] }, transcript.messages[1]!] };
+  await check("artifact-transcript", rich, "fail");
+  await transcript.artifact.locator("li").first().evaluate(el => el.insertAdjacentHTML("beforeend",
+    '<acorn-badge aria-label="Seen: 2">👀 2</acorn-badge><acorn-file-thumbnail presentation="compact">Quote.pdf</acorn-file-thumbnail>' +
+    '<button aria-controls="reply" aria-expanded="false">View 1 reply</button><div hidden id="reply"></div>'));
+  // A filename and an accessible reaction label alone can hide a stretched file or illegible count.
+  await page.addStyleTag({ content: "acorn-file-thumbnail {display:block;width:640px} acorn-badge {display:inline-flex}" });
+  await check("artifact-transcript", rich, "fail");
+  await page.addStyleTag({ content: "acorn-file-thumbnail {width:17rem}" });
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("acorn-badge").evaluate(badge => {
+    badge.innerHTML = '<span style="font-size:16px">👀</span><span style="font-size:12px">2</span>';
+    badge.setAttribute("style", "border-radius:999px;align-items:center;gap:4px;padding:2px 8px");
+  });
+  await check("artifact-transcript", rich, "fail");
+  const disclosure = transcript.artifact.locator('button[aria-controls="reply"]');
+  await disclosure.evaluate(button => {
+    button.innerHTML = '<acorn-avatar>Kim</acorn-avatar><span>1 reply</span>';
+    button.setAttribute("aria-label", "Open thread with 1 reply");
+    const root = document.createElement("section");
+    document.body.insertBefore(root,document.querySelector("ol"));
+    root.appendChild(document.querySelector("ol")!);
+    root.appendChild(document.querySelector("#reply")!);
+    root.id = "history";
+  });
+  rich.artifact = find("history");
+  // Document previews can have their own disclosure before the message footer.
+  await disclosure.evaluate(button => {
+    const footer = document.createElement("footer");
+    button.replaceWith(footer);
+    footer.appendChild(button);
+    footer.insertAdjacentHTML("beforebegin", '<button aria-controls="columns" aria-expanded="false">Show columns</button><div hidden id="columns"></div>');
+  });
+  await check("artifact-transcript", rich, "pass");
+  await disclosure.evaluate(el => el.setAttribute("aria-expanded", "true"));
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("#reply").evaluate(el => {
+    el.removeAttribute("hidden");
+    el.innerHTML = '<button aria-label="Close thread">Close</button><div data-acorn-slack-thread-messages><article><acorn-heading><h3>Kim</h3></acorn-heading><acorn-text>Sent</acorn-text></article></div>';
+  });
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("#reply").evaluate(el => {
+    const parent = document.createElement("article");
+    for (const child of Array.from(document.querySelectorAll("li:first-child > :not(footer)"))) parent.appendChild(child.cloneNode(true));
+    el.insertBefore(parent,el.firstChild);
+  });
+  await check("artifact-transcript", rich, "pass");
+  const selected = page.locator("#history li").first();
+  await selected.evaluate(el => (el as HTMLElement).style.backgroundColor = "#f8f9fa");
+  await check("artifact-transcript", rich, "fail");
+  await selected.evaluate(el => (el as HTMLElement).style.backgroundColor = "");
+  const photo = { ...rich, messages: [rich.messages[0]!, { ...transcript.messages[1]!,
+    attachments: [{name:"Coast.jpg", mimeType:"image/jpeg"}, {name:"Map.pdf", mimeType:"application/pdf"}] }] };
+  await plain.evaluate(el => el.insertAdjacentHTML("beforeend",
+    '<div><div data-email-file style="width:17rem"><acorn-file-thumbnail presentation="compact">Coast.jpg</acorn-file-thumbnail><button aria-expanded="false">Preview</button></div></div>' +
+    '<div><div data-email-file style="width:17rem"><acorn-file-thumbnail presentation="compact">Map.pdf</acorn-file-thumbnail><button aria-expanded="false">Preview</button></div></div>'));
+  await check("artifact-transcript", photo, "fail");
+  await plain.locator("button").first().evaluate(button => {
+    button.setAttribute("aria-expanded", "true");
+    button.parentElement!.insertAdjacentHTML("afterend", '<div data-email-preview><div data-document-image><img width="20" height="20" alt="Coast" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="></div></div>');
+  });
+  await check("artifact-transcript", photo, "pass");
+  await plain.locator("button").last().evaluate(button => button.setAttribute("aria-expanded","true"));
+  await check("artifact-transcript", photo, "fail");
+  await plain.evaluate(el => el.querySelectorAll("div").forEach(div => div.remove()));
+  // A fixed-height document host left hundreds of pixels between a photo and its reactions.
+  await page.locator("#reply > article").evaluate(parent => parent.insertAdjacentHTML("beforeend",
+    '<div data-email-preview style="height:560px"><div data-document-image><img style="display:block;width:240px;height:160px" alt="Photo"></div></div>'));
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("[data-email-preview]").evaluate(preview => (preview as HTMLElement).style.height = "auto");
+  await check("artifact-transcript", rich, "pass");
+  await page.locator("[data-acorn-slack-thread-messages]").evaluate(list => (list as HTMLElement).style.height = "1600px");
+  await check("artifact-transcript", rich, "fail");
+  await page.addStyleTag({content:"#reply{max-height:60vh;overflow-y:auto}"});
+  await check("artifact-transcript", rich, "pass");
+  await disclosure.locator("span").evaluate(el => { el.textContent = "2 replies"; });
+  await check("artifact-transcript", rich, "fail");
+
+  const email = { thread: find("email") };
+  await page.setContent('<section id="email"><button data-email-toggle><span>Alex</span><span>Today</span></button><div data-email-files><acorn-file-thumbnail>Terms.pdf</acorn-file-thumbnail><acorn-document-reader><p data-document-identity hidden>Terms.pdf</p></acorn-document-reader></div></section>');
+  await check("email-thread", email, "fail");
+  await email.thread.locator("span").last().evaluate(el => el.style.color = "#666");
+  await check("email-thread", email, "pass");
+  await email.thread.locator("p").evaluate(el => el.removeAttribute("hidden"));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("p").evaluate(el => el.remove());
+  await check("email-thread", email, "pass");
+
+  await email.thread.evaluate(el => el.insertAdjacentHTML("beforeend", '<button data-acorn-popover-trigger style="display:flex;width:120px"><span style="min-width:0">procurement@department.example</span><svg width="12" height="12"></svg></button>'));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("svg").evaluate(el => el.setAttribute("style", "flex:none"));
+  await check("email-thread", email, "pass");
+
+  await email.thread.evaluate(el => el.insertAdjacentHTML("afterbegin", "<header><button>Expand all</button></header>"));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("header button").evaluate(el => el.textContent = "Reply");
+  await check("email-thread", email, "pass");
+
+  await email.thread.evaluate(el => el.insertAdjacentHTML("beforeend", '<div data-email-file><acorn-file-thumbnail presentation="list">Renewal.pdf</acorn-file-thumbnail></div>'));
+  await check("email-thread", email, "fail");
+  await email.thread.locator("[data-email-file] acorn-file-thumbnail").evaluate(el => el.setAttribute("presentation", "compact"));
+  await check("email-thread", email, "pass");
+
+  const controls = { artifact: find("artifact"), expand: find("expand") };
+  const inline = { ...controls, placement: "inline" as const, download: find("download") };
+  await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');
+  await check("artifact-controls", inline, "fail");
+  await check("artifact-controls", { ...controls, placement: "sidebar" }, "fail");
+  await page.mouse.move(0, 0);
+  await page.setContent('<style>article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
+  await check("artifact-controls", inline, "pass");
+  await page.setContent('<article id="artifact"><button id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
+  await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
+  await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
+
+  const expansion = { opener: find("expand"), surface: find("surface") };
+  await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.opener.evaluate(button => button.removeAttribute("hidden"));
+  await check("artifact-expansion", expansion, "pass");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.innerHTML = '<h2 data-acorn-dialog-title>Quiz</h2><div data-acorn-prepared-card-header><acorn-heading>Quiz</acorn-heading></div>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
+  await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "pass");
+  for (const width of [980, 1050]) {
+    await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
+    await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");
+  }
+
+  const timeline = find("timeline");
+  const events = [{ title: "Call", status: null, icon: "phone" }];
+  await page.setContent(`<ol id="timeline"><li data-acorn-milestone-row><span data-acorn-milestone-marker>
+    <svg data-acorn-icon="phone"></svg></span><h3>Call</h3><span data-acorn-milestone-state>Completed</span></li></ol>`);
+  await check("timeline-events", { timeline, events }, "fail");
+  await timeline.locator("[data-acorn-milestone-state]").evaluate(el => el.textContent = "");
+  await check("timeline-events", { timeline, events }, "pass");
+  const completed = [{ ...events[0]!, status: "completed" }];
+  const status = timeline.locator("[data-acorn-milestone-state]");
+  await status.evaluate(el => el.innerHTML = '<span style="color:green">Completed</span>');
+  await check("timeline-events", { timeline, events: completed }, "fail");
+  await status.evaluate(el => el.textContent = "Completed");
+  await check("timeline-events", { timeline, events: completed }, "pass");
+  await status.evaluate(el => el.textContent = "");
+  await timeline.locator("svg").evaluate(el => el.remove());
+  await check("timeline-events", { timeline, events }, "fail");
+
   const panel = { tabs: find("tabs"), content: find("first") };
   await page.setContent('<div id="tabs" style="--acorn-space-md:1rem">Overview</div><div id="first">Description</div>');
   await check("tab-content-gap", panel, "fail");
@@ -99,6 +301,15 @@ try {
   await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
   await check("artifact-recovery", { ...failedRead, artifact: find("missing") }, "unverified");
 
+  await page.setContent('<article id="failed"><div data-document-reader data-state="unavailable"><acorn-inline-alert role="status" style="display:block">Attachment unavailable<button>Try again</button></acorn-inline-alert></div></article>');
+  await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
+  await failedRead.artifact.locator("button").evaluate(el => el.remove());
+  await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
+  await check("artifact-recovery", failedRead, "fail");
+
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block" role="alert">Preview failed<button>Try again</button></acorn-inline-alert></article>');
+  await check("artifact-recovery", failedRead, "pass");
+
   const player = { artifact: find("audio"), shape: "audio-player" as const };
   await page.setContent('<article id="audio"><div role="status" aria-label="Loading audio" data-acorn-artifact-loading="audio-player"><acorn-skeleton aria-hidden="true" style="display:block;height:54px"></acorn-skeleton></div></article>');
   await check("audio-loading", player, "pass");
@@ -148,7 +359,25 @@ try {
     el.attachShadow({mode:"open"}).innerHTML = '<div data-graphic style="width:20px;height:20px"><slot name="graphic"></slot></div><h3>No results</h3>';
   });
   await check("artifact-empty-state", { result, framed: false }, "pass");
+  await result.locator("h3").evaluate(el => el.textContent = "Messages");
+  await check("artifact-empty-state", { result, framed: false, label: "Messages" }, "fail");
+  await result.locator("h3").evaluate(el => el.textContent = "No messages");
+  await check("artifact-empty-state", { result, framed: false, label: "Messages" }, "pass");
   await check("artifact-empty-state", { result, framed: true }, "fail");
+  await result.evaluate(el => {
+    el.setAttribute("data-acorn-table-reader", "");
+    const state = el.querySelector("acorn-empty-state")!;
+    state.removeAttribute("variant");
+    state.setAttribute("style", "display:block");
+    state.shadowRoot!.querySelector("h3")!.style.margin = "0";
+  });
+  await check("artifact-empty-state", { result, framed: true }, "fail");
+  await result.evaluate(el => el.style.paddingBlock = "16px");
+  await check("artifact-empty-state", { result, framed: true }, "pass");
+  await result.evaluate(el => {
+    el.removeAttribute("data-acorn-table-reader");
+    el.querySelector("acorn-empty-state")!.setAttribute("variant", "panel");
+  });
   await result.evaluate(el => el.style.transform = "translateX(100vw)");
   await check("artifact-empty-state", { result, framed: false }, "fail");
   await result.evaluate(el => el.style.removeProperty("transform"));
@@ -177,6 +406,21 @@ try {
   });
   await check("uniform-card-edges", { cards }, "fail");
   await page.setContent('<article><div style="border-left:1px solid silver">Grid</div><button style="box-shadow:inset 0 0 0 2px blue">Focused</button></article>');
+  await check("uniform-card-edges", { cards }, "pass");
+
+  await page.setContent('<style>[data-separator]{position:relative;width:1px;height:50px}[data-separator]::before{content:"";position:absolute;inset:0;width:1px;background:silver}</style><article><div data-pane="primary"></div><div data-separator></div><div data-pane="companion"></div></article>');
+  await check("uniform-card-edges", { cards }, "pass");
+  await cards.locator("[data-pane=primary]").evaluate(el => el.remove());
+  await check("uniform-card-edges", { cards }, "fail");
+  await page.setContent('<article><div data-acorn-artifact-card data-selected style="border:1px solid #2266fa">Email</div><div id="split"></div></article>');
+  await check("uniform-card-edges", { cards }, "fail");
+  await cards.locator("[data-selected]").evaluate(el => el.style.borderColor = "silver");
+  await check("uniform-card-edges", { cards }, "pass");
+  await find("split").evaluate(el => {
+    el.attachShadow({mode:"open"}).innerHTML = '<div data-pane="companion" tabindex="-1" style="outline:2px solid rgb(0,95,204)">Thread</div>';
+  });
+  await check("uniform-card-edges", { cards }, "fail");
+  await cards.locator("[data-pane]").evaluate(el => el.style.outline = "none");
   await check("uniform-card-edges", { cards }, "pass");
 
   for (const broken of [false, true]) {
@@ -235,6 +479,16 @@ try {
     await check("focus-indicator-visible", { control: page.locator("button") }, verdict);
     await page.setContent('<style>button:focus-visible {outline:none;background:blue}</style><button>Custom focus</button>');
     await check("focus-indicator-visible", { control: page.locator("button") }, "unverified");
+  }
+  for (const treatment of ["outline:2px solid #2064ff", "outline:2px solid #555", "box-shadow:inset 0 -2px #555", "text-decoration:underline", ""]) {
+    await page.setContent(`<style>button:focus-visible {outline:none;background:#eee;${treatment}}</style><acorn-popover><button>Recipients</button></acorn-popover>`);
+    await check("focus-indicator-visible", { control: page.locator("button") }, treatment ? "fail" : "pass");
+  }
+  for (const highlight of [true, false]) {
+    await page.setContent(`<style>button {background:transparent} button:focus-visible {outline:none;${highlight ? "background:#eee" : ""}}
+      button:focus-visible svg {stroke-width:3}</style><div data-acorn-email-thread><button data-acorn-popover-trigger>
+      To Maya <svg width="16" height="16" stroke="black" fill="none"><path d="M2 5L8 11L14 5"/></svg></button></div>`);
+    await check("focus-indicator-visible", { control: page.locator("button") }, highlight ? "fail" : "pass");
   }
   console.log("Design probes verified in Chromium.");
 } finally {

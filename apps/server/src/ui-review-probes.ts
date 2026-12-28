@@ -166,6 +166,13 @@ export async function measureState(locator: Locator, state: MeasuredState): Prom
   }
 }
 
+type TranscriptMessage = {
+  title: string; date?: string; description?: string;
+  attachments?: readonly { name: string; mimeType?: string; expanded?: boolean }[];
+  reactions?: readonly { name: string; emoji?: string; count?: number }[];
+  replyCount?: number;
+  replies?: readonly TranscriptMessage[];
+};
 type Targets = {
   "return-preserves-context": { launcher: Locator; detail: Locator; dismiss: Locator; signals: readonly Locator[]; scroller: Locator };
   "select-visible-labels": { controls: Locator };
@@ -197,7 +204,13 @@ type Targets = {
   "artifact-action": { artifact: Locator; control: Locator; run: () => Promise<void> };
   "artifact-refresh": { artifact: Locator; content: Locator; refresh: () => Promise<void> };
   "visual-generation": { artifact: Locator };
-  "artifact-empty-state": { result: Locator; framed: boolean };
+  "artifact-divider": { chat: Locator; artifact: Locator };
+  "artifact-transcript": { artifact: Locator; messages: readonly TranscriptMessage[] };
+  "email-thread": { thread: Locator };
+  "artifact-controls": { artifact: Locator; expand: Locator } & ({ placement: "inline"; download: Locator } | { placement: "sidebar" | "expanded" });
+  "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
+  "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
+  "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
@@ -505,7 +518,17 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         const outline = parseFloat(style.outlineWidth) > 0 && !["none", "hidden"].includes(style.outlineStyle)
           && opaque(style.outlineColor) ? style.outline : "";
         const shadow = style.boxShadow !== "none" && !style.boxShadow.startsWith("rgba(0, 0, 0, 0)") ? style.boxShadow : "";
-        return { outline, shadow };
+        let acorn = false;
+        for (let node: Element | null = element; node;) {
+          if (node.localName.startsWith("acorn-") || node.hasAttribute("data-acorn-email-thread")) { acorn = true; break; }
+          const root = node.getRootNode();
+          node = node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+        }
+        const recipient = element.matches("[data-acorn-email-thread] [data-acorn-popover-trigger]");
+        const chevron = recipient && element.querySelector(":scope > svg");
+        return { recipient, chevronWeight: chevron ? getComputedStyle(chevron).strokeWidth : null,
+          outline, shadow, background: style.backgroundColor, underline: style.textDecorationLine.includes("underline"),
+          acornFocus: acorn && !matchMedia("(forced-colors: active)").matches };
       }, undefined, { timeout: 1000 }).catch(() => null);
       const initial = await paint();
       // Compare the entire viewport so an outer ring or a focus-within
@@ -523,6 +546,12 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         const focused = await frame();
         if (!resting || !focused) return null;
         if (resting.equals(focused)) return false;
+        if (current.acornFocus) {
+          if (current.outline || current.shadow !== initial.shadow || (current.underline && !initial.underline)) return false;
+          if (current.recipient) return current.background === "rgba(0, 0, 0, 0)" && !current.underline &&
+            !!current.chevronWeight && current.chevronWeight !== initial.chevronWeight;
+          return current.background !== initial.background;
+        }
         if (current.outline && current.outline !== initial.outline || current.shadow && current.shadow !== initial.shadow) return true;
         // A pseudo-element, border or other treatment needs separate visual evidence.
         return null;
@@ -767,8 +796,9 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           if (!inspected) return false;
           if (!await artifact.isVisible()) return null;
           const alert = artifact.locator("acorn-inline-alert:visible");
-          if (await alert.count() !== 1 || await alert.getByRole("alert").count() !== 1 ||
-              !(await alert.getByRole("alert").innerText()).trim()) return true;
+          const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+          const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+          if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim()) return true;
           const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
           return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
             await retry.count() !== Number(retryable) ||
@@ -834,10 +864,227 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         { observation: "unsafe-presentation", locator: artifact, measure: async () => issues?.unsafe ?? null },
       ]);
     },
-    async "artifact-empty-state"({ result, framed }) {
+    async "artifact-divider"({ chat, artifact }) {
+      let framed: boolean | null = false;
+      await step("artifact-divider", "Measure the divider and alignment of the visible panels", async () => {
+        const [a, b] = await Promise.all([chat.boundingBox(), artifact.boundingBox()]);
+        if (!a || !b) { framed = null; return; }
+        const gap = Math.max(b.x - a.x - a.width, a.x - b.x - b.width);
+        framed = Math.abs(gap - 1) > 0.5 || Math.abs(a.y - b.y) > 0.5 ||
+          Math.abs(a.y + a.height - b.y - b.height) > 0.5;
+      }, [{ observation: "extra-frame", locator: chat, measure: async () => framed }]);
+    },
+    async "artifact-transcript"({ artifact, messages }) {
+      let mismatch: boolean | null = false;
+      await step("artifact-transcript", "Inspect the sender, time and reply of each supplied message", async () => {
+        mismatch = await artifact.evaluate((root, supplied) => {
+          if (!root.getClientRects().length || !supplied.length) return null;
+          const visible = (node: Element) => !!node.getClientRects().length && getComputedStyle(node).visibility === "visible";
+          const rem = parseFloat(getComputedStyle(root.ownerDocument.documentElement).fontSize);
+          const rows = (root.matches("ol") ? root : root.querySelector("ol"))?.children;
+          function missing(container: Element, message: TranscriptMessage): boolean {
+            const row = container.querySelector(":scope > article") ?? container;
+            function matches(selector: string, value: string) {
+              // A citation preview has its own heading even while closed.
+              const field = row.querySelector(`${selector}:not(acorn-source-citation *)`);
+              return field?.textContent === value && visible(field);
+            }
+            if (!matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
+              (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
+              (message.description && !matches('acorn-text:not([tone="secondary"])', message.description))) return true;
+            if (row.matches("[data-news-extra]:focus") && !matchMedia("(forced-colors: active)").matches &&
+              !["none", "hidden"].includes(getComputedStyle(row).outlineStyle) && parseFloat(getComputedStyle(row).outlineWidth) > 0) return true;
+            const icon = row.querySelector("acorn-heading a [data-acorn-web-source-external]");
+            const headline = icon?.closest("a");
+            if (headline && Array.from(row.querySelectorAll<HTMLAnchorElement>("acorn-source-citation a"))
+              .some(link => link.href === headline.href)) return true;
+            if (headline && icon && visible(icon)) {
+              const text = headline.ownerDocument.createRange();
+              text.selectNodeContents(headline);
+              text.setEndBefore(icon);
+              const last = Array.from(text.getClientRects()).filter(rect => rect.width && rect.height).at(-1);
+              const glyph = icon.getBoundingClientRect();
+              if (last && (glyph.top >= last.bottom || glyph.bottom <= last.top)) return true;
+            }
+            for (const image of Array.from(row.querySelectorAll("[data-email-preview] [data-document-image] > img")).filter(visible)) {
+              const preview = image.closest("[data-email-preview]")!;
+              if (preview.getBoundingClientRect().bottom - image.getBoundingClientRect().bottom > rem * 2) return true;
+            }
+            const files = Array.from(row.querySelectorAll('acorn-file-thumbnail[presentation="compact"]')).filter(visible);
+            if (message.attachments?.some((file, i) => {
+              const thumbnail = files[i];
+              if (!thumbnail?.textContent?.includes(file.name)) return true;
+              const card = thumbnail.closest("[data-email-file]") ?? thumbnail;
+              const toggle = card.querySelector("button[aria-expanded]");
+              if (file.mimeType && toggle) {
+                const mime = file.mimeType.split(";", 1)[0]!.trim().toLowerCase();
+                const photo = mime === "application/octet-stream" ? /\.(?:jpe?g|png|gif|webp|svg)$/i.test(file.name) : mime.startsWith("image/");
+                const expanded = file.expanded ?? photo;
+                if (toggle.getAttribute("aria-expanded") !== String(expanded)) return true;
+                if (photo && expanded) {
+                  const image = card.parentElement?.querySelector<HTMLImageElement>("[data-email-preview] [data-document-image] > img");
+                  if (!image || !visible(image) || !image.naturalWidth) return true;
+                }
+              }
+              return card.getBoundingClientRect().width > 17 * rem + 1;
+            })) return true;
+            const badges = Array.from(row.querySelectorAll("acorn-badge")).filter(visible);
+            if (message.reactions?.some(reaction => {
+              const count = reaction.count ?? 1;
+              const badge = badges.find(b => b.getAttribute("aria-label") === reaction.name + ": " + count);
+              if (!badge) return true;
+              const [emoji, total] = Array.from(badge.children);
+              return !emoji || !total || !visible(emoji) || !visible(total) ||
+                (reaction.emoji !== undefined && emoji.textContent !== reaction.emoji) || total.textContent !== String(count) ||
+                parseFloat(getComputedStyle(emoji).fontSize) < rem * 0.875 || parseFloat(getComputedStyle(total).fontSize) < rem * 0.6875 ||
+                parseFloat(getComputedStyle(badge).borderTopLeftRadius) < badge.getBoundingClientRect().height / 2;
+            })) return true;
+            if (!message.replies?.length) {
+              const notice = row.querySelector(":scope > footer > p");
+              return !message.replyCount && !!notice && visible(notice) && /repl.*unavailable/i.test(notice.textContent ?? "");
+            }
+            const button = (row.querySelector(":scope > footer") ?? row).querySelector("button[aria-controls][aria-expanded]");
+            const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls")!);
+            if (!button || !visible(button) || !pane || !root.contains(pane) || container.contains(pane)) return true;
+            const count = message.replies.length;
+            const label = count + (count === 1 ? " reply" : " replies");
+            const avatars = Array.from(button.querySelectorAll("acorn-avatar")).filter(visible);
+            if (button.querySelector("span:last-child")?.textContent !== label ||
+              avatars.length !== Math.min(3, new Set(message.replies.map(reply => reply.title)).size)) return true;
+            if (button.getAttribute("aria-expanded") === "false") return visible(pane);
+            // Opening a thread must not paint a partial selection panel around its source.
+            const sibling = container.nextElementSibling ?? container.previousElementSibling;
+            if (sibling) {
+              const other = sibling.querySelector(":scope > article") ?? sibling;
+              if (getComputedStyle(row).backgroundColor !== getComputedStyle(other).backgroundColor ||
+                getComputedStyle(container).backgroundColor !== getComputedStyle(sibling).backgroundColor) return true;
+            }
+            // A long, side-by-side thread must scroll without moving the channel off screen.
+            if (pane.getBoundingClientRect().height > window.innerHeight ||
+              (pane.scrollHeight > pane.clientHeight + 1 && !["auto", "scroll"].includes(getComputedStyle(pane).overflowY))) return true;
+            return missingThread(pane, message);
+          }
+          function missingThread(pane: Element, message: TranscriptMessage) {
+            const parent = pane.querySelector(":scope > article");
+            const close = pane.querySelector('button[aria-label="Close thread"]');
+            const replies = Array.from(pane.querySelectorAll("[data-acorn-slack-thread-messages] > article")).filter(visible);
+            return !visible(pane) || !close || !visible(close) || !parent || missing(parent, { ...message, replies: undefined }) ||
+              replies.length !== (message.replies?.length ?? 0) ||
+              !!message.replies?.some((reply, i) => missing(replies[i]!, reply));
+          }
+          if (rows?.length && !visible(rows[0]!)) {
+            // A narrow reader replaces the channel until the thread closes.
+            const index = Array.from(rows).findIndex(row => row.querySelector("footer button[aria-expanded=true]"));
+            const id = rows[index]?.querySelector("footer button[aria-expanded=true]")?.getAttribute("aria-controls");
+            const pane = id && root.ownerDocument.getElementById(id);
+            return !pane || !root.contains(pane) || !supplied[index] || missingThread(pane, supplied[index]!);
+          }
+          return !rows || rows.length !== supplied.length || supplied.some((message, index) => missing(rows[index]!, message));
+        }, messages, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "unclear-message", locator: artifact, measure: async () => mismatch }]);
+    },
+    async "email-thread"({ thread }) {
+      let mismatch: boolean | null = false;
+      await step("email-thread", "Compare rendered sender and timestamp colors and inspect visible file labels", async () => {
+        mismatch = await thread.evaluate(root => {
+          const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
+          const headers = Array.from(root.querySelectorAll("[data-email-toggle]")).filter(visible);
+          if (!headers.length) return null;
+          if (Array.from(root.querySelectorAll("header button")).some(button => visible(button) && /^(expand|collapse) all$/i.test(button.textContent?.trim() ?? ""))) return true;
+          for (const header of headers) {
+            const [sender, date] = Array.from(header.querySelectorAll(":scope > span"));
+            if (!sender || !date || !visible(sender) || !visible(date) || getComputedStyle(sender).color === getComputedStyle(date).color) return true;
+          }
+          for (const trigger of Array.from(root.querySelectorAll("[data-acorn-popover-trigger]")).filter(visible)) {
+            const icon = trigger.querySelector("svg")?.getBoundingClientRect();
+            if (!icon || icon.height <= 0 || icon.width < icon.height * 0.9) return true;
+          }
+          for (const file of Array.from(root.querySelectorAll("[data-email-file]")).filter(visible)) {
+            if (!file.querySelector('acorn-file-thumbnail[presentation="compact"]')) return true;
+          }
+          for (const title of Array.from(root.querySelectorAll("[data-email-files] [data-document-identity]"))) {
+            if (!visible(title)) continue;
+            const name = title.textContent?.trim();
+            const file = title.closest("acorn-document-reader")?.parentElement?.querySelector("acorn-file-thumbnail");
+            if (name && file && visible(file) && file.textContent?.includes(name)) return true;
+          }
+          return false;
+        }, undefined, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "unclear-email", locator: thread, measure: async () => mismatch }]);
+    },
+    async "artifact-controls"(targets) {
+      const { artifact, expand, placement } = targets;
+      const painted = (control: Locator) => control.evaluateAll(nodes =>
+        nodes.length === 1 && nodes[0]!.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+      let incorrect: boolean | null = false;
+      await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+        if (targets.placement !== "inline") {
+          const icon = placement === "sidebar" ? "layout-sidebar-right-expand" : "layout-sidebar-right-collapse";
+          incorrect = !await painted(expand) || !await painted(expand.locator('[data-acorn-icon="' + icon + '"]'));
+          return;
+        }
+        const { download } = targets;
+        const hover = await page.evaluate(() => matchMedia("(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))").matches);
+        if (hover && await artifact.evaluate(node => node.matches(":hover,:focus-within"))) {
+          incorrect = null;
+          return;
+        }
+        incorrect = await painted(expand) === hover || await painted(download) === hover;
+        if (hover) await artifact.hover({ timeout: 1500 });
+        incorrect ||= !await painted(expand) || !await painted(download);
+      }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
+    },
+    async "artifact-expansion"({ opener, surface, split }) {
+      let launched: boolean | undefined;
+      await step("artifact-expansion", "Expand the artifact and check its bounds and title", async () => {
+        launched = await opener.isVisible() && await opener.isEnabled();
+        if (launched) await opener.click({ timeout: 1500 });
+      }, [{ observation: "wrong-size", locator: surface, measure: async () => {
+        if (launched === undefined) return false;
+        if (!launched || !await surface.isVisible()) return true;
+        const box = await surface.boundingBox();
+        if (!box) return true;
+        if (split) {
+          const layout = await split.boundingBox();
+          if (!layout) return null;
+          const available = layout.width - 1;
+          return Math.abs(box.width - Math.min(available * 0.75, available - 320)) > 1;
+        }
+        const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+        return Math.max(Math.abs(box.x), Math.abs(box.y), Math.abs(box.width - viewport.width), Math.abs(box.height - viewport.height)) > 1;
+      } }, { observation: "duplicate-title", locator: surface, measure: async () => {
+        if (!await surface.isVisible()) return false;
+        return surface.evaluate(root => {
+          const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
+          return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading"))
+            .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
+        });
+      } }]);
+    },
+    async "timeline-events"({ timeline, events }) {
+      let mismatch: boolean | null = false;
+      await step("timeline-events", "Compare ordered event markers and status with the source", async () => {
+        mismatch = await timeline.evaluate((root, expected) => {
+          if (!root.checkVisibility() || !expected.length) return null;
+          const rows = Array.from(root.querySelectorAll("[data-acorn-milestone-row]"));
+          return rows.length !== expected.length || rows.some((row, index) => {
+            const event = expected[index]!;
+            const state = row.querySelector("[data-acorn-milestone-state]");
+            const icons = row.querySelectorAll("[data-acorn-milestone-marker] svg");
+            return row.querySelector("h3")?.textContent !== event.title ||
+              (state?.textContent?.trim().toLowerCase() || null) !== event.status ||
+              (event.status !== null && (!state?.checkVisibility() || state.getBoundingClientRect().width <= 1)) ||
+              (event.status !== null && event.status !== "error" && state !== null &&
+                (state.matches("acorn-badge") || getComputedStyle(state.firstElementChild ?? state).color !== getComputedStyle(row).color)) ||
+              icons.length !== 1 || !icons[0]!.checkVisibility() || icons[0]!.getAttribute("data-acorn-icon") !== event.icon;
+          });
+        }, events, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "incorrect-event", locator: timeline, measure: async () => mismatch }]);
+    },
+    async "artifact-empty-state"({ result, framed, label }) {
       let mismatch: boolean | null = false;
       await step("artifact-empty-state", "Inspect the completed empty result and its frame, heading and graphic", async () => {
-        mismatch = await result.evaluate((root, insideFrame) => {
+        mismatch = await result.evaluate((root, { insideFrame, label }) => {
           const visible = (node: Element) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === "visible";
           if (!visible(root)) return null;
           const states = root.matches("acorn-empty-state") ? [root] : Array.from(root.querySelectorAll("acorn-empty-state")).filter(visible);
@@ -849,12 +1096,19 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const headings = "h1,h2,h3,h4,h5,h6";
           const title = Array.from(shadow.querySelectorAll(headings)).concat(Array.from(state.querySelectorAll("[slot=heading],[slot=heading] *")))
             .find(el => el.matches(headings) && visible(el));
-          if (!title?.textContent?.trim()) return true;
+          if (!title?.textContent?.trim() || title.textContent.trim() === label?.trim()) return true;
           const range = document.createRange();
           range.selectNodeContents(title);
           const bounds = range.getBoundingClientRect();
           if (!bounds.width || bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1) return true;
           const graphic = shadow.querySelector("[data-graphic]");
+          const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader]") ? state.parentElement : null;
+          if (frame) {
+            const box = frame.getBoundingClientRect();
+            const style = getComputedStyle(frame);
+            const top = graphic && visible(graphic) ? graphic.getBoundingClientRect().top : bounds.top;
+            if (top <= box.top + parseFloat(style.borderTopWidth) || bounds.bottom >= box.bottom - parseFloat(style.borderBottomWidth)) return true;
+          }
           if (graphic && visible(graphic)) {
             const box = graphic.getBoundingClientRect();
             for (const icon of Array.from(state.querySelectorAll("[slot=graphic], [slot=graphic] svg"))) {
@@ -864,7 +1118,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             }
           }
           return false;
-        }, framed, { timeout: 1000 }).catch(() => null);
+        }, { insideFrame: framed, label }, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
     },
     async "uniform-card-edges"({ cards }) {
@@ -895,7 +1149,17 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             const box = el.getBoundingClientRect();
             if (!box.width || !box.height) continue;
             measured = true;
-            if (stripe(getComputedStyle(el))) return true;
+            const paint = getComputedStyle(el);
+            if (stripe(paint)) return true;
+            if (!matchMedia("(forced-colors: active)").matches && el.matches("[data-acorn-artifact-card][data-selected], [data-pane][tabindex='-1']")) {
+              const colors = [paint.borderTopWidth !== "0px" && paint.borderTopColor, paint.outlineStyle !== "none" && paint.outlineColor];
+              if (colors.some(color => {
+                const rgb = color && /^rgba?\((\d+), (\d+), (\d+)/.exec(color);
+                return rgb && Number(rgb[3]) - Math.max(Number(rgb[1]), Number(rgb[2])) > 32;
+              })) return true;
+            }
+            // The separator occupies its own track between panes, not an edge of either card.
+            if (el.matches("[data-pane=primary] + [data-separator]:has(+ [data-pane=companion])")) continue;
             for (const pseudo of ["::before", "::after"]) {
               const style = getComputedStyle(el, pseudo);
               if (["none", "normal"].includes(style.content) || style.display === "none"

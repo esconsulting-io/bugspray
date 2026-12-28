@@ -115,10 +115,10 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "focus-indicator-visible": {
-        readonly version: 1;
+        readonly version: 4;
         readonly targets: {
             readonly control: "One initially unfocused keyboard stop.";
-            readonly ring: "Control or its visible focus wrapper. Measures changed outlines and box shadows only.";
+            readonly ring: "Control or its visible focus wrapper. Check Acorn for a changed background without focus outlines, shadows or underlines. Keep Email Thread recipients transparent and change the chevron weight instead. Respect forced colors.";
         };
         readonly expect: readonly [{
             readonly observation: "focus-indicator";
@@ -461,7 +461,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-recovery": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly artifact: "Failed artifact surface.";
             readonly retryable: "Whether the read can be repeated safely.";
@@ -490,9 +490,95 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
-    readonly "artifact-empty-state": {
+    readonly "artifact-divider": {
         readonly version: 1;
         readonly targets: {
+            readonly chat: "Visible conversation panel inside the inbox.";
+            readonly artifact: "Adjacent visible artifact sidebar.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "extra-frame";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-transcript": {
+        readonly version: 7;
+        readonly targets: {
+            readonly artifact: "Visible thread reader.";
+            readonly messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message. Supply attachment mimeType to check automatic photos and compact documents, or expanded for intentional toggles. Check matching row backgrounds and independent scrolling.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unclear-message";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "email-thread": {
+        readonly version: 3;
+        readonly targets: {
+            readonly thread: "Visible Acorn email reader with at least one message. Also run with a file preview open.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unclear-email";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-controls": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "A ready inline artifact or open sidebar.";
+            readonly expand: "Its expand or collapse button.";
+            readonly download: "Inline only, the whole artifact download control.";
+            readonly placement: "inline, sidebar or expanded";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-controls";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-expansion": {
+        readonly version: 2;
+        readonly targets: {
+            readonly opener: "The ready artifact's expand button.";
+            readonly surface: "The fullscreen dialog or sidebar panel.";
+            readonly split: "For sidebar expansion only, the containing split layout.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "wrong-size";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "duplicate-title";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "timeline-events": {
+        readonly version: 2;
+        readonly targets: {
+            readonly timeline: "Visible Acorn milestones body.";
+            readonly events: "Ordered source titles, explicit status or null and expected Tabler marker names.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "incorrect-event";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "artifact-empty-state": {
+        readonly version: 2;
+        readonly targets: {
+            readonly label: "Original section label when supplied, to distinguish it from an empty heading.";
             readonly result: "Visible empty artifact body or its EmptyState.";
             readonly framed: "True when the result already sits inside a card or panel.";
         };
@@ -504,7 +590,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "uniform-card-edges": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items.";
         };
@@ -654,6 +740,23 @@ export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
  */
 export declare function readVisibleText(locator: Locator): Promise<string | undefined>;
 export declare function measureState(locator: Locator, state: MeasuredState): Promise<boolean | null>;
+type TranscriptMessage = {
+    title: string;
+    date?: string;
+    description?: string;
+    attachments?: readonly {
+        name: string;
+        mimeType?: string;
+        expanded?: boolean;
+    }[];
+    reactions?: readonly {
+        name: string;
+        emoji?: string;
+        count?: number;
+    }[];
+    replyCount?: number;
+    replies?: readonly TranscriptMessage[];
+};
 type Targets = {
     "return-preserves-context": {
         launcher: Locator;
@@ -789,7 +892,41 @@ type Targets = {
     "visual-generation": {
         artifact: Locator;
     };
+    "artifact-divider": {
+        chat: Locator;
+        artifact: Locator;
+    };
+    "artifact-transcript": {
+        artifact: Locator;
+        messages: readonly TranscriptMessage[];
+    };
+    "email-thread": {
+        thread: Locator;
+    };
+    "artifact-controls": {
+        artifact: Locator;
+        expand: Locator;
+    } & ({
+        placement: "inline";
+        download: Locator;
+    } | {
+        placement: "sidebar" | "expanded";
+    });
+    "artifact-expansion": {
+        opener: Locator;
+        surface: Locator;
+        split?: Locator;
+    };
+    "timeline-events": {
+        timeline: Locator;
+        events: readonly {
+            title: string;
+            status: string | null;
+            icon: string;
+        }[];
+    };
     "artifact-empty-state": {
+        label?: string;
         result: Locator;
         framed: boolean;
     };
