@@ -236,8 +236,8 @@ export const canonicalProbes = {
         expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
     },
     "artifact-transcript": {
-        version: 6,
-        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message. Include open photo previews and long threads with independent scrolling." },
+        version: 7,
+        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message. Supply attachment mimeType to check automatic photos and compact documents, or expanded for intentional toggles. Check matching row backgrounds and independent scrolling." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
@@ -1170,6 +1170,19 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             if (!thumbnail?.textContent?.includes(file.name))
                                 return true;
                             const card = thumbnail.closest("[data-email-file]") ?? thumbnail;
+                            const toggle = card.querySelector("button[aria-expanded]");
+                            if (file.mimeType && toggle) {
+                                const mime = file.mimeType.split(";", 1)[0].trim().toLowerCase();
+                                const photo = mime === "application/octet-stream" ? /\.(?:jpe?g|png|gif|webp|svg)$/i.test(file.name) : mime.startsWith("image/");
+                                const expanded = file.expanded ?? photo;
+                                if (toggle.getAttribute("aria-expanded") !== String(expanded))
+                                    return true;
+                                if (photo && expanded) {
+                                    const image = card.parentElement?.querySelector("[data-email-preview] [data-document-image] > img");
+                                    if (!image || !visible(image) || !image.naturalWidth)
+                                        return true;
+                                }
+                            }
                             return card.getBoundingClientRect().width > 17 * rem + 1;
                         }))
                             return true;
@@ -1202,6 +1215,14 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return true;
                         if (button.getAttribute("aria-expanded") === "false")
                             return visible(pane);
+                        // Opening a thread must not paint a partial selection panel around its source.
+                        const sibling = container.nextElementSibling ?? container.previousElementSibling;
+                        if (sibling) {
+                            const other = sibling.querySelector(":scope > article") ?? sibling;
+                            if (getComputedStyle(row).backgroundColor !== getComputedStyle(other).backgroundColor ||
+                                getComputedStyle(container).backgroundColor !== getComputedStyle(sibling).backgroundColor)
+                                return true;
+                        }
                         // A long, side-by-side thread must scroll without moving the channel off screen.
                         if (pane.getBoundingClientRect().height > window.innerHeight ||
                             (pane.scrollHeight > pane.clientHeight + 1 && !["auto", "scroll"].includes(getComputedStyle(pane).overflowY)))

@@ -88,6 +88,24 @@ try {
     el.insertBefore(parent,el.firstChild);
   });
   await check("artifact-transcript", rich, "pass");
+  const selected = page.locator("#history li").first();
+  await selected.evaluate(el => (el as HTMLElement).style.backgroundColor = "#f8f9fa");
+  await check("artifact-transcript", rich, "fail");
+  await selected.evaluate(el => (el as HTMLElement).style.backgroundColor = "");
+  const photo = { ...rich, messages: [rich.messages[0]!, { ...transcript.messages[1]!,
+    attachments: [{name:"Coast.jpg", mimeType:"image/jpeg"}, {name:"Map.pdf", mimeType:"application/pdf"}] }] };
+  await plain.evaluate(el => el.insertAdjacentHTML("beforeend",
+    '<div><div data-email-file style="width:17rem"><acorn-file-thumbnail presentation="compact">Coast.jpg</acorn-file-thumbnail><button aria-expanded="false">Preview</button></div></div>' +
+    '<div><div data-email-file style="width:17rem"><acorn-file-thumbnail presentation="compact">Map.pdf</acorn-file-thumbnail><button aria-expanded="false">Preview</button></div></div>'));
+  await check("artifact-transcript", photo, "fail");
+  await plain.locator("button").first().evaluate(button => {
+    button.setAttribute("aria-expanded", "true");
+    button.parentElement!.insertAdjacentHTML("afterend", '<div data-email-preview><div data-document-image><img width="20" height="20" alt="Coast" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs="></div></div>');
+  });
+  await check("artifact-transcript", photo, "pass");
+  await plain.locator("button").last().evaluate(button => button.setAttribute("aria-expanded","true"));
+  await check("artifact-transcript", photo, "fail");
+  await plain.evaluate(el => el.querySelectorAll("div").forEach(div => div.remove()));
   // A fixed-height document host left hundreds of pixels between a photo and its reactions.
   await page.locator("#reply > article").evaluate(parent => parent.insertAdjacentHTML("beforeend",
     '<div data-email-preview style="height:560px"><div data-document-image><img style="display:block;width:240px;height:160px" alt="Photo"></div></div>'));

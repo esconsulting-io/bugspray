@@ -168,7 +168,7 @@ export async function measureState(locator: Locator, state: MeasuredState): Prom
 
 type TranscriptMessage = {
   title: string; date?: string; description?: string;
-  attachments?: readonly { name: string }[];
+  attachments?: readonly { name: string; mimeType?: string; expanded?: boolean }[];
   reactions?: readonly { name: string; emoji?: string; count?: number }[];
   replyCount?: number;
   replies?: readonly TranscriptMessage[];
@@ -880,6 +880,17 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
               const thumbnail = files[i];
               if (!thumbnail?.textContent?.includes(file.name)) return true;
               const card = thumbnail.closest("[data-email-file]") ?? thumbnail;
+              const toggle = card.querySelector("button[aria-expanded]");
+              if (file.mimeType && toggle) {
+                const mime = file.mimeType.split(";", 1)[0]!.trim().toLowerCase();
+                const photo = mime === "application/octet-stream" ? /\.(?:jpe?g|png|gif|webp|svg)$/i.test(file.name) : mime.startsWith("image/");
+                const expanded = file.expanded ?? photo;
+                if (toggle.getAttribute("aria-expanded") !== String(expanded)) return true;
+                if (photo && expanded) {
+                  const image = card.parentElement?.querySelector<HTMLImageElement>("[data-email-preview] [data-document-image] > img");
+                  if (!image || !visible(image) || !image.naturalWidth) return true;
+                }
+              }
               return card.getBoundingClientRect().width > 17 * rem + 1;
             })) return true;
             const badges = Array.from(row.querySelectorAll("acorn-badge")).filter(visible);
@@ -906,6 +917,13 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             if (button.querySelector("span:last-child")?.textContent !== label ||
               avatars.length !== Math.min(3, new Set(message.replies.map(reply => reply.title)).size)) return true;
             if (button.getAttribute("aria-expanded") === "false") return visible(pane);
+            // Opening a thread must not paint a partial selection panel around its source.
+            const sibling = container.nextElementSibling ?? container.previousElementSibling;
+            if (sibling) {
+              const other = sibling.querySelector(":scope > article") ?? sibling;
+              if (getComputedStyle(row).backgroundColor !== getComputedStyle(other).backgroundColor ||
+                getComputedStyle(container).backgroundColor !== getComputedStyle(sibling).backgroundColor) return true;
+            }
             // A long, side-by-side thread must scroll without moving the channel off screen.
             if (pane.getBoundingClientRect().height > window.innerHeight ||
               (pane.scrollHeight > pane.clientHeight + 1 && !["auto", "scroll"].includes(getComputedStyle(pane).overflowY))) return true;
