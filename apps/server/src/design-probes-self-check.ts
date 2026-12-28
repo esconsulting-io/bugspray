@@ -303,6 +303,20 @@ try {
 
   await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
   const failedRead = { artifact: find("failed"), retryable: true };
+  const retryFlow = { ...failedRead, recovered: find("recovered") };
+  // A convincing but inert retry button must not count as recovery.
+  await check("artifact-recovery", retryFlow, "fail");
+  await failedRead.artifact.evaluate(el => el.insertAdjacentHTML("beforeend", '<p id="prior">Last version</p>'));
+  const refresh = { ...retryFlow, retained: find("prior") };
+  await failedRead.artifact.locator("button").evaluate(button => {
+    button.onclick = () => {
+      button.closest("acorn-inline-alert")!.remove();
+      document.getElementById("prior")!.id = "recovered";
+    };
+  });
+  await check("artifact-recovery", refresh, "pass");
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  await check("artifact-recovery", refresh, "fail");
   await check("artifact-recovery", failedRead, "pass");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
   await failedRead.artifact.locator("button").evaluate(el => el.remove());

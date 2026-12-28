@@ -223,8 +223,8 @@ export const canonicalProbes = {
     expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
   },
   "artifact-recovery": {
-    version: 2,
-    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+    version: 3,
+    targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },
   "visual-generation": {

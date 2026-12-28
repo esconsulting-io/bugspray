@@ -219,8 +219,8 @@ export const canonicalProbes = {
         expect: [{ observation: "broken-layout", state: "present", before: false, after: false }]
     },
     "artifact-recovery": {
-        version: 2,
-        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely." },
+        version: 3,
+        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
         expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
     },
     "visual-generation": {
@@ -1065,24 +1065,37 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     }
                 }]);
         },
-        async "artifact-recovery"({ artifact, retryable }) {
+        async "artifact-recovery"({ artifact, retryable, recovered, retained }) {
             let inspected = false;
-            await step("artifact-recovery", "Inspect failed artifact read", async () => { inspected = true; }, [{
+            let invalid = false;
+            const alert = artifact.locator("acorn-inline-alert:visible");
+            const retry = alert.getByRole("button", { name: /^(try again|retry)($| )/i });
+            const check = async () => {
+                if (!await artifact.isVisible())
+                    return;
+                inspected = true;
+                const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
+                const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
+                invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
+                    await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
+                    await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
+                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+                    (!!retained && !await retained.isVisible());
+                if (invalid || !recovered)
+                    return;
+                if (!retryable || await recovered.isVisible()) {
+                    invalid = true;
+                    return;
+                }
+                await retry.press("Enter");
+                await recovered.waitFor({ state: "visible", timeout: 5000 }).catch(() => { invalid = true; });
+            };
+            await step("artifact-recovery", recovered ? "Retry the failed artifact and verify recovery" : "Inspect failed artifact", check, [{
                     observation: "bad-recovery", locator: artifact,
                     measure: async () => {
                         if (!inspected)
-                            return false;
-                        if (!await artifact.isVisible())
-                            return null;
-                        const alert = artifact.locator("acorn-inline-alert:visible");
-                        const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
-                        const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
-                        if (await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim())
-                            return true;
-                        const retry = artifact.getByRole("button", { name: /^(try again|retry)($| )/i });
-                        return await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
-                            await retry.count() !== Number(retryable) ||
-                            (retryable && (!await retry.isEnabled() || await alert.getByRole("button").and(retry).count() !== 1));
+                            return await artifact.isVisible() ? false : null;
+                        return invalid || (!!recovered && (!await recovered.isVisible() || await alert.count() !== 0));
                     }
                 }]);
         },
