@@ -543,7 +543,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";
@@ -551,6 +551,11 @@ export declare const canonicalProbes: {
         };
         readonly expect: readonly [{
             readonly observation: "wrong-size";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "duplicate-title";
             readonly state: "present";
             readonly before: false;
             readonly after: false;

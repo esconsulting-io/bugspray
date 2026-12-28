@@ -194,6 +194,14 @@ try {
   await check("artifact-expansion", expansion, "fail");
   await expansion.opener.evaluate(button => button.removeAttribute("hidden"));
   await check("artifact-expansion", expansion, "pass");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.innerHTML = '<h2 data-acorn-dialog-title>Quiz</h2><div data-acorn-prepared-card-header><acorn-heading>Quiz</acorn-heading></div>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
+  await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "pass");
   for (const width of [980, 1050]) {
     await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
     await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");

@@ -82,6 +82,7 @@ const probeFailures: Record<string, string> = {
   "artifact-transcript.unclear-message": "Keep the external link icon on the final headline line. Check message order, sender, timestamp, body, compact files up to 17rem wide, automatic photo previews, compact documents, consistent row backgrounds, space below open photos, independent scrolling for long side-by-side threads, rounded emoji pills with visible counts and participant avatars, reply counts and a closable thread with its original message against the supplied transcript.",
   "email-thread.unclear-email": "Check for bulk expand controls, sender contrast, compressed recipient chevrons and repeated preview filenames.",
   "artifact-controls.incorrect-controls": "The inline actions have incorrect visibility or the sidebar uses the wrong expansion icon.",
+  "artifact-expansion.duplicate-title": "The expanded artifact repeats its title inside the reader.",
   "artifact-expansion.wrong-size": "The expand control is missing or the expanded artifact has the wrong dimensions.",
   "timeline-events.incorrect-event": "The timeline changes an event, hides or overemphasizes its status, or shows the wrong marker.",
   "artifact-empty-state.nonstandard-empty-state": "The result lacks one standard empty state, a visible heading distinct from the section label, the right frame or a fitting graphic.",

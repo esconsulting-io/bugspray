@@ -251,9 +251,9 @@ export const canonicalProbes = {
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 1,
+        version: 2,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
-        expect: [{ observation: "wrong-size", state: "present", before: false, after: false }]
+        expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
     "timeline-events": {
         version: 2,
@@ -1326,7 +1326,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         },
         async "artifact-expansion"({ opener, surface, split }) {
             let launched;
-            await step("artifact-expansion", "Expand the artifact and check its bounds", async () => {
+            await step("artifact-expansion", "Expand the artifact and check its bounds and title", async () => {
                 launched = await opener.isVisible() && await opener.isEnabled();
                 if (launched)
                     await opener.click({ timeout: 1500 });
@@ -1347,6 +1347,14 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         }
                         const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
                         return Math.max(Math.abs(box.x), Math.abs(box.y), Math.abs(box.width - viewport.width), Math.abs(box.height - viewport.height)) > 1;
+                    } }, { observation: "duplicate-title", locator: surface, measure: async () => {
+                        if (!await surface.isVisible())
+                            return false;
+                        return surface.evaluate(root => {
+                            const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
+                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading"))
+                                .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
+                        });
                     } }]);
         },
         async "timeline-events"({ timeline, events }) {
