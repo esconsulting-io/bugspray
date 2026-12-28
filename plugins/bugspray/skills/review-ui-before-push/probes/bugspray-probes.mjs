@@ -236,8 +236,8 @@ export const canonicalProbes = {
         expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
     },
     "artifact-transcript": {
-        version: 4,
-        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and View/Hide reply labels with the correct count." },
+        version: 5,
+        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
@@ -1181,22 +1181,38 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                                 parseFloat(getComputedStyle(badge).borderTopLeftRadius) < badge.getBoundingClientRect().height / 2;
                         }))
                             return true;
-                        if (!message.replies?.length)
-                            return false;
+                        if (!message.replies?.length) {
+                            const notice = row.querySelector(":scope > footer > p");
+                            return !message.replyCount && !!notice && visible(notice) && /repl.*unavailable/i.test(notice.textContent ?? "");
+                        }
                         const button = (row.querySelector(":scope > footer") ?? row).querySelector("button[aria-controls][aria-expanded]");
                         const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls"));
-                        if (!button || !visible(button) || !pane || !container.contains(pane))
+                        if (!button || !visible(button) || !pane || !root.contains(pane) || container.contains(pane))
                             return true;
-                        const collapsed = button.getAttribute("aria-expanded") === "false";
                         const count = message.replies.length;
-                        const label = (collapsed ? "View " : "Hide ") + count + (count === 1 ? " reply" : " replies");
-                        if (button.innerText.trim() !== label)
+                        const label = count + (count === 1 ? " reply" : " replies");
+                        const avatars = Array.from(button.querySelectorAll("acorn-avatar")).filter(visible);
+                        if (button.querySelector("span:last-child")?.textContent !== label ||
+                            avatars.length !== Math.min(3, new Set(message.replies.map(reply => reply.title)).size))
                             return true;
-                        if (collapsed)
+                        if (button.getAttribute("aria-expanded") === "false")
                             return visible(pane);
-                        const replies = Array.from(pane.querySelectorAll("article")).filter(visible);
-                        return !visible(pane) || replies.length !== message.replies.length ||
-                            message.replies.some((reply, i) => missing(replies[i], reply));
+                        return missingThread(pane, message);
+                    }
+                    function missingThread(pane, message) {
+                        const parent = pane.querySelector(":scope > article");
+                        const close = pane.querySelector('button[aria-label="Close thread"]');
+                        const replies = Array.from(pane.querySelectorAll("[data-acorn-slack-thread-messages] > article")).filter(visible);
+                        return !visible(pane) || !close || !visible(close) || !parent || missing(parent, { ...message, replies: undefined }) ||
+                            replies.length !== (message.replies?.length ?? 0) ||
+                            !!message.replies?.some((reply, i) => missing(replies[i], reply));
+                    }
+                    if (rows?.length && !visible(rows[0])) {
+                        // A narrow reader replaces the channel until the thread closes.
+                        const index = Array.from(rows).findIndex(row => row.querySelector("footer button[aria-expanded=true]"));
+                        const id = rows[index]?.querySelector("footer button[aria-expanded=true]")?.getAttribute("aria-controls");
+                        const pane = id && root.ownerDocument.getElementById(id);
+                        return !pane || !root.contains(pane) || !supplied[index] || missingThread(pane, supplied[index]);
                     }
                     return !rows || rows.length !== supplied.length || supplied.some((message, index) => missing(rows[index], message));
                 }, messages, { timeout: 1000 }).catch(() => null);

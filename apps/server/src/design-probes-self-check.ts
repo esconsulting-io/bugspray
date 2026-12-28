@@ -36,6 +36,10 @@ try {
   await check("artifact-transcript", transcript, "fail");
   await transcript.artifact.locator("li").first().evaluate(el => el.innerHTML = '<acorn-heading><h3>Jo</h3></acorn-heading><acorn-text tone="secondary">Today</acorn-text><acorn-text>Ready?</acorn-text>');
   await check("artifact-transcript", transcript, "pass");
+  const plain = transcript.artifact.locator("li").last();
+  await plain.evaluate(row => row.insertAdjacentHTML("beforeend", "<footer><p>Thread replies are unavailable.</p></footer>"));
+  await check("artifact-transcript", transcript, "fail");
+  await plain.locator("footer").evaluate(footer => footer.remove());
   const rich = { ...transcript, messages: [{ ...transcript.messages[0]!, reactions: [{ name: "Seen", emoji: "👀", count: 2 }],
     attachments: [{ name: "Quote.pdf" }], replies: [{ title: "Kim", description: "Sent" }] }, transcript.messages[1]!] };
   await check("artifact-transcript", rich, "fail");
@@ -51,8 +55,18 @@ try {
     badge.innerHTML = '<span style="font-size:16px">👀</span><span style="font-size:12px">2</span>';
     badge.setAttribute("style", "border-radius:999px;align-items:center;gap:4px;padding:2px 8px");
   });
-  await check("artifact-transcript", rich, "pass");
+  await check("artifact-transcript", rich, "fail");
   const disclosure = transcript.artifact.locator('button[aria-controls="reply"]');
+  await disclosure.evaluate(button => {
+    button.innerHTML = '<acorn-avatar>Kim</acorn-avatar><span>1 reply</span>';
+    button.setAttribute("aria-label", "Open thread with 1 reply");
+    const root = document.createElement("section");
+    document.body.insertBefore(root,document.querySelector("ol"));
+    root.appendChild(document.querySelector("ol")!);
+    root.appendChild(document.querySelector("#reply")!);
+    root.id = "history";
+  });
+  rich.artifact = find("history");
   // Document previews can have their own disclosure before the message footer.
   await disclosure.evaluate(button => {
     const footer = document.createElement("footer");
@@ -61,19 +75,21 @@ try {
     footer.insertAdjacentHTML("beforebegin", '<button aria-controls="columns" aria-expanded="false">Show columns</button><div hidden id="columns"></div>');
   });
   await check("artifact-transcript", rich, "pass");
-  await disclosure.evaluate(el => { el.textContent = "1 reply"; });
-  await check("artifact-transcript", rich, "fail");
-  await disclosure.evaluate(el => { el.textContent = "Hide 1 reply"; el.setAttribute("aria-expanded", "true"); });
+  await disclosure.evaluate(el => el.setAttribute("aria-expanded", "true"));
   await check("artifact-transcript", rich, "fail");
   await page.locator("#reply").evaluate(el => {
     el.removeAttribute("hidden");
-    el.innerHTML = "<article><acorn-heading><h3>Kim</h3></acorn-heading><acorn-text>Sent</acorn-text></article>";
+    el.innerHTML = '<button aria-label="Close thread">Close</button><div data-acorn-slack-thread-messages><article><acorn-heading><h3>Kim</h3></acorn-heading><acorn-text>Sent</acorn-text></article></div>';
+  });
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("#reply").evaluate(el => {
+    const parent = document.createElement("article");
+    for (const child of Array.from(document.querySelectorAll("li:first-child > :not(footer)"))) parent.appendChild(child.cloneNode(true));
+    el.insertBefore(parent,el.firstChild);
   });
   await check("artifact-transcript", rich, "pass");
-  await disclosure.evaluate(el => { el.textContent = "View 1 reply"; });
+  await disclosure.locator("span").evaluate(el => { el.textContent = "2 replies"; });
   await check("artifact-transcript", rich, "fail");
-  await disclosure.evaluate(el => { el.textContent = "Hide 1 reply"; });
-  await check("artifact-transcript", { ...transcript, messages: [...transcript.messages].reverse() }, "fail");
 
   const email = { thread: find("email") };
   await page.setContent('<section id="email"><button data-email-toggle><span>Alex</span><span>Today</span></button><div data-email-files><acorn-file-thumbnail>Terms.pdf</acorn-file-thumbnail><acorn-document-reader><p data-document-identity hidden>Terms.pdf</p></acorn-document-reader></div></section>');

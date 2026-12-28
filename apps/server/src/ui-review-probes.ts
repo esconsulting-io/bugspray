@@ -170,6 +170,7 @@ type TranscriptMessage = {
   title: string; date?: string; description?: string;
   attachments?: readonly { name: string }[];
   reactions?: readonly { name: string; emoji?: string; count?: number }[];
+  replyCount?: number;
   replies?: readonly TranscriptMessage[];
 };
 type Targets = {
@@ -888,18 +889,35 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
                 parseFloat(getComputedStyle(emoji).fontSize) < rem * 0.875 || parseFloat(getComputedStyle(total).fontSize) < rem * 0.6875 ||
                 parseFloat(getComputedStyle(badge).borderTopLeftRadius) < badge.getBoundingClientRect().height / 2;
             })) return true;
-            if (!message.replies?.length) return false;
+            if (!message.replies?.length) {
+              const notice = row.querySelector(":scope > footer > p");
+              return !message.replyCount && !!notice && visible(notice) && /repl.*unavailable/i.test(notice.textContent ?? "");
+            }
             const button = (row.querySelector(":scope > footer") ?? row).querySelector("button[aria-controls][aria-expanded]");
             const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls")!);
-            if (!button || !visible(button) || !pane || !container.contains(pane)) return true;
-            const collapsed = button.getAttribute("aria-expanded") === "false";
+            if (!button || !visible(button) || !pane || !root.contains(pane) || container.contains(pane)) return true;
             const count = message.replies.length;
-            const label = (collapsed ? "View " : "Hide ") + count + (count === 1 ? " reply" : " replies");
-            if ((button as HTMLElement).innerText.trim() !== label) return true;
-            if (collapsed) return visible(pane);
-            const replies = Array.from(pane.querySelectorAll("article")).filter(visible);
-            return !visible(pane) || replies.length !== message.replies.length ||
-              message.replies.some((reply, i) => missing(replies[i]!, reply));
+            const label = count + (count === 1 ? " reply" : " replies");
+            const avatars = Array.from(button.querySelectorAll("acorn-avatar")).filter(visible);
+            if (button.querySelector("span:last-child")?.textContent !== label ||
+              avatars.length !== Math.min(3, new Set(message.replies.map(reply => reply.title)).size)) return true;
+            if (button.getAttribute("aria-expanded") === "false") return visible(pane);
+            return missingThread(pane, message);
+          }
+          function missingThread(pane: Element, message: TranscriptMessage) {
+            const parent = pane.querySelector(":scope > article");
+            const close = pane.querySelector('button[aria-label="Close thread"]');
+            const replies = Array.from(pane.querySelectorAll("[data-acorn-slack-thread-messages] > article")).filter(visible);
+            return !visible(pane) || !close || !visible(close) || !parent || missing(parent, { ...message, replies: undefined }) ||
+              replies.length !== (message.replies?.length ?? 0) ||
+              !!message.replies?.some((reply, i) => missing(replies[i]!, reply));
+          }
+          if (rows?.length && !visible(rows[0]!)) {
+            // A narrow reader replaces the channel until the thread closes.
+            const index = Array.from(rows).findIndex(row => row.querySelector("footer button[aria-expanded=true]"));
+            const id = rows[index]?.querySelector("footer button[aria-expanded=true]")?.getAttribute("aria-controls");
+            const pane = id && root.ownerDocument.getElementById(id);
+            return !pane || !root.contains(pane) || !supplied[index] || missingThread(pane, supplied[index]!);
           }
           return !rows || rows.length !== supplied.length || supplied.some((message, index) => missing(rows[index]!, message));
         }, messages, { timeout: 1000 }).catch(() => null);
