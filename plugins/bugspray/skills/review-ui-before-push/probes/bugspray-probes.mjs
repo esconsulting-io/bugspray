@@ -266,6 +266,11 @@ export const canonicalProbes = {
         targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
         expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
     },
+    "inline-sparkline": {
+        version: 1,
+        targets: { trend: "One visible inline sparkline wrapper in a sentence." },
+        expect: [{ observation: "extra-content-or-controls", state: "present", before: false, after: false }]
+    },
     "uniform-card-edges": {
         version: 3,
         targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },
@@ -1448,6 +1453,21 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     return false;
                 }, { insideFrame: framed, label }, { timeout: 1000 }).catch(() => null);
             }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
+        },
+        async "inline-sparkline"({ trend }) {
+            let mismatch = false;
+            await step("inline-sparkline", "Check that the inline sparkline has no visible text or controls", async () => {
+                mismatch = await trend.evaluate(el => {
+                    const bounds = el.getBoundingClientRect();
+                    if (!bounds.width || !bounds.height)
+                        return null;
+                    const chart = el.querySelector(":scope > acorn-chart");
+                    return Math.abs(bounds.width - 44) > 0.5 || Math.abs(bounds.height - 14) > 0.5
+                        || !el.getAttribute("aria-label")?.trim() || el.children.length !== 1 || !!el.textContent?.trim()
+                        || !chart?.hasAttribute("inert") || getComputedStyle(el).pointerEvents !== "none"
+                        || el.hasAttribute("tabindex") || !!el.closest("button,a,[role=button],[title],acorn-source-citation");
+                }, undefined, { timeout: 1000 }).catch(() => null);
+            }, [{ observation: "extra-content-or-controls", locator: trend, measure: async () => mismatch }]);
         },
         async "uniform-card-edges"({ cards }) {
             let accent = false;

@@ -131,6 +131,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "artifact-expansion": "Expand inline artifacts to fullscreen and sidebars to three quarters",
   "timeline-events": "Timeline events retain their supplied status and marker",
   "artifact-empty-state": "Empty artifacts use the shared empty state with one frame",
+  "inline-sparkline": "Keep each inline trend a static 44 by 14 pixel line with an accessible name",
   "uniform-card-edges": "No component has a decorative side stripe in any state",
   "row-roles-aligned": "Comparable values share an edge",
   "invalid-field-revealed": "Submission reveals and focuses the invalid field",

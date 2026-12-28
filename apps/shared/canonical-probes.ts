@@ -270,6 +270,11 @@ export const canonicalProbes = {
     targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },
+  "inline-sparkline": {
+    version: 1,
+    targets: { trend: "One visible inline sparkline wrapper in a sentence." },
+    expect: [{ observation: "extra-content-or-controls", state: "present", before: false, after: false }]
+  },
   "uniform-card-edges": {
     version: 3,
     targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },

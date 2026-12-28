@@ -186,6 +186,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "artifact-expansion": "An artifact fails to expand to the expected size.",
   "timeline-events": "A timeline event has the wrong status, order or marker.",
   "artifact-empty-state": "An empty artifact uses inconsistent framing or content.",
+  "inline-sparkline": "An inline trend includes extra content, interactive controls or incorrect sizing.",
   "uniform-card-edges": "A component has a decorative stripe on one side.",
   "row-roles-aligned": "Values in the same column start or end at different positions.",
   "invalid-field-revealed": "The invalid field or its message stayed hidden, or the field did not receive focus.",

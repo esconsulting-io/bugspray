@@ -589,6 +589,18 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "inline-sparkline": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trend: "One visible inline sparkline wrapper in a sentence.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "extra-content-or-controls";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "uniform-card-edges": {
         readonly version: 3;
         readonly targets: {
@@ -929,6 +941,9 @@ type Targets = {
         label?: string;
         result: Locator;
         framed: boolean;
+    };
+    "inline-sparkline": {
+        trend: Locator;
     };
     "uniform-card-edges": {
         cards: Locator;

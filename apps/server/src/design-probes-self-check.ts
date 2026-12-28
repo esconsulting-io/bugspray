@@ -177,6 +177,17 @@ try {
   await email.thread.locator("[data-email-file] acorn-file-thumbnail").evaluate(el => el.setAttribute("presentation", "compact"));
   await check("email-thread", email, "pass");
 
+  const trend = find("trend");
+  const line = '<acorn-chart inert></acorn-chart>';
+  const plainTrend = '<span id="trend" aria-label="Rising" style="display:inline-block;width:44px;height:14px;pointer-events:none">' + line + '</span>';
+  for (const invalid of ['<button>' + plainTrend + '</button>', plainTrend.replace(line, '84' + line),
+    plainTrend.replace(line, '<svg></svg>' + line), plainTrend.replace(" inert", ""), plainTrend.replace("44px", "112px")]) {
+    await page.setContent(invalid);
+    await check("inline-sparkline", { trend }, "fail");
+  }
+  await page.setContent('<main tabindex="-1">Orders ' + plainTrend + " rose.</main>");
+  await check("inline-sparkline", { trend }, "pass");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');

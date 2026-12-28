@@ -211,6 +211,7 @@ type Targets = {
   "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
   "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
+  "inline-sparkline": { trend: Locator };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
@@ -1120,6 +1121,20 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           return false;
         }, { insideFrame: framed, label }, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
+    },
+    async "inline-sparkline"({ trend }) {
+      let mismatch: boolean | null = false;
+      await step("inline-sparkline", "Check that the inline sparkline has no visible text or controls", async () => {
+        mismatch = await trend.evaluate(el => {
+          const bounds = el.getBoundingClientRect();
+          if (!bounds.width || !bounds.height) return null;
+          const chart = el.querySelector(":scope > acorn-chart");
+          return Math.abs(bounds.width - 44) > 0.5 || Math.abs(bounds.height - 14) > 0.5
+            || !el.getAttribute("aria-label")?.trim() || el.children.length !== 1 || !!el.textContent?.trim()
+            || !chart?.hasAttribute("inert") || getComputedStyle(el).pointerEvents !== "none"
+            || el.hasAttribute("tabindex") || !!el.closest("button,a,[role=button],[title],acorn-source-citation");
+        }, undefined, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "extra-content-or-controls", locator: trend, measure: async () => mismatch }]);
     },
     async "uniform-card-edges"({ cards }) {
       let accent: boolean | null = false;
