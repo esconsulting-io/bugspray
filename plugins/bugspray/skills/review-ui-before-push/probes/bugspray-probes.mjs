@@ -1160,6 +1160,9 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
                             (message.description && !matches('acorn-text:not([tone="secondary"])', message.description)))
                             return true;
+                        if (row.matches("[data-news-extra]:focus") && !matchMedia("(forced-colors: active)").matches &&
+                            !["none", "hidden"].includes(getComputedStyle(row).outlineStyle) && parseFloat(getComputedStyle(row).outlineWidth) > 0)
+                            return true;
                         const icon = row.querySelector("acorn-heading a [data-acorn-web-source-external]");
                         const headline = icon?.closest("a");
                         if (headline && Array.from(row.querySelectorAll("acorn-source-citation a"))

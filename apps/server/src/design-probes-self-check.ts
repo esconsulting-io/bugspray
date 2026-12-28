@@ -58,6 +58,16 @@ try {
   await cited.evaluate(row => row.insertAdjacentHTML("afterbegin", '<acorn-source-citation><a href="/article">Publisher</a></acorn-source-citation>'));
   await check("artifact-transcript", transcript, "fail");
   await cited.locator("acorn-source-citation").evaluate(el => el.remove());
+  await cited.evaluate(row => {
+    row.setAttribute("data-news-extra", "");
+    row.tabIndex = -1;
+    row.style.outline = "2px solid blue";
+    row.focus();
+  });
+  await check("artifact-transcript", transcript, "fail");
+  await cited.evaluate(row => { row.style.outline = "none"; row.style.backgroundColor = "#eee"; });
+  await check("artifact-transcript", transcript, "pass");
+  await cited.evaluate(row => { row.blur(); row.removeAttribute("style"); row.removeAttribute("tabindex"); row.removeAttribute("data-news-extra"); });
   await headline.evaluate(h => h.textContent = "Jo");
   const plain = transcript.artifact.locator("li").last();
   await plain.evaluate(row => row.insertAdjacentHTML("beforeend", "<footer><p>Thread replies are unavailable.</p></footer>"));

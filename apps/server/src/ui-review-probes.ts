@@ -872,6 +872,8 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             if (!matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
               (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
               (message.description && !matches('acorn-text:not([tone="secondary"])', message.description))) return true;
+            if (row.matches("[data-news-extra]:focus") && !matchMedia("(forced-colors: active)").matches &&
+              !["none", "hidden"].includes(getComputedStyle(row).outlineStyle) && parseFloat(getComputedStyle(row).outlineWidth) > 0) return true;
             const icon = row.querySelector("acorn-heading a [data-acorn-web-source-external]");
             const headline = icon?.closest("a");
             if (headline && Array.from(row.querySelectorAll<HTMLAnchorElement>("acorn-source-citation a"))
