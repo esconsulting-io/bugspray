@@ -1160,6 +1160,17 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
                             (message.description && !matches('acorn-text:not([tone="secondary"])', message.description)))
                             return true;
+                        const icon = row.querySelector("acorn-heading a [data-acorn-web-source-external]");
+                        if (icon && visible(icon)) {
+                            const headline = icon.closest("a");
+                            const text = headline.ownerDocument.createRange();
+                            text.selectNodeContents(headline);
+                            text.setEndBefore(icon);
+                            const last = Array.from(text.getClientRects()).filter(rect => rect.width && rect.height).at(-1);
+                            const glyph = icon.getBoundingClientRect();
+                            if (last && (glyph.top >= last.bottom || glyph.bottom <= last.top))
+                                return true;
+                        }
                         for (const image of Array.from(row.querySelectorAll("[data-email-preview] [data-document-image] > img")).filter(visible)) {
                             const preview = image.closest("[data-email-preview]");
                             if (preview.getBoundingClientRect().bottom - image.getBoundingClientRect().bottom > rem * 2)

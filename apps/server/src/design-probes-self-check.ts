@@ -50,6 +50,12 @@ try {
     row.querySelector("acorn-source-citation")!.remove();
     row.querySelector(":scope > acorn-heading")!.removeAttribute("hidden");
   });
+  const headline = cited.locator("h3");
+  await headline.evaluate(h => h.innerHTML = '<a href="/article">Jo<span data-acorn-web-source-external style="display:block;width:16px;height:16px"></span></a>');
+  await check("artifact-transcript", transcript, "fail");
+  await headline.locator("span").evaluate(icon => icon.style.display = "inline-block");
+  await check("artifact-transcript", transcript, "pass");
+  await headline.evaluate(h => h.textContent = "Jo");
   const plain = transcript.artifact.locator("li").last();
   await plain.evaluate(row => row.insertAdjacentHTML("beforeend", "<footer><p>Thread replies are unavailable.</p></footer>"));
   await check("artifact-transcript", transcript, "fail");
