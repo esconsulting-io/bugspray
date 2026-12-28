@@ -114,6 +114,10 @@ export BUGSPRAY_CONTAINER_IMAGE
 
 The script applies the same clean/reachable-from-`origin/main` checkout rule, reads the tenant's `accountId`, and prints `registry.cloudflare.com/<account-id>/bugspray-repro:<full HEAD SHA>` as the last stdout line (progress goes to stderr). It lists the account registry read-only and only builds (`docker build`, `linux/amd64`, repository-root context, as `wrangler deploy` does) and pushes (`wrangler containers push`) when that tag is missing, so reruns and later tenants on the same account reuse it. When `BUGSPRAY_CONTAINER_IMAGE` is set, every tenant config render (`tenant:config`, `release:tenants`, migrate/check/backup) uses it as `containers[0].image` and fails closed unless it exactly matches that tenant's account and the current `HEAD`; an empty value is an error, not "unset". A batch spanning several Cloudflare accounts therefore needs one image (and one release invocation) per account. Unset keeps the Dockerfile build. Tags are immutable by convention only: never push a different image under a release SHA.
 
+For concurrent production jobs, run `pnpm release:image -- <tenant-id> --reuse-only` after the canary has published the image. Pass its successful output to `BUGSPRAY_CONTAINER_IMAGE` for both planning and deployment. A missing image fails the lookup without building or pushing. Each job still verifies its own account and commit.
+
+Tenant verification retries only a healthy response with the expected tenant in both the body and header and a different valid release SHA. It waits 2, 4, 8 and 16 seconds between attempts. Identity failures, malformed responses and request errors stop immediately.
+
 Configuration rendering does not establish resource ownership, live Access enforcement, current policy, migration completion, or launch eligibility. `tenant:check` and release planning also invoke build/Wrangler dry-run and may require Docker or authenticated provider reads; they are not substitutes for canary execution.
 
 ### Workers Builds candidate uploads

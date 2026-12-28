@@ -106,3 +106,12 @@ try {
   rmSync(operations, { recursive: true, force: true });
   rmSync(generated, { force: true });
 }
+
+// Batch plans must never publish a missing tag.
+const lookup = (tags: string[]): ImageCommandRunner => (command, args) => {
+  assert.equal(command, "pnpm");
+  assert.ok(args.includes("list"));
+  return listing(tags);
+};
+assert.equal(publishReleaseImage(account, sha, lookup([sha])), ref);
+assert.throws(() => publishReleaseImage(account, sha, lookup([otherSha])), /Missing runner image/);
