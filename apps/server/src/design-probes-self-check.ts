@@ -202,6 +202,19 @@ try {
   await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
   await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
   await check("artifact-expansion", expansion, "pass");
+  await expansion.surface.evaluate(root => {
+    root.setAttribute("hidden", "");
+    root.innerHTML = '<div data-acorn-structured-block><div data-acorn-structured-display><div data-acorn-structured-chart-frame data-presentation="sparkline"><acorn-chart style="display:block;width:120px"></acorn-chart></div></div></div>';
+    root.querySelector("acorn-chart")!.attachShadow({ mode: "open" }).innerHTML = '<svg width="100%"><path data-chart-line stroke="black" d="M1 20 L100 10"/></svg>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  const trend = expansion.surface.locator("acorn-chart");
+  await trend.evaluate(el => el.style.width = "100%");
+  await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "pass");
+  await trend.locator("path").evaluate(path => path.remove());
+  await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-expansion", expansion, "fail");
   for (const width of [980, 1050]) {
     await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
     await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");

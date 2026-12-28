@@ -252,7 +252,7 @@ export const canonicalProbes = {
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 2,
+        version: 4,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
@@ -1359,6 +1359,17 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return true;
                         const box = await surface.boundingBox();
                         if (!box)
+                            return true;
+                        const missingTrend = await surface.evaluate(root => {
+                            const frame = root.querySelector('[data-acorn-structured-block]:only-child > [data-acorn-structured-display] > [data-acorn-structured-chart-frame][data-presentation="sparkline"]');
+                            if (!frame || frame.closest("[data-acorn-report-region]"))
+                                return false;
+                            const chart = frame.querySelector("acorn-chart");
+                            const line = chart?.shadowRoot?.querySelector("path[stroke]:not(.domain)");
+                            return !chart || chart.clientWidth + 1 < frame.parentElement.clientWidth ||
+                                !line?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !line.getBoundingClientRect().width;
+                        });
+                        if (missingTrend)
                             return true;
                         if (split) {
                             const layout = await split.boundingBox();

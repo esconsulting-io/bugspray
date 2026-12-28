@@ -256,7 +256,7 @@ export const canonicalProbes = {
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
   "artifact-expansion": {
-    version: 2,
+    version: 4,
     targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout." },
     expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
   },

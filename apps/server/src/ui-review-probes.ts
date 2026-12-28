@@ -1044,6 +1044,15 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (!launched || !await surface.isVisible()) return true;
         const box = await surface.boundingBox();
         if (!box) return true;
+        const missingTrend = await surface.evaluate(root => {
+          const frame = root.querySelector('[data-acorn-structured-block]:only-child > [data-acorn-structured-display] > [data-acorn-structured-chart-frame][data-presentation="sparkline"]');
+          if (!frame || frame.closest("[data-acorn-report-region]")) return false;
+          const chart = frame.querySelector("acorn-chart");
+          const line = chart?.shadowRoot?.querySelector("path[stroke]:not(.domain)");
+          return !chart || chart.clientWidth + 1 < frame.parentElement!.clientWidth ||
+            !line?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !line.getBoundingClientRect().width;
+        });
+        if (missingTrend) return true;
         if (split) {
           const layout = await split.boundingBox();
           if (!layout) return null;
