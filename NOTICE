@@ -1,0 +1,11 @@
+Bugspray
+Copyright (c) 2026 esconsulting-io
+
+The MIT License in LICENSE.md covers Bugspray-owned source code and
+accompanying project documentation offered under those terms.
+
+Components and assets with separate terms retain those terms, including:
+
+- The five proprietary Acorn and AgentFlow package archives in vendor/.
+- The Geist Mono font under the SIL Open Font License (apps/web/src/catalog-ui/fonts/OFL.txt).
+- The utility in tools/jscpd-scoped-i3, which declares MIT in its package metadata.
