@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { GitHubAppConfig, GitHubRepositoryRef } from "./github-app.js";
 import { actionsId as id, githubRepositoryClient, listAppCheckRuns, neutralCheckApplied, writeCheckRun, type GitHubRepositoryClient } from "./github-suite-actions.js";
 import { mergeRiskEligibility, renderMergeRiskCheck, type MergeRiskResult } from "./merge-risk.js";
-import { plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
+import { PLANNED_TICKET_STATUSES, plannedTicketMessage, type PlannedTicketResult } from "./merge-risk-ticket.js";
 import { COVERAGE_ARTIFACT, COVERAGE_FILE, LCOV_LIMITS, MAX_CHANGED_LINES_PER_FILE, changedLinesFromPatch, changesCoverageProducer, combineCoverage, parseLcov, sourceFilter } from "./merge-risk-coverage.js";
 import { AI_REVIEW_MAX_FILES, aiReviewPathNoise } from "./ai-review-diff.js";
 import { publishTicketGuidance, ticketGuidanceSchema } from "./merge-risk-guidance.js";
@@ -42,7 +42,7 @@ export const mergeRiskResultSchema = z.object({
 }).strict().refine(r => r.reasons.reduce((sum, { points }) => sum + points, 0) === r.score, "Reason points must sum to the score.");
 
 export const mergeRiskTicketSchema = z.object({
-  status: z.enum(["valid", "missing_key", "not_found", "team_not_allowed", "created_after_pr", "inactive_state", "linear_unavailable"]),
+  status: z.enum(PLANNED_TICKET_STATUSES),
   key: ticketKey.optional(), url: linearUrl.optional(), stateName: plain(60).optional(),
   source: z.enum(["title", "branch"]).optional(), ignoredBranchKey: ticketKey.optional()
 }).strict();
@@ -173,7 +173,11 @@ export function mergeRiskCheckOutput(operation: MergeRiskCheckOperation): { titl
     title: "Merge risk unavailable",
     summary: `Bugspray could not compute the merge risk score for this commit (cause \`${operation.cause}\`). It retries on the next update. This check is informational and never blocks a merge.`
   };
-  const rendered = renderMergeRiskCheck(operation.result, operation.eligibility, { threshold: operation.threshold, override: Boolean(operation.override) });
+  const rendered = renderMergeRiskCheck(operation.result, operation.eligibility, {
+    threshold: operation.threshold,
+    override: Boolean(operation.override),
+    ticketStatus: operation.ticket.status
+  });
   const ticket = plannedTicketMessage(operation.ticket as PlannedTicketResult);
   const summary = [
     rendered.summary,

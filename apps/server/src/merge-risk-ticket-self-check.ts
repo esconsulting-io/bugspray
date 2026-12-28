@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {
+  LinearIssueReadError,
+  LinearNotConnectedError,
   createLinearIssueReader,
   parseTicketKey,
   plannedTicketMessage,
@@ -147,10 +149,36 @@ const moved = await status(issue({ identifier: "OPS-9", team: { key: "OPS" } }),
 assert.equal(moved.status, "team_not_allowed", "an issue moved to another team is judged by its current team");
 assert.equal(moved.key, "OPS-9");
 
-// Fail closed.
-const unavailable = await status(new Error("Connect Linear before selecting a team or creating an issue."));
-assert.deepEqual(unavailable, { status: "linear_unavailable", key: "ES-123", source: "branch" });
-assert.equal((await status(issue({ createdAt: "not a date" }))).status, "linear_unavailable");
+// Fail closed, distinguishing disconnected workspace settings from transient/API failures, and logging redacted causes.
+const warnings: Array<[string, Record<string, unknown>]> = [];
+const originalWarn = console.warn;
+console.warn = (...args: unknown[]) => {
+  warnings.push([String(args[0]), (args[1] ?? {}) as Record<string, unknown>]);
+};
+try {
+  const notConnected = await status(new Error("Connect Linear before selecting a team or creating an issue."));
+  assert.deepEqual(notConnected, { status: "linear_not_connected", key: "ES-123", source: "branch" });
+  assert.equal((await status(new LinearNotConnectedError("Linear disconnected."))).status, "linear_not_connected");
+  assert.equal((await status(Object.assign(new Error("disconnected"), { code: "linear_not_connected" }))).status, "linear_not_connected");
+
+  const unavailable = await status(new LinearIssueReadError("Linear API failed with Bearer lin_oauth_secret_token and lin_api_topsecret123 at https://internal.example.internal/graphql"));
+  assert.deepEqual(unavailable, { status: "linear_unavailable", key: "ES-123", source: "branch" });
+  assert.equal((await status(issue({ createdAt: "not a date" }))).status, "linear_unavailable");
+
+  const notConnectedLog = warnings.find(([, details]) => details.kind === "merge_risk_linear_not_connected");
+  assert.ok(notConnectedLog, "disconnected Linear lookup is logged");
+  assert.equal(notConnectedLog[1].key, "ES-123");
+  assert.match(String(notConnectedLog[1].cause), /Connect Linear before/);
+
+  const unavailableLog = warnings.find(([, details]) => details.kind === "merge_risk_linear_unavailable");
+  assert.ok(unavailableLog, "transient Linear lookup failure is logged");
+  assert.equal(unavailableLog[1].key, "ES-123");
+  assert.doesNotMatch(String(unavailableLog[1].cause), /lin_oauth_secret_token|lin_api_topsecret123|internal\.example\.internal/);
+  assert.match(String(unavailableLog[1].cause), /\[redacted-secret\]/);
+  assert.match(String(unavailableLog[1].cause), /\[redacted-url\]/);
+} finally {
+  console.warn = originalWarn;
+}
 await assert.rejects(status(issue(), { prCreatedAt: "garbage" }), /valid prCreatedAt/);
 
 // Title wins and is reported alongside the ignored branch key.
@@ -168,7 +196,8 @@ const messages: Record<PlannedTicketStatus, RegExp> = {
   team_not_allowed: /^Linear issue ES-123 is not in a team allowed/,
   created_after_pr: /^Linear issue ES-123 was created after this pull request was opened$/,
   inactive_state: /^Linear issue ES-123 is Backlog; it must be Todo or In Progress$/,
-  linear_unavailable: /^Could not verify ES-123 with Linear/
+  linear_not_connected: /^Could not verify ES-123 with Linear because Linear is not connected in workspace settings/,
+  linear_unavailable: /^Could not verify ES-123 with Linear \(Linear unavailable\)/
 };
 for (const [state, pattern] of Object.entries(messages) as Array<[PlannedTicketStatus, RegExp]>) {
   assert.match(plannedTicketMessage({ status: state, key: "ES-123", stateName: state === "valid" ? "In Progress" : "Backlog" }), pattern);
@@ -247,12 +276,18 @@ const external = new AbortController();
 external.abort(new Error("caller cancelled"));
 await assert.rejects(linearReader(() => Response.json({ data: { issue: linearIssue } })).issueByKey("ES-123", external.signal), /caller cancelled/);
 
-// End to end: a disconnected tenant fails closed through the real reader.
+// End to end: a disconnected tenant fails closed as linear_not_connected through the real reader.
 const disconnected = createLinearIssueReader({
   apiUrl: "https://linear.test/graphql",
   authorization: () => { throw new Error("Connect Linear before selecting a team or creating an issue."); },
   fetch: async () => assert.fail("no request without a Linear token")
 });
-assert.equal((await verifyPlannedTicket({ title: "[ES-123] x", branch: "", prCreatedAt }, disconnected, { allowedTeamKeys: [] })).status, "linear_unavailable");
+const prevWarn = console.warn;
+console.warn = () => {};
+try {
+  assert.equal((await verifyPlannedTicket({ title: "[ES-123] x", branch: "", prCreatedAt }, disconnected, { allowedTeamKeys: [] })).status, "linear_not_connected");
+} finally {
+  console.warn = prevWarn;
+}
 
 console.log("merge-risk ticket self-check passed");

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { GitHubRepositoryClient } from "./github-suite-actions.js";
 import { mergeRiskBand } from "./merge-risk.js";
+import { PLANNED_TICKET_STATUSES } from "./merge-risk-ticket.js";
 
 // The "planned ticket" guidance comment: one sticky comment on a pull request the merge-risk check scored but
 // that cannot auto-merge because it is not linked to a planned Linear issue. It says what is missing and how
@@ -14,7 +15,6 @@ export const TICKET_GUIDANCE_MARKER = "<!-- bugspray:merge-risk-planned-ticket -
 /** GitHub lists 100 comments per page; a pull request with more than this many pages is not searched further. */
 export const TICKET_GUIDANCE_COMMENT_PAGES = 5;
 
-const TICKET_STATUSES = ["valid", "missing_key", "not_found", "team_not_allowed", "created_after_pr", "inactive_state", "linear_unavailable"] as const;
 const teamKey = z.string().regex(/^[A-Z]{2,7}$/);
 const issueKey = z.string().regex(/^[A-Z]{2,7}-[1-9][0-9]{0,7}$/);
 const score = z.number().int().min(0).max(100);
@@ -27,7 +27,7 @@ export const ticketGuidanceSchema = z.object({
   score, threshold: score,
   suites: z.enum(["passed", "failed"]),
   ticket: z.object({
-    status: z.enum(TICKET_STATUSES),
+    status: z.enum(PLANNED_TICKET_STATUSES),
     key: issueKey.optional(),
     url: z.string().max(400).regex(/^https:\/\/linear\.app\/[A-Za-z0-9._~%/-]{1,380}$/).optional(),
     stateName: z.string().min(1).max(60).regex(/^[^\u0000-\u001f\u007f`*_[\]<>|\\]+$/).optional()
@@ -50,7 +50,8 @@ function missing(op: TicketGuidanceOperation): { what: string; fix: string } {
     case "team_not_allowed": return { what: `${key} belongs to a Linear team this repository does not accept for auto-merge${allowed}.`, fix: `Link an issue from an accepted team${allowed}.` };
     case "created_after_pr": return { what: `${key} was created after this pull request was opened. Auto-merge is for work that was planned before it started.`, fix: "Link an issue that existed before this pull request was opened, or have a human review and merge it." };
     case "inactive_state": return { what: `${key} is ${op.ticket.stateName ? code(op.ticket.stateName) : "not active"}; it must be in Todo or In Progress.`, fix: `Move ${key} to Todo or In Progress in Linear.` };
-    case "linear_unavailable": return { what: "Bugspray could not check Linear: it is not connected for this workspace, or it did not answer.", fix: "A Bugspray workspace admin connects Linear in Settings. Until then, a human reviews and merges this pull request." };
+    case "linear_not_connected": return { what: `Bugspray could not check ${key} because Linear is not connected for this workspace.`, fix: "A Bugspray workspace admin connects Linear in Settings. Until then, a human reviews and merges this pull request." };
+    case "linear_unavailable": return { what: `Bugspray could not verify ${key} because Linear was unavailable or did not answer.`, fix: "Check the Linear integration in Settings or push again once Linear is reachable. Until then, a human reviews and merges this pull request." };
     case "valid": return { what: "", fix: "" };
   }
 }
@@ -60,7 +61,17 @@ function scoreLine(op: TicketGuidanceOperation) {
   const band = `**Merge risk ${op.score}/100 (${mergeRiskBand(op.score, op.threshold)})**`;
   if (op.suites === "failed") return `${band}. The registered suites failed, so this pull request needs a human review whatever it links to.`;
   if (op.score > op.threshold) return `${band}, above this repository's auto-merge threshold of ${op.threshold}, so it needs a human review whatever it links to.`;
+  if (op.ticket.status === "linear_not_connected") return `${band}, within this repository's auto-merge threshold of ${op.threshold}: connect Linear in Bugspray Settings to verify the linked issue.`;
+  if (op.ticket.status === "linear_unavailable") return `${band}, within this repository's auto-merge threshold of ${op.threshold}: Bugspray could not verify the linked Linear issue.`;
   return `${band}, within this repository's auto-merge threshold of ${op.threshold}: a planned issue is all it is missing.`;
+}
+
+function guidanceHeading(status: TicketGuidanceOperation["ticket"]["status"]) {
+  switch (status) {
+    case "linear_not_connected": return "### Bugspray auto-merge: Linear not connected";
+    case "linear_unavailable": return "### Bugspray auto-merge: Linear unavailable";
+    default: return "### Bugspray auto-merge: no planned Linear issue";
+  }
 }
 
 /** The comment body for an operation, always starting with the marker. */
@@ -73,15 +84,16 @@ export function renderTicketGuidance(op: TicketGuidanceOperation): string {
     return `${TICKET_GUIDANCE_MARKER}\n### Bugspray auto-merge: linked to ${key}\n\nThis pull request is linked to a planned Linear issue. Whether it auto-merges now depends on the **Bugspray / merge risk** check.${shadow}`;
   }
   const { what, fix } = missing(op);
+  const linearIntegrationIssue = op.ticket.status === "linear_not_connected" || op.ticket.status === "linear_unavailable";
   return [
     TICKET_GUIDANCE_MARKER,
-    "### Bugspray auto-merge: no planned Linear issue",
+    guidanceHeading(op.ticket.status),
     "",
     "Bugspray auto-merges a low-risk pull request only when it was planned: linked to a Linear issue that exists, is in Todo or In Progress, and was created before the pull request was opened.",
     "",
     scoreLine(op),
     "",
-    `**What's missing:** ${what}`,
+    `**${linearIntegrationIssue ? "Why" : "What's missing"}:** ${what}`,
     "",
     `**To fix:** ${fix} Bugspray checks again on the next push.`
   ].join("\n") + shadow;

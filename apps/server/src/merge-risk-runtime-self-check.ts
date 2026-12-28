@@ -231,7 +231,8 @@ try {
   {
     const cases: [string, Partial<Pr>, LinearIssueReader, string[], string][] = [
       ["no key", { title: "Add export", ref: "add-export" }, reader(issue()), [], "missing_key"],
-      ["Linear not connected", {}, reader(new Error("Connect Linear before selecting a team or creating an issue.")), [], "linear_unavailable"],
+      ["Linear not connected", {}, reader(new Error("Connect Linear before selecting a team or creating an issue.")), [], "linear_not_connected"],
+      ["Linear unavailable", {}, reader(new Error("Linear rate limited the issue lookup.")), [], "linear_unavailable"],
       ["team not allowed", {}, reader(issue()), ["OPS"], "team_not_allowed"],
       ["created after the PR", {}, reader(issue({ createdAt: "2026-11-11T10:00:00Z" })), [], "created_after_pr"]
     ];

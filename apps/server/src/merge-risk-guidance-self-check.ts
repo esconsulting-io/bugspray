@@ -30,9 +30,12 @@ const op = (overrides: Partial<TicketGuidanceOperation> = {}): TicketGuidanceOpe
     [{ status: "team_not_allowed", key: "OPS-9" }, /does not accept for auto-merge \(`SYN`\)/],
     [{ status: "created_after_pr", key: "SYN-9" }, /created after this pull request was opened/],
     [{ status: "inactive_state", key: "SYN-9", stateName: "Done" }, /`SYN-9` is `Done`; it must be in Todo or In Progress/],
-    [{ status: "linear_unavailable" }, /could not check Linear: it is not connected/]
+    [{ status: "linear_not_connected", key: "SYN-9" }, /### Bugspray auto-merge: Linear not connected[\s\S]*could not check `SYN-9` because Linear is not connected/],
+    [{ status: "linear_unavailable", key: "SYN-9" }, /### Bugspray auto-merge: Linear unavailable[\s\S]*could not verify `SYN-9` because Linear was unavailable/]
   ];
   for (const [ticket, expected] of cases) assert.match(renderTicketGuidance(op({ ticket })), expected, ticket.status);
+  assert.doesNotMatch(renderTicketGuidance(op({ ticket: { status: "linear_not_connected", key: "SYN-9" } })), /no planned Linear issue|a planned issue is all it is missing/);
+  assert.doesNotMatch(renderTicketGuidance(op({ ticket: { status: "linear_unavailable", key: "SYN-9" } })), /no planned Linear issue|a planned issue is all it is missing/);
   const linked = renderTicketGuidance(op({ ticket: { status: "valid", key: "SYN-9", url: "https://linear.app/syncly/issue/SYN-9/x" } }));
   assert.match(linked, /linked to \[SYN-9\]\(https:\/\/linear\.app\/syncly\/issue\/SYN-9\/x\)/);
 }

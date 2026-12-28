@@ -71,6 +71,18 @@ assert.match(mergeRiskCheckOutput(completed(engine, { mode: "enforce" })).summar
 assert.match(mergeRiskCheckOutput(completed(engine, { files: { scored: 3000, truncated: true } })).summary, /listed only the first 3000/);
 assert.match(mergeRiskCheckOutput(completed(engine, { ticket: { status: "inactive_state", key: "ES-123", stateName: "Done <b>`x`</b>" }, eligibility: { eligible: false, failedGate: "planned_ticket" } })).summary,
   /is Done \\<b\\>\\`x\\`\\<\/b\\>; it must be Todo/, "a Linear state name cannot inject markup");
+const notConnectedOp = completed(engine, { ticket: { status: "linear_not_connected", key: "ES-1042", source: "title" }, eligibility: { eligible: false, failedGate: "planned_ticket" } });
+assert.equal(mergeRiskOperationSchema.safeParse(notConnectedOp).success, true);
+const notConnectedOut = mergeRiskCheckOutput(notConnectedOp);
+assert.match(notConnectedOut.title, /needs human review: Linear not connected$/);
+assert.match(notConnectedOut.summary, /Needs human review: Linear not connected\./);
+assert.match(notConnectedOut.summary, /\*\*Planned ticket:\*\* Could not verify ES-1042 with Linear because Linear is not connected in workspace settings/);
+const unavailableOp = completed(engine, { ticket: { status: "linear_unavailable", key: "ES-1042", source: "title" }, eligibility: { eligible: false, failedGate: "planned_ticket" } });
+assert.equal(mergeRiskOperationSchema.safeParse(unavailableOp).success, true);
+const unavailableOut = mergeRiskCheckOutput(unavailableOp);
+assert.match(unavailableOut.title, /needs human review: Linear unavailable$/);
+assert.match(unavailableOut.summary, /Needs human review: Linear unavailable\./);
+assert.match(unavailableOut.summary, /\*\*Planned ticket:\*\* Could not verify ES-1042 with Linear \(Linear unavailable\)/);
 
 // --- GitHub operations. ---
 const config = mergeRiskAppConfig();
