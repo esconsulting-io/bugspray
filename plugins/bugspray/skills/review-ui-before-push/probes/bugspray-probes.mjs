@@ -1161,8 +1161,11 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             (message.description && !matches('acorn-text:not([tone="secondary"])', message.description)))
                             return true;
                         const icon = row.querySelector("acorn-heading a [data-acorn-web-source-external]");
-                        if (icon && visible(icon)) {
-                            const headline = icon.closest("a");
+                        const headline = icon?.closest("a");
+                        if (headline && Array.from(row.querySelectorAll("acorn-source-citation a"))
+                            .some(link => link.href === headline.href))
+                            return true;
+                        if (headline && icon && visible(icon)) {
                             const text = headline.ownerDocument.createRange();
                             text.selectNodeContents(headline);
                             text.setEndBefore(icon);

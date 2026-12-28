@@ -55,6 +55,9 @@ try {
   await check("artifact-transcript", transcript, "fail");
   await headline.locator("span").evaluate(icon => icon.style.display = "inline-block");
   await check("artifact-transcript", transcript, "pass");
+  await cited.evaluate(row => row.insertAdjacentHTML("afterbegin", '<acorn-source-citation><a href="/article">Publisher</a></acorn-source-citation>'));
+  await check("artifact-transcript", transcript, "fail");
+  await cited.locator("acorn-source-citation").evaluate(el => el.remove());
   await headline.evaluate(h => h.textContent = "Jo");
   const plain = transcript.artifact.locator("li").last();
   await plain.evaluate(row => row.insertAdjacentHTML("beforeend", "<footer><p>Thread replies are unavailable.</p></footer>"));
