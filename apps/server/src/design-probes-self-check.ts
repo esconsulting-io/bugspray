@@ -202,6 +202,15 @@ try {
   await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
   await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
   await check("artifact-expansion", expansion, "pass");
+  // A section jump must scroll only the report, keeping its fullscreen shell in the viewport.
+  for (const offset of [60, 0]) {
+    await page.setContent(`<button id="expand" onclick="this.nextElementSibling.hidden=false">Expand</button>
+      <section id="surface" hidden style="position:fixed;inset:0">
+        <button id="contents" onclick="this.nextElementSibling.hidden=false">Contents</button>
+        <button hidden id="section" onclick="this.parentElement.style.transform='translateY(-${offset}px)'">Results</button>
+      </section>`);
+    await check("artifact-expansion", { ...expansion, navigation: { trigger: find("contents"), destination: find("section") } }, offset ? "fail" : "pass");
+  }
   for (const width of [980, 1050]) {
     await page.setContent(`<div id="split" style="width:1401px"><button id="expand" onclick="this.nextElementSibling.style.width='${width}px'">Expand</button><div id="surface" style="height:100px;width:640px"></div></div>`);
     await check("artifact-expansion", { ...expansion, split: find("split") }, width === 980 ? "fail" : "pass");
