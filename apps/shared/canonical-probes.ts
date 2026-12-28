@@ -270,6 +270,16 @@ export const canonicalProbes = {
     targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },
+  "citation-reader": {
+    version: 1,
+    targets: { reader: "Visible citation panel containing the title and loaded passage." },
+    expect: [{ observation: "invalid-passage", state: "present", before: false, after: false }]
+  },
+  "inline-citation": {
+    version: 1,
+    targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons." },
+    expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
+  },
   "uniform-card-edges": {
     version: 3,
     targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },

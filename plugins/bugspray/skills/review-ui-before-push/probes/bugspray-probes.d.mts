@@ -589,6 +589,30 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "citation-reader": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reader: "Visible citation panel containing the title and loaded passage.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "invalid-passage";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "inline-citation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly citations: "Visible inline citation hosts with source labels, including web links and document buttons.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "misaligned-source";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "uniform-card-edges": {
         readonly version: 3;
         readonly targets: {
@@ -929,6 +953,12 @@ type Targets = {
         label?: string;
         result: Locator;
         framed: boolean;
+    };
+    "citation-reader": {
+        reader: Locator;
+    };
+    "inline-citation": {
+        citations: Locator;
     };
     "uniform-card-edges": {
         cards: Locator;

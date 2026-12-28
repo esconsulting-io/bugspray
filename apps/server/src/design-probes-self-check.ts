@@ -177,6 +177,29 @@ try {
   await email.thread.locator("[data-email-file] acorn-file-thumbnail").evaluate(el => el.setAttribute("presentation", "compact"));
   await check("email-thread", email, "pass");
 
+  const reader = find("readerFixture");
+  await page.setContent('<section id="readerFixture" style="width:140px"><h3>Policy</h3><pre hidden></pre><pre>A long passage about the delivery period</pre></section>');
+  await check("citation-reader", { reader }, "fail");
+  await reader.locator("pre:visible").evaluate(node => { node.style.whiteSpace = "pre-wrap"; });
+  await check("citation-reader", { reader }, "pass");
+  await reader.evaluate(node => node.insertAdjacentHTML("beforeend", "<b>Policy</b>"));
+  await check("citation-reader", { reader }, "fail");
+
+  const citations = page.locator(".source");
+  const source = (tag: string) => `<span class="source"><${tag} data-acorn-source-trigger><span data-acorn-resource-reference-label>Guide</span></${tag}></span>`;
+  await page.setContent(`<style>p{font:16px/24px sans-serif}button{font:inherit;padding:0;border:0}</style><p>See ${source("a")} and ${source("button")}.</p>`);
+  await check("inline-citation", { citations }, "pass");
+  await check("inline-citation", { citations: page.locator(".missing") }, "unverified");
+  for (const badStyle of ["font-size:12px", "padding-inline:6px", "vertical-align:6px"]) {
+    await page.locator("button").evaluate((button, style) => { button.style.cssText = style; }, badStyle);
+    await check("inline-citation", { citations }, "fail");
+  }
+
+  await page.setContent('<p>See <span class="source"><a data-acorn-source-trigger><span data-acorn-resource-reference-label>Guide</span></a><span data-acorn-source-name>Guide</span><span data-acorn-source-title>Guide</span></span></p>');
+  await check("inline-citation", { citations }, "fail");
+  await page.locator("[data-acorn-source-title]").evaluate(node => node.setAttribute("hidden", ""));
+  await check("inline-citation", { citations }, "pass");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');

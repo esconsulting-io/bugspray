@@ -211,6 +211,8 @@ type Targets = {
   "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
   "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
+  "citation-reader": { reader: Locator };
+  "inline-citation": { citations: Locator };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
@@ -1120,6 +1122,53 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           return false;
         }, { insideFrame: framed, label }, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "nonstandard-empty-state", locator: result, measure: async () => mismatch }]);
+    },
+    async "citation-reader"({ reader }) {
+      let invalid: boolean | null = false;
+      await step("citation-reader", "Inspect the loaded source title and passage", async () => {
+        invalid = await reader.evaluate(panel => {
+          const title = panel.querySelector("h1,h2,h3,[role=heading]")?.textContent?.trim();
+          const text = Array.from(panel.querySelectorAll("[data-acorn-structured-text],pre")).find(node => node.getBoundingClientRect().width);
+          if (!title || !text) return null;
+          const titles = Array.from(panel.querySelectorAll("*")).filter(node =>
+            node.getBoundingClientRect().width && Array.from(node.childNodes).some(child => child.nodeType === 3 && child.textContent?.trim() === title));
+          return titles.length > 1 || text.scrollWidth > text.clientWidth + 1;
+        }, undefined, { timeout: 1000 }).catch(() => null);
+      }, [{ observation: "invalid-passage", locator: reader, measure: async () => invalid }]);
+    },
+    async "inline-citation"({ citations }) {
+      let mismatch: boolean | null = false;
+      await step("inline-citation", "Compare inline source labels with their surrounding text", async () => {
+        mismatch = await citations.evaluateAll(nodes => {
+          if (!nodes.length) return null;
+          for (const host of nodes) {
+            const trigger = host.querySelector("[data-acorn-source-trigger]");
+            const label = trigger?.querySelector("[data-acorn-resource-reference-label]");
+            if (!host.parentElement || !trigger || !label || !label.getBoundingClientRect().width) return null;
+            const name = host.querySelector("[data-acorn-source-name]")?.textContent?.trim();
+            const title = host.querySelector("[data-acorn-source-title]");
+            if (name && title?.getBoundingClientRect().width && name === title.textContent?.trim()) return true;
+            const prose = getComputedStyle(host.parentElement), text = getComputedStyle(label), control = getComputedStyle(trigger);
+            if (text.fontSize !== prose.fontSize || text.fontWeight !== prose.fontWeight || text.lineHeight !== prose.lineHeight
+              || parseFloat(control.paddingInlineStart) || parseFloat(control.paddingInlineEnd)) return true;
+            const marker = host.ownerDocument.createElement("span");
+            marker.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
+            const reference = marker.cloneNode() as HTMLElement;
+            try {
+              host.parentElement.insertBefore(reference, host);
+              label.insertBefore(marker, label.firstChild);
+              const offset = Math.abs(marker.getBoundingClientRect().top - reference.getBoundingClientRect().top);
+              // A source can wrap as a unit onto the following line.
+              const line = parseFloat(prose.lineHeight);
+              if (offset > 1 && !(line > 0 && Math.abs(offset - line) <= 1)) return true;
+            } finally {
+              marker.remove();
+              reference.remove();
+            }
+          }
+          return false;
+        }).catch(() => null);
+      }, [{ observation: "misaligned-source", locator: citations, measure: async () => mismatch }]);
     },
     async "uniform-card-edges"({ cards }) {
       let accent: boolean | null = false;
