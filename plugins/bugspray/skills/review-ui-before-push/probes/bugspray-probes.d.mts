@@ -528,8 +528,21 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "saved-file": {
+        readonly version: 1;
+        readonly targets: {
+            readonly artifact: "Complete Saved File surface including its header.";
+            readonly state: "Expected document state, such as loading or ready.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "inconsistent-reader";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "artifact-controls": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly artifact: "A ready inline artifact or open sidebar.";
             readonly expand: "Its expand or collapse button.";
@@ -902,6 +915,10 @@ type Targets = {
     };
     "email-thread": {
         thread: Locator;
+    };
+    "saved-file": {
+        artifact: Locator;
+        state: "ready" | "empty" | "loading" | "error" | "unavailable";
     };
     "artifact-controls": {
         artifact: Locator;

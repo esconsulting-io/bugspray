@@ -246,8 +246,13 @@ export const canonicalProbes = {
         targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
         expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
     },
+    "saved-file": {
+        version: 1,
+        targets: { artifact: "Complete Saved File surface including its header.", state: "Expected document state, such as loading or ready." },
+        expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
+    },
     "artifact-controls": {
-        version: 2,
+        version: 3,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
@@ -496,6 +501,20 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             });
         }
     }
+    // Disabled ghost buttons can acquire a visible frame despite sharing the same variant.
+    const framedIcon = (buttons) => buttons.evaluateAll(nodes => {
+        if (matchMedia("(forced-colors: active)").matches)
+            return false;
+        return nodes.some(node => {
+            if (!node.checkVisibility())
+                return false;
+            const css = getComputedStyle(node);
+            const clear = (color) => color === "transparent" || color === "rgba(0, 0, 0, 0)";
+            return ["top", "right", "bottom", "left"].some(side => parseFloat(css.getPropertyValue("border-" + side + "-width")) > 0 &&
+                !clear(css.getPropertyValue("border-" + side + "-color"))) ||
+                (node.matches(":disabled,[aria-disabled=true]") && !clear(css.backgroundColor));
+        });
+    });
     async function clickNoninteractive(cell) {
         // Find a point in the cell whose hit target is not inside a link or control.
         return cell.evaluate((element, selector) => {
@@ -1324,11 +1343,77 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 }, undefined, { timeout: 1000 }).catch(() => null);
             }, [{ observation: "unclear-email", locator: thread, measure: async () => mismatch }]);
         },
+        async "saved-file"({ artifact, state }) {
+            let inspected = false;
+            await step("saved-file", "Inspect file header, preview and feedback", async () => { inspected = true; }, [{
+                    observation: "inconsistent-reader", locator: artifact,
+                    measure: async () => !inspected ? false : await framedIcon(artifact.locator('button[aria-label="Download file"],button[aria-label^="Expand "],button[aria-label="Collapse artifact panel"]')) || artifact.evaluate((root, expected) => {
+                        const reader = root.querySelector("[data-document-reader]");
+                        if (!reader || !reader.checkVisibility())
+                            return null;
+                        if (reader.getAttribute("data-state") !== expected)
+                            return true;
+                        const visible = (selector) => Array.from(reader.querySelectorAll(selector)).filter(el => el.checkVisibility());
+                        if (expected === "loading") {
+                            const [status] = visible('[role=status]');
+                            const spinner = status?.querySelector("acorn-loading-indicator");
+                            if (!status || !spinner?.checkVisibility() || status.querySelector("h1,h2,h3,strong"))
+                                return true;
+                            const css = getComputedStyle(status);
+                            return Number(css.fontWeight) > 500 || status.getBoundingClientRect().height > Math.max(spinner.getBoundingClientRect().height, parseFloat(css.lineHeight) || 24) + 4;
+                        }
+                        if (expected === "error" || expected === "unavailable") {
+                            const [alert] = visible("acorn-inline-alert");
+                            return !alert || !!alert.querySelector("h1,h2,h3,strong") ||
+                                (expected === "error" && (!alert.matches('[actions-layout="inline"]') || !alert.querySelector('acorn-button[variant="secondary"] button')));
+                        }
+                        if (expected === "empty")
+                            return visible("acorn-empty-state").length !== 1;
+                        if (visible("[data-acorn-pdf-reader]").length) {
+                            const bar = root.querySelector("[data-acorn-pdf-toolbar]");
+                            if (!bar?.checkVisibility() || visible("[data-acorn-pdf-reader] > acorn-disclosure").length)
+                                return true;
+                            const title = root.querySelector("[data-acorn-dialog-title]");
+                            if (title && title.scrollWidth > title.clientWidth + 1 && title.clientWidth < Math.min(160, root.clientWidth / 3))
+                                return true;
+                            if (bar.querySelector("[data-acorn-pdf-jump][hidden]")?.checkVisibility())
+                                return true;
+                            if (root.matches("acorn-panel,[role=dialog]") && !bar.closest('[slot="header"],[slot="heading"]'))
+                                return true;
+                        }
+                        const downloads = Array.from(root.querySelectorAll('button[aria-label="Download file"]')).filter(button => button.checkVisibility());
+                        if (downloads.length !== 1 || downloads[0].matches(":disabled"))
+                            return true;
+                        const box = root.getBoundingClientRect(), action = downloads[0].getBoundingClientRect();
+                        if (action.right > box.right + 1 || box.right - action.right > 128 || action.top - box.top > 40)
+                            return true;
+                        const [title] = visible("[data-document-identity]");
+                        // The panel has a separate header and divider. Inline navigation can wrap before the title.
+                        const inline = root.matches("[data-acorn-chat-inline-media]");
+                        const [toolbar] = visible("[data-acorn-pdf-toolbar]");
+                        if (title && inline && title.getBoundingClientRect().top - (toolbar ?? downloads[0]).getBoundingClientRect().bottom > 16)
+                            return true;
+                        const [pager] = visible("[data-acorn-pdf-navigation]");
+                        if (pager && inline) {
+                            const nav = pager.getBoundingClientRect();
+                            if (nav.right > action.left || Math.abs(nav.top + nav.height / 2 - action.top - action.height / 2) > 4)
+                                return true;
+                        }
+                        if (visible("button").some(button => button.textContent?.trim() === "Show all columns"))
+                            return true;
+                        return visible("acorn-table").some(table => table.scrollWidth > table.clientWidth + 1 && !table.hasAttribute("data-acorn-table-scroll-fades"));
+                    }, state)
+                }]);
+        },
         async "artifact-controls"(targets) {
             const { artifact, expand, placement } = targets;
             const painted = (control) => control.evaluateAll(nodes => nodes.length === 1 && nodes[0].checkVisibility({ opacityProperty: true, visibilityProperty: true }));
             let incorrect = false;
             await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+                if (await framedIcon(expand) || (targets.placement === "inline" && await framedIcon(targets.download))) {
+                    incorrect = true;
+                    return;
+                }
                 if (targets.placement !== "inline") {
                     const icon = placement === "sidebar" ? "layout-sidebar-right-expand" : "layout-sidebar-right-collapse";
                     incorrect = !await painted(expand) || !await painted(expand.locator('[data-acorn-icon="' + icon + '"]'));

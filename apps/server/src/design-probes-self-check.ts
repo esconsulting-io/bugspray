@@ -183,7 +183,12 @@ try {
   await check("artifact-controls", inline, "fail");
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "fail");
   await page.mouse.move(0, 0);
-  await page.setContent('<style>article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
+  await page.setContent('<style>button{border:0;background:transparent}article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
+  await check("artifact-controls", inline, "pass");
+  await page.mouse.move(0, 0);
+  await find("download").evaluate(el => { el.setAttribute("disabled", ""); el.style.border = "1px solid gray"; });
+  await check("artifact-controls", inline, "fail");
+  await find("download").evaluate(el => { el.style.border = "1px solid transparent"; });
   await check("artifact-controls", inline, "pass");
   await page.mouse.move(0, 0);
   await find("download").evaluate(el => el.style.float = "right");
@@ -191,7 +196,7 @@ try {
   await page.mouse.move(0, 0);
   await find("download").evaluate(el => { el.style.float = ""; el.style.display = "block"; });
   await check("artifact-controls", inline, "fail");
-  await page.setContent('<article id="artifact"><button id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
+  await page.setContent('<article id="artifact"><button style="border:0" id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
   await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
 
@@ -308,6 +313,34 @@ try {
   await find("query").evaluate(el => el.insertAdjacentHTML("afterbegin", "<h3>Orders</h3>"));
   await check("query-table", queryPanel, "fail");
 
+  await page.setContent('<article id="failed"></article>');
+  const fileReader = { artifact: find("failed"), state: "loading" as const };
+  await fileReader.artifact.evaluate(el => {
+    el.innerHTML = '<div data-document-reader data-state="loading"><div role="status"><acorn-loading-indicator style="display:inline-block;width:16px;height:16px"></acorn-loading-indicator><h3>Loading document</h3></div></div>';
+  });
+  await check("saved-file", fileReader, "fail");
+  await fileReader.artifact.locator("h3").evaluate(el => el.replaceWith("Loading document"));
+  await check("saved-file", fileReader, "pass");
+  await fileReader.artifact.evaluate(el => {
+    el.innerHTML = '<div data-document-reader data-state="error"><acorn-inline-alert style="display:block"><h3>Unable to preview file</h3>Read failed<acorn-button><button>Try again</button></acorn-button></acorn-inline-alert></div>';
+  });
+  await check("saved-file", { ...fileReader, state: "error" }, "fail");
+  await fileReader.artifact.evaluate(el => {
+    el.querySelector("h3")!.remove();
+    el.querySelector("acorn-inline-alert")!.setAttribute("actions-layout", "inline");
+    el.querySelector("acorn-button")!.setAttribute("variant", "secondary");
+  });
+  await check("saved-file", { ...fileReader, state: "error" }, "pass");
+  await fileReader.artifact.evaluate(el => {
+    el.setAttribute("data-acorn-chat-inline-media", "");
+    el.innerHTML = '<button style="float:right;border:0" aria-label="Download file">Download</button><div data-document-reader data-state="ready"><span data-document-identity>Notes.csv</span><button>Show all columns</button></div>';
+  });
+  const readyFile = { ...fileReader, state: "ready" as const };
+  await check("saved-file", readyFile, "fail");
+  await fileReader.artifact.locator("[data-document-reader] button").evaluate(el => el.remove());
+  await check("saved-file", readyFile, "pass");
+  await fileReader.artifact.locator("button").evaluate(el => { el.style.float = "left"; });
+  await check("saved-file", readyFile, "fail");
   await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
   const failedRead = { artifact: find("failed"), retryable: true };
   await check("artifact-recovery", failedRead, "pass");

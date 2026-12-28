@@ -250,8 +250,13 @@ export const canonicalProbes = {
     targets: { thread: "Visible Acorn email reader with at least one message. Also run with a file preview open." },
     expect: [{ observation: "unclear-email", state: "present", before: false, after: false }]
   },
+  "saved-file": {
+    version: 1,
+    targets: { artifact: "Complete Saved File surface including its header.", state: "Expected document state, such as loading or ready." },
+    expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
+  },
   "artifact-controls": {
-    version: 2,
+    version: 3,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },

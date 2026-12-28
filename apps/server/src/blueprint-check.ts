@@ -182,6 +182,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "artifact-divider": "The conversation and artifact have an extra frame or gap.",
   "artifact-transcript": "The transcript lost message order or hierarchy.",
   "email-thread": "The email reader lost its sender hierarchy or repeats a file name.",
+  "saved-file": "File actions, navigation or feedback are inconsistent.",
   "artifact-controls": "Artifact controls are missing or use the wrong expansion affordance.",
   "artifact-expansion": "An artifact fails to expand to the expected size.",
   "timeline-events": "A timeline event has the wrong status, order or marker.",
