@@ -74,10 +74,11 @@ export const canonicalProbes = {
         ]
     },
     "actions-reachable-short-host": {
-        version: 3,
+        version: 4,
         targets: {
-            host: "Rendered surface at most 192 CSS pixels high, with overflowing body content.",
-            controls: "First and last body controls and all enabled header and footer actions, in the host."
+            host: "The panel, drawer or dialog to check. The helper shortens the window; the host's content must then overflow.",
+            controls: "First and last body controls and all enabled header and footer actions, in the host.",
+            height: "Optional short window height in CSS pixels (default 192)."
         },
         expect: [{ observation: "unreachable-control", state: "present", before: false, after: false }]
     },
@@ -530,6 +531,17 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             }, shape, { timeout: 1000 }).catch(() => null);
         }, [{ observation: "incorrect-skeleton", locator: artifact, measure: async () => mismatch }]);
     }
+    /** Run with the original viewport size, which is restored afterwards. */
+    async function withViewport(run) {
+        const original = page.viewportSize();
+        try {
+            await run(original);
+        }
+        finally {
+            if (original)
+                await page.setViewportSize(original);
+        }
+    }
     async function tabTo(target) {
         await page.evaluate(() => document.activeElement?.blur());
         for (let presses = 1; presses <= 40; presses++) {
@@ -784,16 +796,26 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 await page.unroute(request, intercept);
             }
         },
-        async "actions-reachable-short-host"({ host, controls }) {
+        async "actions-reachable-short-host"({ host, controls, height = 192 }) {
             let blocked = false;
-            await step("actions-reachable-short-host", "Tab to and hit-test the body and surface actions", async () => {
-                const bounds = await host.evaluate(element => {
-                    const { left, right, top, bottom, height } = element.getBoundingClientRect();
-                    return { left, right, top, bottom, height };
-                });
+            const squeezed = () => host.evaluate(element => {
+                const overflows = (root) => Array.from(root.children).some(child => child.scrollHeight > child.clientHeight + 1 || (child.shadowRoot ? overflows(child.shadowRoot) : false) || overflows(child));
+                const { bottom } = element.getBoundingClientRect();
+                return element.scrollHeight > element.clientHeight + 1 || bottom > innerHeight + 1
+                    || (element.shadowRoot ? overflows(element.shadowRoot) : false) || overflows(element);
+            });
+            const bounds = () => host.evaluate(element => {
+                const { left, right, top, bottom } = element.getBoundingClientRect();
+                return { left, right, top, bottom };
+            });
+            await withViewport(original => step("actions-reachable-short-host", `Render the window ${height}px high, then Tab to and hit-test the body and surface actions`, async () => {
+                if (!original)
+                    throw new Error("A fixed viewport is required to shorten the window.");
+                await page.setViewportSize({ width: original.width, height });
+                await settle();
                 const stops = await controls.all();
-                if (!bounds.height || bounds.height > 193 || stops.length < 2)
-                    throw new Error("Short host and controls required.");
+                if (stops.length < 2 || !await host.isVisible() || !await squeezed())
+                    throw new Error("Host content that overflows the short window and two controls are required.");
                 for (const stop of stops) {
                     if (!await stop.isVisible() || !await tabTo(stop)) {
                         blocked = null;
@@ -829,13 +851,13 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return false;
                         }
                         return hit(element, element.getBoundingClientRect());
-                    }, { bounds, interactive: INTERACTIVE });
+                    }, { bounds: await bounds(), interactive: INTERACTIVE });
                     if (!reachable) {
                         blocked = true;
                         return;
                     }
                 }
-            }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked }]);
+            }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked, facts: { height } }]));
         },
         async "remove-last-filter"({ remove, noMatches, record, search }) {
             const query = () => search.inputValue({ timeout: 1000 }).catch(() => null);
@@ -1170,17 +1192,10 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             }, [{ observation: "accent-edge", locator: cards, measure: async () => accent }]);
         },
         async "no-horizontal-overflow"({ workspace, width = 360 }) {
-            const original = page.viewportSize();
             const overflows = () => workspace.evaluate(element => element.scrollWidth > element.clientWidth + 1, undefined, { timeout: 1000 }).catch(() => null);
-            try {
-                await step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
-                    await page.setViewportSize({ width, height: original?.height ?? 800 });
-                }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]);
-            }
-            finally {
-                if (original)
-                    await page.setViewportSize(original);
-            }
+            await withViewport(original => step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
+                await page.setViewportSize({ width, height: original?.height ?? 800 });
+            }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]));
         },
         async "drawer-header-scroll-fade"({ header, scroller }) {
             const probeId = "drawer-header-scroll-fade";

@@ -174,7 +174,7 @@ type Targets = {
   "dismissal-guards-draft": { field: Locator; close: Locator; confirmation: Locator; reset: () => Promise<void> };
   "focus-indicator-visible": { control: Locator; ring?: Locator };
   "pending-action-blocks-repeat": { control: Locator; name: string; request: string | RegExp };
-  "actions-reachable-short-host": { host: Locator; controls: Locator };
+  "actions-reachable-short-host": { host: Locator; controls: Locator; height?: number };
   "remove-last-filter": { remove: Locator; noMatches: Locator; record: Locator; search: Locator };
   "row-opens-record": { cell: Locator; destination: Locator; keyboardTarget?: Locator; cellControl?: Locator; reset?: () => Promise<void> };
   "keyboard-opens-record": { keyboardTarget: Locator; destination: Locator };
@@ -310,6 +310,16 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         });
       }, shape, { timeout: 1000 }).catch(() => null);
     }, [{ observation: "incorrect-skeleton", locator: artifact, measure: async () => mismatch }]);
+  }
+
+  /** Run with the original viewport size, which is restored afterwards. */
+  async function withViewport(run: (original: { width: number; height: number } | null) => Promise<void>) {
+    const original = page.viewportSize();
+    try {
+      await run(original);
+    } finally {
+      if (original) await page.setViewportSize(original);
+    }
   }
 
   async function tabTo(target: Locator) {
@@ -548,15 +558,25 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         await page.unroute(request, intercept);
       }
     },
-    async "actions-reachable-short-host"({ host, controls }) {
+    async "actions-reachable-short-host"({ host, controls, height = 192 }) {
       let blocked: boolean | null = false;
-      await step("actions-reachable-short-host", "Tab to and hit-test the body and surface actions", async () => {
-        const bounds = await host.evaluate(element => {
-          const { left, right, top, bottom, height } = element.getBoundingClientRect();
-          return { left, right, top, bottom, height };
-        });
+      const squeezed = () => host.evaluate(element => {
+        const overflows = (root: Element | ShadowRoot): boolean => Array.from(root.children).some(child =>
+          child.scrollHeight > child.clientHeight + 1 || (child.shadowRoot ? overflows(child.shadowRoot) : false) || overflows(child));
+        const { bottom } = element.getBoundingClientRect();
+        return element.scrollHeight > element.clientHeight + 1 || bottom > innerHeight + 1
+          || (element.shadowRoot ? overflows(element.shadowRoot) : false) || overflows(element);
+      });
+      const bounds = () => host.evaluate(element => {
+        const { left, right, top, bottom } = element.getBoundingClientRect();
+        return { left, right, top, bottom };
+      });
+      await withViewport(original => step("actions-reachable-short-host", `Render the window ${height}px high, then Tab to and hit-test the body and surface actions`, async () => {
+        if (!original) throw new Error("A fixed viewport is required to shorten the window.");
+        await page.setViewportSize({ width: original.width, height });
+        await settle();
         const stops = await controls.all();
-        if (!bounds.height || bounds.height > 193 || stops.length < 2) throw new Error("Short host and controls required.");
+        if (stops.length < 2 || !await host.isVisible() || !await squeezed()) throw new Error("Host content that overflows the short window and two controls are required.");
         for (const stop of stops) {
           if (!await stop.isVisible() || !await tabTo(stop)) { blocked = null; return; }
           const reachable = await stop.evaluate(async (element, { bounds, interactive }) => {
@@ -586,10 +606,10 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
               return false;
             }
             return hit(element, element.getBoundingClientRect());
-          }, { bounds, interactive: INTERACTIVE });
+          }, { bounds: await bounds(), interactive: INTERACTIVE });
           if (!reachable) { blocked = true; return; }
         }
-      }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked }]);
+      }, [{ observation: "unreachable-control", locator: controls, measure: async () => blocked, facts: { height } }]));
     },
     async "remove-last-filter"({ remove, noMatches, record, search }) {
       const query = () => search.inputValue({ timeout: 1000 }).catch(() => null);
@@ -892,15 +912,10 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       }, [{ observation: "accent-edge", locator: cards, measure: async () => accent }]);
     },
     async "no-horizontal-overflow"({ workspace, width = 360 }) {
-      const original = page.viewportSize();
       const overflows = () => workspace.evaluate(element => element.scrollWidth > element.clientWidth + 1, undefined, { timeout: 1000 }).catch(() => null);
-      try {
-        await step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
-          await page.setViewportSize({ width, height: original?.height ?? 800 });
-        }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]);
-      } finally {
-        if (original) await page.setViewportSize(original);
-      }
+      await withViewport(original => step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
+        await page.setViewportSize({ width, height: original?.height ?? 800 });
+      }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]));
     },
     async "drawer-header-scroll-fade"({ header, scroller }) {
       const probeId = "drawer-header-scroll-fade";

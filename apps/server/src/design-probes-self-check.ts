@@ -207,12 +207,16 @@ try {
     await page.setContent(`<input id="search" value="red"><p id="empty">None</p><p id="item" hidden>Red</p>
       <button id="remove" onclick="this.remove();empty.hidden=true;item.hidden=false;${broken ? "search.value=''" : ""}">Clear</button>`);
     await check("remove-last-filter", { search: find("search"), remove: find("remove"), noMatches: find("empty"), record: find("item") }, verdict);
-    await page.setContent(`<section id="host" style="height:192px;overflow:${broken ? "clip" : "auto"}">
+    await page.setContent(`<body style="margin:0"><section id="host" style="height:100vh;overflow:${broken ? "clip" : "auto"}">
       <button>First</button><div style="height:500px"></div><button>Last</button></section>`);
     await check("actions-reachable-short-host", { host: find("host"), controls: page.locator("button") }, verdict);
+    assert.deepEqual(page.viewportSize(), { width: 1280, height: 720 });
+    await page.setContent(`<body style="margin:0"><section id="host" style="height:100vh;overflow:${broken ? "clip" : "auto"}">
+      <button>First</button><div style="height:20px"></div><button>Last</button></section>`);
+    await check("actions-reachable-short-host", { host: find("host"), controls: page.locator("button") }, "unverified");
     await page.setContent(`<script>customElements.define("x-action", class extends HTMLElement {
         constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<button><slot></slot></button>"; } });</script>
-      <section id="host" style="height:192px;overflow:${broken ? "clip" : "auto"}">
+      <body style="margin:0"><section id="host" style="height:100vh;overflow:${broken ? "clip" : "auto"}">
       <x-action><span>First</span></x-action><div style="height:500px"></div><x-action><span>Last</span></x-action></section>`);
     await check("actions-reachable-short-host", { host: find("host"), controls: page.locator("x-action button") }, verdict);
     await page.setContent(`<section id="host" style="height:190px">
