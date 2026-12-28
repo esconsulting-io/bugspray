@@ -208,7 +208,7 @@ type Targets = {
   "artifact-transcript": { artifact: Locator; messages: readonly TranscriptMessage[] };
   "email-thread": { thread: Locator };
   "artifact-controls": { artifact: Locator; expand: Locator } & ({ placement: "inline"; download: Locator } | { placement: "sidebar" | "expanded" });
-  "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator };
+  "artifact-expansion": { opener: Locator; surface: Locator; split?: Locator; navigation?: { trigger: Locator; destination: Locator } };
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
   "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
   "uniform-card-edges": { cards: Locator };
@@ -1034,11 +1034,16 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         incorrect ||= !await painted(expand) || !await painted(download);
       }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
     },
-    async "artifact-expansion"({ opener, surface, split }) {
+    async "artifact-expansion"({ opener, surface, split, navigation }) {
       let launched: boolean | undefined;
       await step("artifact-expansion", "Expand the artifact and check its bounds and title", async () => {
         launched = await opener.isVisible() && await opener.isEnabled();
-        if (launched) await opener.click({ timeout: 1500 });
+        if (!launched) return;
+        await opener.click({ timeout: 1500 });
+        if (navigation) {
+          await navigation.trigger.click({ timeout: 1500 });
+          await navigation.destination.click({ timeout: 1500 });
+        }
       }, [{ observation: "wrong-size", locator: surface, measure: async () => {
         if (launched === undefined) return false;
         if (!launched || !await surface.isVisible()) return true;

@@ -544,11 +544,12 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";
             readonly split: "For sidebar expansion only, the containing split layout.";
+            readonly navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation.";
         };
         readonly expect: readonly [{
             readonly observation: "wrong-size";
@@ -916,6 +917,10 @@ type Targets = {
         opener: Locator;
         surface: Locator;
         split?: Locator;
+        navigation?: {
+            trigger: Locator;
+            destination: Locator;
+        };
     };
     "timeline-events": {
         timeline: Locator;
