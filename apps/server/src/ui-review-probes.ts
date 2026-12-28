@@ -855,6 +855,13 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const bounds = range.getBoundingClientRect();
           if (!bounds.width || bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1) return true;
           const graphic = shadow.querySelector("[data-graphic]");
+          const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader]") ? state.parentElement : null;
+          if (frame) {
+            const box = frame.getBoundingClientRect();
+            const style = getComputedStyle(frame);
+            const top = graphic && visible(graphic) ? graphic.getBoundingClientRect().top : bounds.top;
+            if (top <= box.top + parseFloat(style.borderTopWidth) || bounds.bottom >= box.bottom - parseFloat(style.borderBottomWidth)) return true;
+          }
           if (graphic && visible(graphic)) {
             const box = graphic.getBoundingClientRect();
             for (const icon of Array.from(state.querySelectorAll("[slot=graphic], [slot=graphic] svg"))) {

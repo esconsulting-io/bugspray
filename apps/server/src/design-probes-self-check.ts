@@ -149,6 +149,20 @@ try {
   });
   await check("artifact-empty-state", { result, framed: false }, "pass");
   await check("artifact-empty-state", { result, framed: true }, "fail");
+  await result.evaluate(el => {
+    el.setAttribute("data-acorn-table-reader", "");
+    const state = el.querySelector("acorn-empty-state")!;
+    state.removeAttribute("variant");
+    state.setAttribute("style", "display:block");
+    state.shadowRoot!.querySelector("h3")!.style.margin = "0";
+  });
+  await check("artifact-empty-state", { result, framed: true }, "fail");
+  await result.evaluate(el => el.style.paddingBlock = "16px");
+  await check("artifact-empty-state", { result, framed: true }, "pass");
+  await result.evaluate(el => {
+    el.removeAttribute("data-acorn-table-reader");
+    el.querySelector("acorn-empty-state")!.setAttribute("variant", "panel");
+  });
   await result.evaluate(el => el.style.transform = "translateX(100vw)");
   await check("artifact-empty-state", { result, framed: false }, "fail");
   await result.evaluate(el => el.style.removeProperty("transform"));

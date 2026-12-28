@@ -103,7 +103,7 @@ const probeFixes: Record<string, string> = {
   "query-table": "Compare the populated table with the returned fields at both widths.",
   "artifact-recovery": "Use one local alert. Offer retry only for recoverable reads.",
   "visual-generation": "Use one Acorn visual cover, one centered status and respect reduced motion.",
-  "artifact-empty-state": "Use Acorn EmptyState with a heading, standard icon sizing and one frame.",
+  "artifact-empty-state": "Use Acorn EmptyState with a heading, standard icon sizing and one frame. Leave space above and below the content inside the table border.",
   "uniform-card-edges": "Remove the side stripe in every state. Use a uniform frame, a subtle fill or a status label.",
   "no-horizontal-overflow": "Let content wrap or stack when there isn't enough room, so nothing scrolls sideways.",
   "disabled-when-unavailable": "Disable the control while it cannot be used, and say why when that isn't obvious."
