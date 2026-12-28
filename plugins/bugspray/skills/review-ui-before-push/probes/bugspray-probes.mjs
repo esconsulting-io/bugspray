@@ -236,8 +236,8 @@ export const canonicalProbes = {
         expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
     },
     "artifact-transcript": {
-        version: 3,
-        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width and visible emoji counts." },
+        version: 4,
+        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and View/Hide reply labels with the correct count." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
@@ -1187,7 +1187,12 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls"));
                         if (!button || !visible(button) || !pane || !container.contains(pane))
                             return true;
-                        if (button.getAttribute("aria-expanded") === "false")
+                        const collapsed = button.getAttribute("aria-expanded") === "false";
+                        const count = message.replies.length;
+                        const label = (collapsed ? "View " : "Hide ") + count + (count === 1 ? " reply" : " replies");
+                        if (button.innerText.trim() !== label)
+                            return true;
+                        if (collapsed)
                             return visible(pane);
                         const replies = Array.from(pane.querySelectorAll("article")).filter(visible);
                         return !visible(pane) || replies.length !== message.replies.length ||

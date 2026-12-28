@@ -52,13 +52,19 @@ try {
     badge.setAttribute("style", "border-radius:999px;align-items:center;gap:4px;padding:2px 8px");
   });
   await check("artifact-transcript", rich, "pass");
-  await transcript.artifact.locator("button").evaluate(el => el.setAttribute("aria-expanded", "true"));
+  const disclosure = transcript.artifact.locator("button");
+  await disclosure.evaluate(el => { el.textContent = "1 reply"; });
+  await check("artifact-transcript", rich, "fail");
+  await disclosure.evaluate(el => { el.textContent = "Hide 1 reply"; el.setAttribute("aria-expanded", "true"); });
   await check("artifact-transcript", rich, "fail");
   await page.locator("#reply").evaluate(el => {
     el.removeAttribute("hidden");
     el.innerHTML = "<article><acorn-heading><h3>Kim</h3></acorn-heading><acorn-text>Sent</acorn-text></article>";
   });
   await check("artifact-transcript", rich, "pass");
+  await disclosure.evaluate(el => { el.textContent = "View 1 reply"; });
+  await check("artifact-transcript", rich, "fail");
+  await disclosure.evaluate(el => { el.textContent = "Hide 1 reply"; });
   await check("artifact-transcript", { ...transcript, messages: [...transcript.messages].reverse() }, "fail");
 
   const email = { thread: find("email") };

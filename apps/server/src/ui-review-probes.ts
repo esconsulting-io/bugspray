@@ -892,7 +892,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             const button = row.querySelector("button[aria-controls][aria-expanded]");
             const pane = button && container.ownerDocument.getElementById(button.getAttribute("aria-controls")!);
             if (!button || !visible(button) || !pane || !container.contains(pane)) return true;
-            if (button.getAttribute("aria-expanded") === "false") return visible(pane);
+            const collapsed = button.getAttribute("aria-expanded") === "false";
+            const count = message.replies.length;
+            const label = (collapsed ? "View " : "Hide ") + count + (count === 1 ? " reply" : " replies");
+            if ((button as HTMLElement).innerText.trim() !== label) return true;
+            if (collapsed) return visible(pane);
             const replies = Array.from(pane.querySelectorAll("article")).filter(visible);
             return !visible(pane) || replies.length !== message.replies.length ||
               message.replies.some((reply, i) => missing(replies[i]!, reply));
