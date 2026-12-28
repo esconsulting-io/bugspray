@@ -240,8 +240,8 @@ export const canonicalProbes = {
     expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
   },
   "artifact-transcript": {
-    version: 5,
-    targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message." },
+    version: 6,
+    targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message. Include open photo previews and long threads with independent scrolling." },
     expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
   },
   "email-thread": {

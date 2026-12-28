@@ -88,6 +88,16 @@ try {
     el.insertBefore(parent,el.firstChild);
   });
   await check("artifact-transcript", rich, "pass");
+  // A fixed-height document host left hundreds of pixels between a photo and its reactions.
+  await page.locator("#reply > article").evaluate(parent => parent.insertAdjacentHTML("beforeend",
+    '<div data-email-preview style="height:560px"><div data-document-image><img style="display:block;width:240px;height:160px" alt="Photo"></div></div>'));
+  await check("artifact-transcript", rich, "fail");
+  await page.locator("[data-email-preview]").evaluate(preview => (preview as HTMLElement).style.height = "auto");
+  await check("artifact-transcript", rich, "pass");
+  await page.locator("[data-acorn-slack-thread-messages]").evaluate(list => (list as HTMLElement).style.height = "1600px");
+  await check("artifact-transcript", rich, "fail");
+  await page.addStyleTag({content:"#reply{max-height:60vh;overflow-y:auto}"});
+  await check("artifact-transcript", rich, "pass");
   await disclosure.locator("span").evaluate(el => { el.textContent = "2 replies"; });
   await check("artifact-transcript", rich, "fail");
 

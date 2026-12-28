@@ -871,6 +871,10 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             if (!matches("acorn-heading :is(h2,h3,h4,h5,h6)", message.title) ||
               (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
               (message.description && !matches('acorn-text:not([tone="secondary"])', message.description))) return true;
+            for (const image of Array.from(row.querySelectorAll("[data-email-preview] [data-document-image] > img")).filter(visible)) {
+              const preview = image.closest("[data-email-preview]")!;
+              if (preview.getBoundingClientRect().bottom - image.getBoundingClientRect().bottom > rem * 2) return true;
+            }
             const files = Array.from(row.querySelectorAll('acorn-file-thumbnail[presentation="compact"]')).filter(visible);
             if (message.attachments?.some((file, i) => {
               const thumbnail = files[i];
@@ -902,6 +906,9 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             if (button.querySelector("span:last-child")?.textContent !== label ||
               avatars.length !== Math.min(3, new Set(message.replies.map(reply => reply.title)).size)) return true;
             if (button.getAttribute("aria-expanded") === "false") return visible(pane);
+            // A long, side-by-side thread must scroll without moving the channel off screen.
+            if (pane.getBoundingClientRect().height > window.innerHeight ||
+              (pane.scrollHeight > pane.clientHeight + 1 && !["auto", "scroll"].includes(getComputedStyle(pane).overflowY))) return true;
             return missingThread(pane, message);
           }
           function missingThread(pane: Element, message: TranscriptMessage) {

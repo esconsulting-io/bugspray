@@ -236,8 +236,8 @@ export const canonicalProbes = {
         expect: [{ observation: "extra-frame", state: "present", before: false, after: false }]
     },
     "artifact-transcript": {
-        version: 5,
-        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message." },
+        version: 6,
+        targets: { artifact: "Visible thread reader.", messages: "Ordered messages with sender title, date, description, attachments, reactions and replies. Check collapsed and expanded views, including file width, visible emoji counts and participant avatars, counts and a separate thread with the original message. Include open photo previews and long threads with independent scrolling." },
         expect: [{ observation: "unclear-message", state: "present", before: false, after: false }]
     },
     "email-thread": {
@@ -1159,6 +1159,11 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             (message.date && !matches('acorn-text[tone="secondary"]', message.date)) ||
                             (message.description && !matches('acorn-text:not([tone="secondary"])', message.description)))
                             return true;
+                        for (const image of Array.from(row.querySelectorAll("[data-email-preview] [data-document-image] > img")).filter(visible)) {
+                            const preview = image.closest("[data-email-preview]");
+                            if (preview.getBoundingClientRect().bottom - image.getBoundingClientRect().bottom > rem * 2)
+                                return true;
+                        }
                         const files = Array.from(row.querySelectorAll('acorn-file-thumbnail[presentation="compact"]')).filter(visible);
                         if (message.attachments?.some((file, i) => {
                             const thumbnail = files[i];
@@ -1197,6 +1202,10 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return true;
                         if (button.getAttribute("aria-expanded") === "false")
                             return visible(pane);
+                        // A long, side-by-side thread must scroll without moving the channel off screen.
+                        if (pane.getBoundingClientRect().height > window.innerHeight ||
+                            (pane.scrollHeight > pane.clientHeight + 1 && !["auto", "scroll"].includes(getComputedStyle(pane).overflowY)))
+                            return true;
                         return missingThread(pane, message);
                     }
                     function missingThread(pane, message) {
