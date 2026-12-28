@@ -276,8 +276,8 @@ export const canonicalProbes = {
     expect: [{ observation: "invalid-passage", state: "present", before: false, after: false }]
   },
   "inline-citation": {
-    version: 1,
-    targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons." },
+    version: 2,
+    targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
     expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
   },
   "uniform-card-edges": {

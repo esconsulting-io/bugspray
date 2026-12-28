@@ -212,7 +212,7 @@ type Targets = {
   "timeline-events": { timeline: Locator; events: readonly { title: string; status: string | null; icon: string }[] };
   "artifact-empty-state": { label?: string; result: Locator; framed: boolean };
   "citation-reader": { reader: Locator };
-  "inline-citation": { citations: Locator };
+  "inline-citation": { citations: Locator; fileTypes?: (string | null)[] };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
@@ -1136,15 +1136,22 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         }, undefined, { timeout: 1000 }).catch(() => null);
       }, [{ observation: "invalid-passage", locator: reader, measure: async () => invalid }]);
     },
-    async "inline-citation"({ citations }) {
+    async "inline-citation"({ citations, fileTypes }) {
       let mismatch: boolean | null = false;
       await step("inline-citation", "Compare inline source labels with their surrounding text", async () => {
-        mismatch = await citations.evaluateAll(nodes => {
-          if (!nodes.length) return null;
-          for (const host of nodes) {
+        mismatch = await citations.evaluateAll((nodes, formats) => {
+          if (!nodes.length || (formats && nodes.length !== formats.length)) return null;
+          for (const [index, host] of nodes.entries()) {
             const trigger = host.querySelector("[data-acorn-source-trigger]");
             const label = trigger?.querySelector("[data-acorn-resource-reference-label]");
             if (!host.parentElement || !trigger || !label || !label.getBoundingClientRect().width) return null;
+            if (formats && !host.hasAttribute("hide-icons")) {
+              for (const owner of [trigger, host.querySelector("[data-acorn-source-header]")]) {
+                const icon = owner?.querySelector("acorn-file-type");
+                if ((icon?.getAttribute("type") ?? null) !== formats[index]) return true;
+                if (icon && owner === trigger && !icon.getBoundingClientRect().width) return true;
+              }
+            }
             const name = host.querySelector("[data-acorn-source-name]")?.textContent?.trim();
             const title = host.querySelector("[data-acorn-source-title]");
             if (name && title?.getBoundingClientRect().width && name === title.textContent?.trim()) return true;
@@ -1167,7 +1174,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
             }
           }
           return false;
-        }).catch(() => null);
+        }, fileTypes).catch(() => null);
       }, [{ observation: "misaligned-source", locator: citations, measure: async () => mismatch }]);
     },
     async "uniform-card-edges"({ cards }) {

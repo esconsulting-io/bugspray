@@ -200,6 +200,18 @@ try {
   await page.locator("[data-acorn-source-title]").evaluate(node => node.setAttribute("hidden", ""));
   await check("inline-citation", { citations }, "pass");
 
+  const expectedFile = { citations, fileTypes: ["pdf"] };
+  await page.setContent('<p>See ' + source("a") + '</p>');
+  await check("inline-citation", expectedFile, "fail");
+  await citations.evaluate(host => {
+    const icon = '<acorn-file-type type="pdf" style="display:inline-block;width:14px;height:14px"></acorn-file-type>';
+    host.querySelector("a")!.insertAdjacentHTML("afterbegin", icon);
+    host.insertAdjacentHTML("beforeend", '<span hidden data-acorn-source-header>' + icon + '</span>');
+  });
+  await check("inline-citation", expectedFile, "pass");
+  await citations.locator("[data-acorn-source-header] acorn-file-type").evaluate(el => el.setAttribute("type", "csv"));
+  await check("inline-citation", expectedFile, "fail");
+
   const controls = { artifact: find("artifact"), expand: find("expand") };
   const inline = { ...controls, placement: "inline" as const, download: find("download") };
   await page.setContent('<article id="artifact"><button id="expand">Expand</button></article>');

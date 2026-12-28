@@ -602,9 +602,10 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "inline-citation": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly citations: "Visible inline citation hosts with source labels, including web links and document buttons.";
+            readonly fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format.";
         };
         readonly expect: readonly [{
             readonly observation: "misaligned-source";
@@ -959,6 +960,7 @@ type Targets = {
     };
     "inline-citation": {
         citations: Locator;
+        fileTypes?: (string | null)[];
     };
     "uniform-card-edges": {
         cards: Locator;

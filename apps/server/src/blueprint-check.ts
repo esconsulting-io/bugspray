@@ -187,7 +187,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "timeline-events": "A timeline event has the wrong status, order or marker.",
   "artifact-empty-state": "An empty artifact uses inconsistent framing or content.",
   "citation-reader": "The cited passage repeats its title or requires sideways scrolling.",
-  "inline-citation": "An inline source has extra padding or differs from the surrounding typography or baseline.",
+  "inline-citation": "Check the inline source icon, spacing and text alignment.",
   "uniform-card-edges": "A component has a decorative stripe on one side.",
   "row-roles-aligned": "Values in the same column start or end at different positions.",
   "invalid-field-revealed": "The invalid field or its message stayed hidden, or the field did not receive focus.",
