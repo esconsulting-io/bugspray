@@ -2586,7 +2586,8 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
                     await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
                     await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
-                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled() ||
+                        !await retry.evaluate(button => !!button.closest('acorn-button[variant="secondary"][size="sm"]')))) ||
                     (!!retained && !await retained.isVisible());
                 if (invalid || !recovered)
                     return;
