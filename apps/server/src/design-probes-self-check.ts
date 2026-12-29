@@ -291,6 +291,20 @@ try {
   });
   await check("artifact-controls", sidebar, "pass");
 
+  await workbookHost.evaluate(el => {
+    el.innerHTML = '<div data-acorn-workbook-format style="height:48px;overflow:auto"><div style="height:80px">Colors</div>' +
+      '<footer><button>Apply</button></footer></div>';
+  });
+  await check("artifact-controls", sidebar, "fail");
+  await workbookHost.locator("footer").evaluate(el => { el.style.cssText = "position:sticky;bottom:0"; });
+  await check("artifact-controls", sidebar, "pass");
+  const swatch = workbookHost.locator("[data-acorn-workbook-format]");
+  await swatch.evaluate(el => el.insertAdjacentHTML("afterbegin",
+    '<button data-acorn-color-choice aria-pressed="true" style="box-shadow:inset 0 0 0 2px blue">Blue</button>'));
+  await check("artifact-controls", sidebar, "fail");
+  await swatch.locator("[data-acorn-color-choice]").evaluate(el => { el.style.boxShadow = "none"; });
+  await check("artifact-controls", sidebar, "pass");
+
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
   await check("artifact-expansion", expansion, "fail");

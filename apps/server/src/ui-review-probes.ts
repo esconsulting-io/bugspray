@@ -1128,6 +1128,15 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (await workbook.evaluateAll(readers => readers.some(reader => {
           const box = reader.getBoundingClientRect();
           const parent = reader.parentElement!.getBoundingClientRect();
+          const menu = reader.querySelector("[data-acorn-workbook-format]");
+          if (menu?.checkVisibility()) {
+            const frame = menu.getBoundingClientRect();
+            const footer = menu.querySelector("footer")?.getBoundingClientRect();
+            if (!footer || footer.bottom > Math.min(frame.bottom, window.innerHeight) + 1 ||
+                footer.top < Math.max(0, frame.top) - 1 || menu.scrollWidth > menu.clientWidth + 1) return true;
+            const choices = menu.querySelectorAll(':is([data-acorn-color-choice],[data-acorn-color-custom])[aria-pressed="true"]');
+            if (Array.from(choices).some(choice => getComputedStyle(choice).boxShadow !== "none")) return true;
+          }
           const editing = reader.querySelector("[data-acorn-cell-entry]")?.closest("[data-acorn-workbook-cell]");
           if (editing) {
             const entry = editing.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-acorn-cell-entry] :is(input, textarea)");
