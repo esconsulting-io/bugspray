@@ -476,11 +476,11 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-recovery": {
-        readonly version: 3;
+        readonly version: 4;
         readonly targets: {
             readonly artifact: "Failed artifact surface.";
             readonly retryable: "Whether the read can be repeated safely.";
-            readonly recovered: "Optional fresh content to expect after pressing Try again with Enter.";
+            readonly recovered: "Optional fresh content to verify after pressing Try again with Enter without losing keyboard focus.";
             readonly retained: "Optional last usable content that must remain visible on a failed refresh.";
         };
         readonly expect: readonly [{

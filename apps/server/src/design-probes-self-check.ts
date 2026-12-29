@@ -440,6 +440,17 @@ try {
       document.getElementById("prior")!.id = "recovered";
     };
   });
+  // Replacing the alert can expose the new content while dropping keyboard focus to the page.
+  await check("artifact-recovery", refresh, "fail");
+  await page.setContent(failedMarkup);
+  await failedRead.artifact.evaluate(el => {
+    el.insertAdjacentHTML("beforeend", '<h3 tabindex="-1">Report</h3><p id="prior">Last version</p>');
+    el.querySelector("button")!.onclick = () => {
+      el.querySelector("h3")!.focus();
+      el.querySelector("acorn-inline-alert")!.remove();
+      el.querySelector("#prior")!.id = "recovered";
+    };
+  });
   await check("artifact-recovery", refresh, "pass");
   await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
   await check("artifact-recovery", refresh, "fail");

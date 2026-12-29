@@ -224,8 +224,8 @@ export const canonicalProbes = {
         expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
     },
     "artifact-recovery": {
-        version: 3,
-        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to expect after pressing Try again with Enter.", retained: "Optional last usable content that must remain visible on a failed refresh." },
+        version: 4,
+        targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to verify after pressing Try again with Enter without losing keyboard focus.", retained: "Optional last usable content that must remain visible on a failed refresh." },
         expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
     },
     "visual-generation": {
@@ -1159,6 +1159,11 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 }
                 await retry.press("Enter");
                 await recovered.waitFor({ state: "visible", timeout: 5000 }).catch(() => { invalid = true; });
+                if (!invalid)
+                    invalid = await recovered.evaluate(el => {
+                        const doc = el.ownerDocument;
+                        return !doc.activeElement || doc.activeElement === doc.body || doc.activeElement === doc.documentElement;
+                    });
             };
             await step("artifact-recovery", recovered ? "Retry the failed artifact and verify recovery" : "Inspect failed artifact", check, [{
                     observation: "bad-recovery", locator: artifact,

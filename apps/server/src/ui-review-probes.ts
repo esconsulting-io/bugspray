@@ -850,6 +850,10 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (!retryable || await recovered.isVisible()) { invalid = true; return; }
         await retry.press("Enter");
         await recovered.waitFor({ state: "visible", timeout: 5000 }).catch(() => { invalid = true; });
+        if (!invalid) invalid = await recovered.evaluate(el => {
+          const doc = el.ownerDocument;
+          return !doc.activeElement || doc.activeElement === doc.body || doc.activeElement === doc.documentElement;
+        });
       };
       await step("artifact-recovery", recovered ? "Retry the failed artifact and verify recovery" : "Inspect failed artifact", check, [{
         observation: "bad-recovery", locator: artifact,
