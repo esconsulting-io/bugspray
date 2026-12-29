@@ -559,9 +559,9 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-controls": {
-        readonly version: 3;
+        readonly version: 4;
         readonly targets: {
-            readonly artifact: "A ready inline artifact or open sidebar.";
+            readonly artifact: "A ready inline artifact or open sidebar including its reader and controls.";
             readonly expand: "Its expand or collapse button.";
             readonly download: "Inline only, the whole artifact download control.";
             readonly placement: "inline, sidebar or expanded";
@@ -607,7 +607,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-empty-state": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly label: "Original section label when supplied, to distinguish it from an empty heading.";
             readonly result: "Visible empty artifact body or its EmptyState.";

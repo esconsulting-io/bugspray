@@ -231,6 +231,13 @@ try {
   await page.setContent('<style>button{border:0;background:transparent}article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
   await check("artifact-controls", inline, "pass");
   await page.mouse.move(0, 0);
+  await controls.artifact.evaluate(el => el.insertAdjacentHTML("beforeend", '<acorn-workbook-reader style="display:block;height:80px"></acorn-workbook-reader>'));
+  await check("artifact-controls", inline, "fail");
+  await page.mouse.move(0, 0);
+  await controls.artifact.locator("acorn-workbook-reader").evaluate(el => { el.style.marginTop = "8px"; });
+  await check("artifact-controls", inline, "pass");
+  await page.mouse.move(0, 0);
+  await controls.artifact.locator("acorn-workbook-reader").evaluate(el => el.remove());
   await find("download").evaluate(el => { el.setAttribute("disabled", ""); el.style.border = "1px solid gray"; });
   await check("artifact-controls", inline, "fail");
   await find("download").evaluate(el => { el.style.border = "1px solid transparent"; });
@@ -244,6 +251,22 @@ try {
   await page.setContent('<article id="artifact"><button style="border:0" id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
   await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
+
+  // A workbook must scroll inside the artifact, even when its own content fits its oversized host.
+  const sidebar = { ...controls, placement: "sidebar" as const };
+  await controls.artifact.evaluate(root => {
+    root.style.cssText = "display:block;width:320px";
+    root.insertAdjacentHTML("beforeend", '<acorn-workbook-reader style="display:block;width:640px;height:80px"></acorn-workbook-reader>');
+  });
+  await check("artifact-controls", sidebar, "fail");
+  const workbookHost = controls.artifact.locator("acorn-workbook-reader");
+  await workbookHost.evaluate(el => {
+    el.style.width = "100%";
+    el.innerHTML = "<button>Show all columns</button>";
+  });
+  await check("artifact-controls", sidebar, "fail");
+  await workbookHost.evaluate(el => { el.innerHTML = '<div style="overflow:auto"><table style="width:640px"><tr><td>Forecast</td></tr></table></div>'; });
+  await check("artifact-controls", sidebar, "pass");
 
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
@@ -524,18 +547,21 @@ try {
   await result.locator("h3").evaluate(el => el.textContent = "No messages");
   await check("artifact-empty-state", { result, framed: false, label: "Messages" }, "pass");
   await check("artifact-empty-state", { result, framed: true }, "fail");
+  for (const frame of ["data-acorn-table-reader", "data-acorn-workbook"]) {
+    await result.evaluate((el, frame) => {
+      el.setAttribute(frame, "");
+      el.style.paddingBlock = "0";
+      const state = el.querySelector("acorn-empty-state")!;
+      state.removeAttribute("variant");
+      state.setAttribute("style", "display:block");
+      state.shadowRoot!.querySelector("h3")!.style.margin = "0";
+    }, frame);
+    await check("artifact-empty-state", { result, framed: true }, "fail");
+    await result.evaluate(el => el.style.paddingBlock = "16px");
+    await check("artifact-empty-state", { result, framed: true }, "pass");
+    await result.evaluate((el, frame) => el.removeAttribute(frame), frame);
+  }
   await result.evaluate(el => {
-    el.setAttribute("data-acorn-table-reader", "");
-    const state = el.querySelector("acorn-empty-state")!;
-    state.removeAttribute("variant");
-    state.setAttribute("style", "display:block");
-    state.shadowRoot!.querySelector("h3")!.style.margin = "0";
-  });
-  await check("artifact-empty-state", { result, framed: true }, "fail");
-  await result.evaluate(el => el.style.paddingBlock = "16px");
-  await check("artifact-empty-state", { result, framed: true }, "pass");
-  await result.evaluate(el => {
-    el.removeAttribute("data-acorn-table-reader");
     el.querySelector("acorn-empty-state")!.setAttribute("variant", "panel");
   });
   await result.evaluate(el => el.style.transform = "translateX(100vw)");
