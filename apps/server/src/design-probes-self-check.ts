@@ -268,6 +268,13 @@ try {
   await workbookHost.evaluate(el => { el.innerHTML = '<div style="overflow:auto"><table style="width:640px"><tr><td>Forecast</td></tr></table></div>'; });
   await check("artifact-controls", sidebar, "pass");
 
+  await workbookHost.evaluate(el => {
+    el.innerHTML = '<div data-acorn-workbook data-interactive style="display:flex"><div data-acorn-tabs-list>Sheet 1</div></div>';
+  });
+  await check("artifact-controls", sidebar, "fail");
+  await workbookHost.locator("[data-acorn-tabs-list]").evaluate(el => (el as HTMLElement).style.margin = "8px");
+  await check("artifact-controls", sidebar, "pass");
+
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
   await check("artifact-expansion", expansion, "fail");
@@ -559,6 +566,12 @@ try {
     await check("artifact-empty-state", { result, framed: true }, "fail");
     await result.evaluate(el => el.style.paddingBlock = "16px");
     await check("artifact-empty-state", { result, framed: true }, "pass");
+    if (frame === "data-acorn-workbook") {
+      await result.evaluate(el => el.insertAdjacentHTML("beforeend", '<div data-acorn-workbook-summary><button>Copy selection</button></div>'));
+      await check("artifact-empty-state", { result, framed: true }, "fail");
+      await result.evaluate(el => el.querySelector<HTMLElement>("[data-acorn-workbook-summary]")!.hidden = true);
+      await check("artifact-empty-state", { result, framed: true }, "pass");
+    }
     await result.evaluate((el, frame) => el.removeAttribute(frame), frame);
   }
   await result.evaluate(el => {

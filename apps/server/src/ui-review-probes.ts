@@ -1128,6 +1128,14 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (await workbook.evaluateAll(readers => readers.some(reader => {
           const box = reader.getBoundingClientRect();
           const parent = reader.parentElement!.getBoundingClientRect();
+          const grid = reader.querySelector("[data-acorn-workbook][data-interactive]");
+          const tabs = grid?.querySelector("[data-acorn-tabs-list]");
+          if (grid && tabs?.checkVisibility()) {
+            const inset = tabs.getBoundingClientRect();
+            const frame = grid.getBoundingClientRect();
+            const scale = frame.width / (grid as HTMLElement).offsetWidth;
+            if (Math.min(inset.left - frame.left, frame.right - inset.right, frame.bottom - inset.bottom) < 7 * scale) return true;
+          }
           return box.left < Math.max(0, parent.left) - 1 || box.right > Math.min(parent.right, reader.ownerDocument.documentElement.clientWidth) + 1 ||
             Array.from(reader.querySelectorAll("button")).some(button => button.checkVisibility() && button.textContent?.trim() === "Show all columns");
         }))) {
@@ -1249,6 +1257,8 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const graphic = shadow.querySelector("[data-graphic]");
           const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader], [data-acorn-workbook]") ? state.parentElement : null;
           if (frame) {
+            if (frame.matches("[data-acorn-workbook]") &&
+                Array.from(frame.querySelectorAll("[data-acorn-workbook-summary] button")).some(visible)) return true;
             const box = frame.getBoundingClientRect();
             const style = getComputedStyle(frame);
             const top = graphic && visible(graphic) ? graphic.getBoundingClientRect().top : bounds.top;
