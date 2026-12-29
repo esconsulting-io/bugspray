@@ -1149,6 +1149,14 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const tabs = grid?.querySelector("[data-acorn-tabs-list]");
           if (grid && tabs?.checkVisibility()) {
             const inset = tabs.getBoundingClientRect();
+            const summary = grid.querySelector<HTMLElement>("[data-acorn-workbook-summary]");
+            if (summary?.checkVisibility()) {
+              const area = summary.getBoundingClientRect();
+              if (Math.abs(area.top + area.height / 2 - inset.top - inset.height / 2) > 4 ||
+                  area.left < inset.right - 1 || /[·•]/.test(summary.innerText) ||
+                  Array.from(summary.querySelectorAll("button")).some(button =>
+                    button.checkVisibility() && (button.ariaLabel || button.innerText).trim() === "Copy selection")) return true;
+            }
             const frame = grid.getBoundingClientRect();
             const scale = frame.width / (grid as HTMLElement).offsetWidth;
             if (Math.min(inset.left - frame.left, frame.right - inset.right, frame.bottom - inset.bottom) < 7 * scale) return true;

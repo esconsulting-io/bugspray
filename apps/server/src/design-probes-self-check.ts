@@ -305,6 +305,21 @@ try {
   await swatch.locator("[data-acorn-color-choice]").evaluate(el => { el.style.boxShadow = "none"; });
   await check("artifact-controls", sidebar, "pass");
 
+  await workbookHost.evaluate(el => {
+    el.innerHTML = '<div data-acorn-workbook data-interactive style="display:flex;padding:8px;gap:8px">' +
+      '<div data-acorn-tabs-list>Sheet 1</div><div data-acorn-workbook-summary>Count 4 · Sum 42</div></div>';
+  });
+  const summary = workbookHost.locator("[data-acorn-workbook-summary]");
+  await check("artifact-controls", sidebar, "fail");
+  await summary.evaluate(el => { el.textContent = "Sum 42"; });
+  await check("artifact-controls", sidebar, "pass");
+  await summary.evaluate(el => { el.style.transform = "translateY(24px)"; });
+  await check("artifact-controls", sidebar, "fail");
+  await summary.evaluate(el => {
+    el.style.transform = "";
+    el.insertAdjacentHTML("beforeend", '<button aria-label="Copy selection"></button>');
+  });
+  await check("artifact-controls", sidebar, "fail");
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
   await check("artifact-expansion", expansion, "fail");
