@@ -410,7 +410,10 @@ async function notThisAndConflictJourney(base: string, page: Page, api: Api, see
   await expect(dialog.getByLabel("What's wrong here? (agents read this)")).toHaveValue(seeded.results.find((result) => result.outcome === "fail")!.now!);
   await expect(dialog.getByRole("img", { name: "The screenshot to use" })).toBeVisible();
   await dialog.getByLabel("What's wrong here? (agents read this)").fill("The open exception isn't highlighted, so you lose your place.");
-  await shot(page, "example-from-check");
+  // Capture the open top-layer dialog at the actual viewport size. A full-page
+  // screenshot can hide the popover when Chromium resizes a long editor.
+  await page.screenshot({ path: path.join(output, "example-from-check.png") });
+  await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Add example" }).click();
   await expect(dialog).toHaveCount(0);
   const withExample = await draftWhere(api, SIDE_PANEL, (next) => next.draft?.content.examples.some((example) => example.fromCheckId === seeded.id) ?? false, "the example from the failed check saved");
