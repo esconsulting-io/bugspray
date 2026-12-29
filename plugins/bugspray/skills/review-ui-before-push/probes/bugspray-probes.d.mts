@@ -1459,6 +1459,149 @@ export declare function createUiReviewCapture(page: Page, screen: string, scope:
     evidence(): Promise<CapturedEvidence>;
 };
 export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
+type VisibleReading = Extract<TargetReading, {
+    status: "visible";
+}>;
+type PropertyKeyPath = "status" | Exclude<keyof VisibleReading, "style" | "scroll" | "box"> | `style.${keyof VisibleReading["style"]}` | `scroll.${keyof VisibleReading["scroll"]}` | `box.${keyof VisibleReading["box"]}`;
+type ReadingRef = {
+    frame: string;
+    target: string;
+} & ({
+    property: PropertyKeyPath;
+} | {
+    relativeTo: string;
+    geometry: keyof NonNullable<ReturnType<typeof reviewGeometry>>;
+});
+export type ReviewAssertion = {
+    id: string;
+    read: ReadingRef;
+    compare: "equals" | "differs" | "at-least" | "at-most";
+    expected: string | number | boolean | ReadingRef;
+    /** Optional multiplier for numeric expectations such as a minimum gap ratio. */
+    factor?: number;
+};
+/** Evaluate individual observations locally. Unknown data never counts as an observed difference. */
+export declare function compareReviewSeries(series: Awaited<ReturnType<typeof collectReviewSeries>>, assertions: readonly ReviewAssertion[]): {
+    id: string;
+    actual: string | number | boolean | null | undefined;
+    expected: string | number | boolean | null | undefined;
+    matches: boolean | null;
+}[];
+export type ReviewTarget = {
+    locator: Locator;
+    /** Check the computed role/name without copying an accessibility subtree. */
+    accessible?: {
+        role: Parameters<Page["getByRole"]>[0];
+        name: string;
+    };
+    /** Collect only explicitly requested visible copy. */
+    copy?: boolean;
+    /** Optional known owner, such as the expected footer or active panel. */
+    owner?: Locator;
+};
+export type ReviewFrame = {
+    id: string;
+    label: string;
+    viewport?: {
+        width: number;
+        height: number;
+    };
+    arrange?: () => Promise<void>;
+    ready: Locator;
+    targets: Record<string, ReviewTarget>;
+    /** Capture the visible viewport only when the fixture is approved to share. */
+    screenshot?: boolean;
+};
+declare function inspectReviewTarget(page: Page, target: ReviewTarget): Promise<{
+    status: "hidden" | "missing";
+} | {
+    nameMatches: boolean | undefined;
+    owned: boolean | undefined;
+    copy: string | undefined;
+    tag: string;
+    slot: string | null;
+    focused: boolean;
+    disabled: boolean;
+    expanded: string | null;
+    current: string | null;
+    selected: string | null;
+    sort: string | null;
+    scroll: {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+        clientWidth: number;
+        clientHeight: number;
+    };
+    centerHit: boolean;
+    style: {
+        display: string;
+        position: string;
+        direction: string;
+        flexDirection: string;
+        gap: string;
+        padding: string;
+        fontSize: string;
+        lineHeight: string;
+        fontWeight: string;
+        color: string;
+        background: string;
+        whiteSpace: string;
+        overflowX: string;
+        overflowY: string;
+        textOverflow: string;
+        borderWidth: string;
+        stroke: string;
+        strokeDasharray: string;
+        opacity: string;
+    };
+    status: "visible";
+    box: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
+}>;
+type TargetReading = Awaited<ReturnType<typeof inspectReviewTarget>>;
+type ReviewScreenshot = {
+    id: string;
+    label: string;
+    viewport: {
+        width: number;
+        height: number;
+    };
+    contentType: "image/png";
+    base64: string;
+};
+/** Local evidence for one rule or checklist point. Measurements do not stamp an automatic verdict. */
+export declare function collectReviewSeries(page: Page, reference: string, revision: string, frames: readonly ReviewFrame[]): Promise<{
+    reference: string;
+    revision: string;
+    readings: {
+        id: string;
+        label: string;
+        viewport: {
+            width: number;
+            height: number;
+        };
+        targets: Record<string, TargetReading>;
+    }[];
+    screenshots: ReviewScreenshot[];
+}>;
+/** Signed gaps in CSS pixels. Negative values indicate overlap on that axis. */
+export declare function reviewGeometry(a: TargetReading, b: TargetReading): {
+    horizontalGap: number;
+    verticalGap: number;
+    topDelta: number;
+    bottomDelta: number;
+    leftDelta: number;
+    rightDelta: number;
+    heightDelta: number;
+    widthDelta: number;
+    overlap: boolean;
+} | null;
 /**
  * The text a reader can see in one element, whitespace collapsed, or undefined when the element is not visible.
  * Unlike innerText it leaves out a closed <select>'s other options, closed listboxes and menus, aria-hidden

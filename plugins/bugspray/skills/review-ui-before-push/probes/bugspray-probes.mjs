@@ -821,6 +821,166 @@ export function createUiReviewCapture(page, screen, scope) {
         }
     };
 }
+/** Evaluate individual observations locally. Unknown data never counts as an observed difference. */
+export function compareReviewSeries(series, assertions) {
+    const read = (ref) => {
+        const targets = series.readings.find(item => item.id === ref.frame)?.targets;
+        if (!targets || !Object.hasOwn(targets, ref.target))
+            return undefined;
+        const value = targets[ref.target];
+        if ("relativeTo" in ref) {
+            if (!Object.hasOwn(targets, ref.relativeTo))
+                return undefined;
+            return reviewGeometry(targets[ref.relativeTo], value)?.[ref.geometry];
+        }
+        if (ref.property === "status")
+            return value.status === "missing" ? undefined : value.status;
+        if (value.status !== "visible")
+            return undefined;
+        const [key, property] = ref.property.split(".");
+        if (!Object.hasOwn(value, key))
+            return undefined;
+        if (key === "style" || key === "scroll" || key === "box") {
+            const group = value[key];
+            return Object.hasOwn(group, property) ? group[property] : undefined;
+        }
+        return value[key];
+    };
+    if (!assertions.length || assertions.some(item => !item.id.trim()) || new Set(assertions.map(item => item.id)).size !== assertions.length) {
+        throw new Error("Provide a unique ID for each comparison.");
+    }
+    return assertions.map(item => {
+        const actual = read(item.read);
+        let expected = typeof item.expected === "object" ? read(item.expected) : item.expected;
+        if (item.factor !== undefined) {
+            if (!Number.isFinite(item.factor) || item.factor <= 0)
+                throw new Error("Use a positive comparison factor.");
+            expected = typeof expected === "number" ? expected * item.factor : undefined;
+        }
+        let matches = null;
+        if (actual != null && expected != null && typeof actual === typeof expected) {
+            if (item.compare === "equals")
+                matches = actual === expected;
+            if (item.compare === "differs")
+                matches = actual !== expected;
+            if (typeof actual === "number" && typeof expected === "number") {
+                if (item.compare === "at-least")
+                    matches = actual >= expected;
+                if (item.compare === "at-most")
+                    matches = actual <= expected;
+            }
+        }
+        return { id: item.id, actual, expected, matches };
+    });
+}
+async function inspectReviewTarget(page, target) {
+    const { locator, accessible, owner } = target;
+    if (locator.page() !== page || owner && owner.page() !== page)
+        throw new Error("Review targets must use the capture page.");
+    const count = await locator.count();
+    if (count > 1)
+        throw new Error("Ambiguous review target. Scope each locator to a single subject.");
+    if (!count || !await locator.isVisible())
+        return { status: count ? "hidden" : "missing" };
+    const box = await locator.boundingBox();
+    if (!box)
+        throw new Error("Review target disappeared during measurement.");
+    const details = await locator.evaluate(node => {
+        const css = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+        const root = node.getRootNode();
+        const hit = root.elementFromPoint(x, y);
+        return {
+            tag: node.localName, slot: node.getAttribute("slot"),
+            focused: node.matches(":focus"), disabled: node.matches(":disabled,[aria-disabled=true]"),
+            expanded: node.getAttribute("aria-expanded"), current: node.getAttribute("aria-current"),
+            selected: node.getAttribute("aria-selected"), sort: node.getAttribute("aria-sort"),
+            scroll: { left: node.scrollLeft, top: node.scrollTop, width: node.scrollWidth, height: node.scrollHeight,
+                clientWidth: node.clientWidth, clientHeight: node.clientHeight },
+            centerHit: !!hit && node.contains(hit),
+            style: { display: css.display, position: css.position, direction: css.direction, flexDirection: css.flexDirection,
+                gap: css.gap, padding: css.padding, fontSize: css.fontSize, lineHeight: css.lineHeight, fontWeight: css.fontWeight,
+                color: css.color, background: css.backgroundColor, whiteSpace: css.whiteSpace, overflowX: css.overflowX,
+                overflowY: css.overflowY, textOverflow: css.textOverflow, borderWidth: css.borderWidth,
+                stroke: css.stroke, strokeDasharray: css.strokeDasharray, opacity: css.opacity }
+        };
+    });
+    if (accessible && !accessible.name.trim())
+        throw new Error("Supply the expected nonblank accessible name.");
+    const nameMatches = accessible ? await locator.and(page.getByRole(accessible.role, { name: accessible.name, exact: true })).count() === 1 : undefined;
+    const owned = owner ? await owner.count() === 1 && await owner.locator("*").and(locator).count() === 1 : undefined;
+    const copy = target.copy ? await readVisibleText(locator) : undefined;
+    if (copy && copy.length > 1000)
+        throw new Error("Select a smaller visible label for review.");
+    return { status: "visible", box, ...details, nameMatches, owned, copy };
+}
+/** Local evidence for one rule or checklist point. Measurements do not stamp an automatic verdict. */
+export async function collectReviewSeries(page, reference, revision, frames) {
+    if (!reference.trim() || !revision.trim() || !frames.length)
+        throw new Error("A reference, revision and at least one frame are required.");
+    if (new Set(frames.map(f => f.id)).size !== frames.length || frames.some(f => !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(f.id) || !f.label.trim() || f.label.length > 120 || !Object.keys(f.targets).length)) {
+        throw new Error("Use unique evidence IDs, short labels and scoped targets for every frame.");
+    }
+    if (frames.filter(frame => frame.screenshot).length > 4)
+        throw new Error("Capture at most four screenshots per blueprint check.");
+    const original = page.viewportSize();
+    if (!original && frames.some(f => f.viewport))
+        throw new Error("Resizing needs a Playwright viewport.");
+    const readings = [];
+    const screenshots = [];
+    try {
+        for (const frame of frames) {
+            if (frame.ready.page() !== page)
+                throw new Error("Readiness must be checked on the capture page.");
+            const size = frame.viewport ?? original;
+            if (size && (page.viewportSize()?.width !== size.width || page.viewportSize()?.height !== size.height))
+                await page.setViewportSize(size);
+            await frame.arrange?.();
+            await frame.ready.waitFor({ state: "visible", timeout: 5000 });
+            await page.evaluate(async () => {
+                await document.fonts.ready;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            });
+            const viewport = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+            if (size && (viewport.width !== size.width || viewport.height !== size.height))
+                throw new Error("Arrangement changed the requested viewport.");
+            const targets = Object.create(null);
+            for (const [key, target] of Object.entries(frame.targets))
+                targets[key] = await inspectReviewTarget(page, target);
+            if (frame.screenshot) {
+                const png = await page.screenshot({ type: "png", animations: "disabled" });
+                if (png.byteLength > MAX_IMAGE_BYTES)
+                    throw new Error("Screenshot exceeds 2 MiB. Use a smaller viewport.");
+                screenshots.push({ id: frame.id, label: frame.label, viewport, contentType: "image/png", base64: png.toString("base64") });
+            }
+            if (!await frame.ready.isVisible())
+                throw new Error("The requested state changed during capture.");
+            readings.push({ id: frame.id, label: frame.label, viewport, targets });
+        }
+    }
+    finally {
+        if (original && (page.viewportSize()?.width !== original.width || page.viewportSize()?.height !== original.height)) {
+            await page.setViewportSize(original);
+        }
+    }
+    return { reference, revision, readings, screenshots };
+}
+/** Signed gaps in CSS pixels. Negative values indicate overlap on that axis. */
+export function reviewGeometry(a, b) {
+    if (a.status !== "visible" || b.status !== "visible")
+        return null;
+    const left = a.box, right = b.box;
+    const dx = right.x - left.x, dy = right.y - left.y;
+    return {
+        horizontalGap: dx - left.width, verticalGap: dy - left.height,
+        topDelta: dy, bottomDelta: dy + right.height - left.height,
+        leftDelta: dx, rightDelta: dx + right.width - left.width,
+        heightDelta: right.height - left.height, widthDelta: right.width - left.width,
+        overlap: Math.min(left.x + left.width, right.x + right.width) > Math.max(left.x, right.x)
+            && Math.min(left.y + left.height, right.y + right.height) > Math.max(left.y, right.y)
+    };
+}
 /**
  * The text a reader can see in one element, whitespace collapsed, or undefined when the element is not visible.
  * Unlike innerText it leaves out a closed <select>'s other options, closed listboxes and menus, aria-hidden

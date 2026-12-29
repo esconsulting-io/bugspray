@@ -95,6 +95,31 @@ Before collecting evidence, read each probe, judge and agent rule against your d
 
 `collect` lists every observation, text ID and image ID to gather. A probe ID without a Bugspray helper is reported as `canonical: false`, and `review_ui` marks that rule unverified.
 
+### Compare layouts and states during review
+
+Use `collectReviewSeries` from the plugin probes module for one requirement at a time. Each frame can arrange a state, wait for its own visible marker and select a viewport. Use a clean baseline for independent trials. The helper restores viewport size. The caller restores application state.
+
+```js
+const frames = [
+  { id: "wide", label: "Desktop", viewport: { width: 1440, height: 900 } },
+  { id: "phone", label: "Phone", viewport: { width: 390, height: 844 } }
+].map(frame => ({ ...frame, ready: form, targets: {
+  first: { locator: firstField, owner: form },
+  second: { locator: nextField, owner: form },
+  save: { locator: submit, accessible: { role: "button", name: "Save" } }
+} }));
+const series = await collectReviewSeries(page, point.id, revision, frames);
+const comparisons = compareReviewSeries(series, frames.map(frame => ({
+  id: frame.id,
+  read: { frame: frame.id, target: "second", relativeTo: "first", geometry: "verticalGap" },
+  compare: "equals", expected: 16
+})));
+```
+
+Use a numeric minimum or maximum with `at-least` or `at-most`. To compare across frames, supply another reading as the expected value. Add a positive `factor` to compare ratios. A missing locator yields an unresolved comparison. An existing hidden node can establish a hidden state. A DOM containment check cannot prove which component authored a slot. Verify that in source.
+
+The local series omits input values. Visible text and screenshots require explicit opt-in on shareable fixtures. Set `screenshot: true` on at most four frames. Send only the resulting `screenshots` to the corresponding blueprint screenshot field. Keep measurements with the review notes. A comparison reports a single match, mismatch or unknown, never an overall rule verdict.
+
 ### Capture evidence with canonical probes
 
 For probe rules, run Bugspray's canonical probe helpers. They ship inside the `review-ui-before-push` skill as a dependency-free module, `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs` (with `bugspray-probes.d.mts`), that takes your own Playwright `Page` and locators, so it works from any repository with `@playwright/test`. It is generated from [the server source](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts) by `pnpm build:plugin-probes`, and `pnpm test:ui-review` fails if the committed copy drifts, so the helper you run is the one `review_ui` verifies against. You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
