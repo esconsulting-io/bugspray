@@ -2916,6 +2916,10 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             const painted = (control) => control.evaluateAll(nodes => nodes.length === 1 && nodes[0].checkVisibility({ opacityProperty: true, visibilityProperty: true }));
             let incorrect = false;
             await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+                if (await artifact.getByRole("button", { name: /^Show all columns(?: for .+)?$/ }).count()) {
+                    incorrect = true;
+                    return;
+                }
                 if (await framedIcon(expand) || (targets.placement === "inline" && await framedIcon(targets.download))) {
                     incorrect = true;
                     return;

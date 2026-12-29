@@ -308,6 +308,11 @@ try {
   await page.setContent('<article id="artifact"><button style="border:0" id="expand"><span data-acorn-icon="layout-sidebar-right-expand">Expand</span></button></article>');
   await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
   await check("artifact-controls", { ...controls, placement: "expanded" }, "fail");
+  await find("artifact").evaluate(el => el.insertAdjacentHTML("beforeend",
+    '<acorn-table-reader><button aria-label="Show all columns for Votes">Show all columns</button><acorn-table></acorn-table></acorn-table-reader>'));
+  await check("artifact-controls", { ...controls, placement: "sidebar" }, "fail");
+  await page.locator("acorn-table-reader button").evaluate(el => el.setAttribute("hidden", ""));
+  await check("artifact-controls", { ...controls, placement: "sidebar" }, "pass");
 
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
