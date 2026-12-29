@@ -110,6 +110,17 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "focus-on-dismissal": "Dismissal returns focus and respects outside focus",
+  "invalid-field-focus-order": "Invalid fields reveal corrections before receiving focus",
+  "contained-horizontal-scroll": "Only designated regions scroll sideways",
+  "row-and-cell-actions": "Row activation leaves independent controls free to act",
+  "protected-draft-exits": "Dirty drafts survive dismissal until a decision",
+  "read-error-and-retry": "Failed reads offer a scoped retry and distinguish empty results",
+  "complete-filter-reset": "Removing a final filter restores all matching records",
+  "destructive-and-reversible": "Declining preserves the record and reversible changes skip confirmation",
+  "single-dialog-dismissal": "One icon-only header control and Escape dismiss the dialog",
+  "commit-preserves-context": "Completion updates both views and retains the list",
+  "named-confirmation": "Consequential actions name the target, effect and choices before commitment",
   "dismissal-focus-paths": "Closing respects fallback and outside focus",
   "validation-order": "Invalid fields and messages appear before focus",
   "regional-overflow": "Only declared wide regions scroll horizontally",

@@ -538,7 +538,7 @@ export function evaluateCanonicalProbe(rule: Extract<DesignRule, { enforcement: 
     const stampReason = !observed.probe ? "The observation was not produced by a Bugspray canonical probe helper."
       : observed.probe.id !== id ? `The observation was stamped by probe ${observed.probe.id}, not ${id}.`
       : observed.probe.version !== canonical.version ? `Probe helper v${observed.probe.version} is not the supported v${canonical.version}; update the helper.`
-      : factReason(observationId, observed.probe.facts);
+      : factReason("primary" in canonical ? probeObservationId(canonical.primary, expectation.observation) : observationId, observed.probe.facts);
     if (stampReason) return { expected, observed, ...unverified("missing_evidence", stampReason, { explanation: probeEvidence }) };
     return { expected, observed, ...compareObservation(expected, observed) };
   });

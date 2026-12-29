@@ -168,6 +168,17 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "focus-on-dismissal": "One or more checks failed for “Dismissal returns focus and respects outside focus”.",
+  "invalid-field-focus-order": "One or more checks failed for “Invalid fields reveal corrections before receiving focus”.",
+  "contained-horizontal-scroll": "One or more checks failed for “Only designated regions scroll sideways”.",
+  "row-and-cell-actions": "One or more checks failed for “Row activation leaves independent controls free to act”.",
+  "protected-draft-exits": "One or more checks failed for “Dirty drafts survive dismissal until a decision”.",
+  "read-error-and-retry": "One or more checks failed for “Failed reads offer a scoped retry and distinguish empty results”.",
+  "complete-filter-reset": "One or more checks failed for “Removing a final filter restores all matching records”.",
+  "destructive-and-reversible": "One or more checks failed for “Declining preserves the record and reversible changes skip confirmation”.",
+  "single-dialog-dismissal": "One or more checks failed for “One icon-only header control and Escape dismiss the dialog”.",
+  "commit-preserves-context": "One or more checks failed for “Completion updates both views and retains the list”.",
+  "named-confirmation": "One or more checks failed for “Consequential actions name the target, effect and choices before commitment”.",
   "dismissal-focus-paths": "Dismissal lost the retained heading or moved focus away from another task.",
   "validation-order": "Focus reached the invalid field before its message was visible.",
   "regional-overflow": "Unexpected horizontal overflow, clipped text or an unwrapped long value was found.",

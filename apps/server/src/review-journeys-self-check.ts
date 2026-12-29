@@ -258,6 +258,17 @@ try {
       <script>scroller.scrollTop=10</script>`);
     await check("panel-commit-result", { dialog: find("box"), commit: find("commit"), panel: find("panel"),
       row: find("row"), rowState: find("rowState"), panelState: find("panelState"), search: find("query"), scroller: find("scroller") }, expected);
+    await validation();
+    await check("invalid-field-focus-order", { primary: validationTargets, reset: validation, supplement: validationTargets }, expected);
+    await filtered();
+    await check("complete-filter-reset", {
+      primary: { ...filter, record: find("a"), noMatches: find("none") }, reset: filtered,
+      supplement: { ...filter, records: page.locator("#list span"), attribute: "data-id", expected: ["a", "b"] }
+    }, expected);
+    await decision();
+    await check("named-confirmation", { primary: { trigger, confirmation: dialog, targetRecord: find("target") },
+      reset: decision, supplement: { trigger, dialog, heading: find("title"), consequence: find("body"),
+        footer: find("footer"), confirm: "Reject claim", safe: "Keep claim" } }, expected);
   }
   console.log(count + " browser journeys verified through blueprint grading.");
 } finally {

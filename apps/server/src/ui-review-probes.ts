@@ -490,7 +490,14 @@ type Targets = {
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
 };
-export type ProbeTargets = Targets;
+type PairedId = Exclude<CanonicalProbeId, keyof Targets>;
+export type ProbeTargets = Targets & {
+  [K in PairedId]: {
+    primary: Targets[typeof canonicalProbes[K]["primary"]];
+    reset: () => Promise<void>;
+    supplement: Targets[typeof canonicalProbes[K]["supplement"]];
+  }
+};
 
 const INTERACTIVE = "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=switch],[role=checkbox],[role=menuitem],[tabindex]:not([tabindex='-1'])";
 
@@ -785,7 +792,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       await page.unroute(pattern, handler);
     }
   }
-  const helpers: { [P in CanonicalProbeId]: (targets: Targets[P]) => Promise<void> } = {
+  const helpers: { [P in keyof Targets]: (targets: Targets[P]) => Promise<void> } = {
     "scoped-read-retry": ({ load, request, region, errors, retry, empty, response, retained, navigation, unrelated }) =>
       journey("scoped-read-retry", region, async record => {
         const stable = async () => {
@@ -2428,11 +2435,41 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         [{ observation: "control-disabled", locator: control }])
   };
 
-  return {
-    run<P extends CanonicalProbeId>(probe: P, targets: Targets[P]) {
-      return helpers[probe](targets);
+  async function run<P extends CanonicalProbeId>(probe: P, targets: ProbeTargets[P]): Promise<void> {
+    const definition = canonicalProbes[probe];
+    if (!("primary" in definition)) {
+      const helper = helpers[probe as keyof Targets] as (args: ProbeTargets[P]) => Promise<void>;
+      await helper(targets);
+      return;
     }
-  };
+    const pair = targets as ProbeTargets[PairedId];
+    const observed = new Map<string, ProbeObservation>();
+    const collect = async <K extends keyof Targets>(part: K, args: Targets[K]) => {
+      const scoped = createUiReviewCapture(page, "Scoped check", "detail");
+      await createUiReviewProbes(scoped, settleMs).run(part, args as ProbeTargets[K]);
+      for (const item of (await scoped.evidence()).observations) {
+        if (item.probe?.id !== part || item.probe.version !== canonicalProbes[part].version) continue;
+        observed.set(item.id, item);
+      }
+    };
+    try {
+      await collect(definition.primary, pair.primary);
+      await pair.reset();
+      await collect(definition.supplement, pair.supplement);
+    } finally {
+      // Overwrite every prior observation, including steps interrupted before measurement.
+      for (const { observation, state } of definition.expect) {
+        const item = observed.get(probeObservationId(definition.primary, observation))
+          ?? observed.get(probeObservationId(definition.supplement, observation));
+        await capture.record({
+          id: probeObservationId(probe, observation), state, action: item?.action ?? "Incomplete paired check",
+          target: item?.target ?? observation, before: item?.before ?? null, after: item?.after ?? null,
+          probe: { id: probe, version: definition.version, facts: item?.probe?.facts ?? {} }
+        });
+      }
+    }
+  }
+  return { run };
 }
 
 function describe(locator: Locator) {

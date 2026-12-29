@@ -12,13 +12,128 @@ export type CanonicalExpectation = {
     before: boolean;
     after: boolean;
 };
-/**
- * Canonical probes Bugspray ships as Playwright helpers (`apps/server/src/ui-review-probes.ts`, published to the plugin as
- * `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs`). The catalog lives in
- * shared code so the server can verify a stamped observation against the same definition the helper
- * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
- */
 export declare const canonicalProbes: {
+    readonly "focus-on-dismissal": {
+        readonly version: number;
+        readonly primary: "dismiss-returns-focus";
+        readonly supplement: "dismissal-focus-paths";
+        readonly targets: {
+            readonly primary: `Targets for dismiss-returns-focus: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for dismissal-focus-paths: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "invalid-field-focus-order": {
+        readonly version: number;
+        readonly primary: "invalid-field-revealed";
+        readonly supplement: "validation-order";
+        readonly targets: {
+            readonly primary: `Targets for invalid-field-revealed: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for validation-order: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "contained-horizontal-scroll": {
+        readonly version: number;
+        readonly primary: "no-horizontal-overflow";
+        readonly supplement: "regional-overflow";
+        readonly targets: {
+            readonly primary: `Targets for no-horizontal-overflow: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for regional-overflow: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "row-and-cell-actions": {
+        readonly version: number;
+        readonly primary: "row-opens-record";
+        readonly supplement: "independent-cell-effect";
+        readonly targets: {
+            readonly primary: `Targets for row-opens-record: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for independent-cell-effect: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "protected-draft-exits": {
+        readonly version: number;
+        readonly primary: "dismissal-guards-draft";
+        readonly supplement: "draft-exit-decisions";
+        readonly targets: {
+            readonly primary: `Targets for dismissal-guards-draft: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for draft-exit-decisions: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "read-error-and-retry": {
+        readonly version: number;
+        readonly primary: "failed-load-shows-error";
+        readonly supplement: "scoped-read-retry";
+        readonly targets: {
+            readonly primary: `Targets for failed-load-shows-error: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for scoped-read-retry: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "complete-filter-reset": {
+        readonly version: number;
+        readonly primary: "remove-last-filter";
+        readonly supplement: "restored-result-set";
+        readonly targets: {
+            readonly primary: `Targets for remove-last-filter: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for restored-result-set: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "destructive-and-reversible": {
+        readonly version: number;
+        readonly primary: "destructive-opens-confirmation";
+        readonly supplement: "confirmation-decline";
+        readonly targets: {
+            readonly primary: `Targets for destructive-opens-confirmation: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for confirmation-decline: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "single-dialog-dismissal": {
+        readonly version: number;
+        readonly primary: "redundant-dismissal-controls";
+        readonly supplement: "dialog-controls";
+        readonly targets: {
+            readonly primary: `Targets for redundant-dismissal-controls: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for dialog-controls: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "commit-preserves-context": {
+        readonly version: number;
+        readonly primary: "return-preserves-context";
+        readonly supplement: "panel-commit-result";
+        readonly targets: {
+            readonly primary: `Targets for return-preserves-context: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for panel-commit-result: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "named-confirmation": {
+        readonly version: number;
+        readonly primary: "destructive-opens-confirmation";
+        readonly supplement: "confirmation-content";
+        readonly targets: {
+            readonly primary: `Targets for destructive-opens-confirmation: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for confirmation-content: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
     readonly "dismissal-focus-paths": {
         readonly version: 1;
         readonly targets: {
@@ -2083,8 +2198,15 @@ type Targets = {
         makeUnavailable: () => Promise<void>;
     };
 };
-export type ProbeTargets = Targets;
+type PairedId = Exclude<CanonicalProbeId, keyof Targets>;
+export type ProbeTargets = Targets & {
+    [K in PairedId]: {
+        primary: Targets[typeof canonicalProbes[K]["primary"]];
+        reset: () => Promise<void>;
+        supplement: Targets[typeof canonicalProbes[K]["supplement"]];
+    };
+};
 export declare function createUiReviewProbes(capture: UiReviewCapture, settleMs?: number): {
-    run<P extends CanonicalProbeId>(probe: P, targets: Targets[P]): Promise<void>;
+    run: <P extends CanonicalProbeId>(probe: P, targets: ProbeTargets[P]) => Promise<void>;
 };
 export {};

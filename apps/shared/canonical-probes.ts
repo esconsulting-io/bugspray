@@ -11,7 +11,7 @@ export type CanonicalExpectation = { observation: string; state: "visible" | "fo
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
-export const canonicalProbes = {
+const individualProbes = {
   "dismissal-focus-paths": {
     version: 1,
     targets: {
@@ -706,6 +706,41 @@ export const canonicalProbes = {
     expect: [{ observation: "control-disabled", state: "disabled", before: false, after: true }]
   }
 } as const satisfies Record<string, { version: number; targets: Record<string, string>; expect: readonly CanonicalExpectation[] }>;
+
+function pair<A extends keyof typeof individualProbes, B extends keyof typeof individualProbes>(primary: A, supplement: B) {
+  const original = individualProbes[primary], extra = individualProbes[supplement];
+  const expect: readonly CanonicalExpectation[] = [...original.expect, ...extra.expect];
+  if (new Set(expect.map(item => item.observation)).size !== expect.length || expect.length > 6) {
+    throw new Error(`Incompatible probe observations in ${primary} + ${supplement}`);
+  }
+  // Both methods contribute to the stamp. A revision of either invalidates old observations.
+  if (extra.version >= 1000) throw new Error("Supplement version is outside the paired version range.");
+  return {
+    version: original.version * 1000 + extra.version,
+    primary, supplement,
+    targets: {
+      primary: `Targets for ${primary}: ${Object.keys(original.targets).join(", ")}.`,
+      reset: "Restore the same subject and starting state for the supplemental check.",
+      supplement: `Targets for ${supplement}: ${Object.keys(extra.targets).join(", ")}.`
+    },
+    expect
+  } as const;
+}
+
+export const canonicalProbes = {
+  ...individualProbes,
+  "focus-on-dismissal": pair("dismiss-returns-focus", "dismissal-focus-paths"),
+  "invalid-field-focus-order": pair("invalid-field-revealed", "validation-order"),
+  "contained-horizontal-scroll": pair("no-horizontal-overflow", "regional-overflow"),
+  "row-and-cell-actions": pair("row-opens-record", "independent-cell-effect"),
+  "protected-draft-exits": pair("dismissal-guards-draft", "draft-exit-decisions"),
+  "read-error-and-retry": pair("failed-load-shows-error", "scoped-read-retry"),
+  "complete-filter-reset": pair("remove-last-filter", "restored-result-set"),
+  "destructive-and-reversible": pair("destructive-opens-confirmation", "confirmation-decline"),
+  "single-dialog-dismissal": pair("redundant-dismissal-controls", "dialog-controls"),
+  "commit-preserves-context": pair("return-preserves-context", "panel-commit-result"),
+  "named-confirmation": pair("destructive-opens-confirmation", "confirmation-content"),
+} as const;
 
 export type CanonicalProbeId = keyof typeof canonicalProbes;
 export const isCanonicalProbe = (id: string): id is CanonicalProbeId => Object.hasOwn(canonicalProbes, id);

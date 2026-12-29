@@ -7,7 +7,7 @@
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
-export const canonicalProbes = {
+const individualProbes = {
     "dismissal-focus-paths": {
         version: 1,
         targets: {
@@ -701,6 +701,40 @@ export const canonicalProbes = {
         targets: { control: "The control whose action becomes unavailable.", makeUnavailable: "An arrangement callback that puts the app in the unavailable state (no measurement)." },
         expect: [{ observation: "control-disabled", state: "disabled", before: false, after: true }]
     }
+};
+function pair(primary, supplement) {
+    const original = individualProbes[primary], extra = individualProbes[supplement];
+    const expect = [...original.expect, ...extra.expect];
+    if (new Set(expect.map(item => item.observation)).size !== expect.length || expect.length > 6) {
+        throw new Error(`Incompatible probe observations in ${primary} + ${supplement}`);
+    }
+    // Both methods contribute to the stamp. A revision of either invalidates old observations.
+    if (extra.version >= 1000)
+        throw new Error("Supplement version is outside the paired version range.");
+    return {
+        version: original.version * 1000 + extra.version,
+        primary, supplement,
+        targets: {
+            primary: `Targets for ${primary}: ${Object.keys(original.targets).join(", ")}.`,
+            reset: "Restore the same subject and starting state for the supplemental check.",
+            supplement: `Targets for ${supplement}: ${Object.keys(extra.targets).join(", ")}.`
+        },
+        expect
+    };
+}
+export const canonicalProbes = {
+    ...individualProbes,
+    "focus-on-dismissal": pair("dismiss-returns-focus", "dismissal-focus-paths"),
+    "invalid-field-focus-order": pair("invalid-field-revealed", "validation-order"),
+    "contained-horizontal-scroll": pair("no-horizontal-overflow", "regional-overflow"),
+    "row-and-cell-actions": pair("row-opens-record", "independent-cell-effect"),
+    "protected-draft-exits": pair("dismissal-guards-draft", "draft-exit-decisions"),
+    "read-error-and-retry": pair("failed-load-shows-error", "scoped-read-retry"),
+    "complete-filter-reset": pair("remove-last-filter", "restored-result-set"),
+    "destructive-and-reversible": pair("destructive-opens-confirmation", "confirmation-decline"),
+    "single-dialog-dismissal": pair("redundant-dismissal-controls", "dialog-controls"),
+    "commit-preserves-context": pair("return-preserves-context", "panel-commit-result"),
+    "named-confirmation": pair("destructive-opens-confirmation", "confirmation-content"),
 };
 export const isCanonicalProbe = (id) => Object.hasOwn(canonicalProbes, id);
 /** Observation IDs a canonical helper emits are namespaced by probe so several probes share one bundle. */
@@ -3206,11 +3240,43 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         },
         "disabled-when-unavailable": ({ control, makeUnavailable }) => step("disabled-when-unavailable", "Put the app in the unavailable state", makeUnavailable, [{ observation: "control-disabled", locator: control }])
     };
-    return {
-        run(probe, targets) {
-            return helpers[probe](targets);
+    async function run(probe, targets) {
+        const definition = canonicalProbes[probe];
+        if (!("primary" in definition)) {
+            const helper = helpers[probe];
+            await helper(targets);
+            return;
         }
-    };
+        const pair = targets;
+        const observed = new Map();
+        const collect = async (part, args) => {
+            const scoped = createUiReviewCapture(page, "Scoped check", "detail");
+            await createUiReviewProbes(scoped, settleMs).run(part, args);
+            for (const item of (await scoped.evidence()).observations) {
+                if (item.probe?.id !== part || item.probe.version !== canonicalProbes[part].version)
+                    continue;
+                observed.set(item.id, item);
+            }
+        };
+        try {
+            await collect(definition.primary, pair.primary);
+            await pair.reset();
+            await collect(definition.supplement, pair.supplement);
+        }
+        finally {
+            // Overwrite every prior observation, including steps interrupted before measurement.
+            for (const { observation, state } of definition.expect) {
+                const item = observed.get(probeObservationId(definition.primary, observation))
+                    ?? observed.get(probeObservationId(definition.supplement, observation));
+                await capture.record({
+                    id: probeObservationId(probe, observation), state, action: item?.action ?? "Incomplete paired check",
+                    target: item?.target ?? observation, before: item?.before ?? null, after: item?.after ?? null,
+                    probe: { id: probe, version: definition.version, facts: item?.probe?.facts ?? {} }
+                });
+            }
+        }
+    }
+    return { run };
 }
 function describe(locator) {
     return locator.toString().slice(0, 200) || "locator";
