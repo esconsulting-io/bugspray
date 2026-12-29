@@ -261,8 +261,8 @@ export const canonicalProbes = {
     expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
   },
   "artifact-controls": {
-    version: 3,
-    targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
+    version: 4,
+    targets: { artifact: "A ready inline artifact or open sidebar including its reader and controls.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
   "artifact-expansion": {
@@ -276,7 +276,7 @@ export const canonicalProbes = {
     expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
   },
   "artifact-empty-state": {
-    version: 2,
+    version: 3,
     targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },

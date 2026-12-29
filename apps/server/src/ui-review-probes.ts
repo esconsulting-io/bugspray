@@ -1124,6 +1124,16 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         nodes.length === 1 && nodes[0]!.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
       let incorrect: boolean | null = false;
       await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+        const workbook = artifact.locator("acorn-workbook-reader:visible");
+        if (await workbook.evaluateAll(readers => readers.some(reader => {
+          const box = reader.getBoundingClientRect();
+          const parent = reader.parentElement!.getBoundingClientRect();
+          return box.left < Math.max(0, parent.left) - 1 || box.right > Math.min(parent.right, reader.ownerDocument.documentElement.clientWidth) + 1 ||
+            Array.from(reader.querySelectorAll("button")).some(button => button.checkVisibility() && button.textContent?.trim() === "Show all columns");
+        }))) {
+          incorrect = true;
+          return;
+        }
         if (await framedIcon(expand) || (targets.placement === "inline" && await framedIcon(targets.download))) {
           incorrect = true;
           return;
@@ -1147,6 +1157,12 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         // Separate action rows and opposite corners can both pass a visibility check.
         incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
           Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16;
+        if (!incorrect && a && b) {
+          const bottom = Math.max(a.y + a.height, b.y + b.height);
+          incorrect = await workbook.evaluateAll((readers, bottom) => readers.some(reader =>
+            reader.getBoundingClientRect().top - bottom < 8 - 0.5
+          ), bottom);
+        }
       }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
     },
     async "artifact-expansion"({ opener, surface, split, navigation }) {
@@ -1231,7 +1247,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const bounds = range.getBoundingClientRect();
           if (!bounds.width || bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1) return true;
           const graphic = shadow.querySelector("[data-graphic]");
-          const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader]") ? state.parentElement : null;
+          const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader], [data-acorn-workbook]") ? state.parentElement : null;
           if (frame) {
             const box = frame.getBoundingClientRect();
             const style = getComputedStyle(frame);
