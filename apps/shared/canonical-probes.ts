@@ -16,6 +16,17 @@ function completedSteps<K extends string>(...steps: K[]) {
 }
 
 const individualProbes = {
+  "list-controls-together": {
+    version: 1,
+    targets: {
+      collection: "The region owning this list and its controls.",
+      list: "The loaded list, grid or table below the controls.",
+      search: "Search input locator and workflow support.",
+      filters: "Filter launcher or filter group locator and workflow support.",
+      add: "Add action locator and workflow support. Check the workflow independently of rendering."
+    },
+    expect: completedSteps("supported-controls", "above-list", "grouped")
+  },
   "secondary-settings": {
     version: 1,
     targets: {

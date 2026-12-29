@@ -134,6 +134,22 @@ export declare const canonicalProbes: {
         };
         readonly expect: readonly CanonicalExpectation[];
     };
+    readonly "list-controls-together": {
+        readonly version: 1;
+        readonly targets: {
+            readonly collection: "The region owning this list and its controls.";
+            readonly list: "The loaded list, grid or table below the controls.";
+            readonly search: "Search input locator and workflow support.";
+            readonly filters: "Filter launcher or filter group locator and workflow support.";
+            readonly add: "Add action locator and workflow support. Check the workflow independently of rendering.";
+        };
+        readonly expect: {
+            readonly observation: "supported-controls" | "above-list" | "grouped";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
     readonly "secondary-settings": {
         readonly version: 1;
         readonly targets: {
@@ -1614,6 +1630,12 @@ type Measurement = {
 /** Collect observations, visible text and element screenshots for one review_ui evidence bundle. */
 export declare function createUiReviewCapture(page: Page, screen: string, scope: string): {
     page: Page;
+    /** Capture the object independently from the button. Both must belong to the same open surface. */
+    readPrimaryAction(surface: Locator, heading: Locator, button: Locator): Promise<{
+        heading: string;
+        label: string;
+        accessibleName: string;
+    }>;
     /** Agent-reported observation. Rules enforced by a canonical probe report these as unverified. */
     observe(action: string, perform: () => Promise<void>, measurements: Measurement[], settleMs?: number): Promise<void>;
     /** Used by the canonical probe helpers, which stamp what they record. */
@@ -1828,6 +1850,13 @@ type PreviewOperation = {
     response: unknown;
 };
 type Targets = {
+    "list-controls-together": {
+        collection: Locator;
+        list: Locator;
+    } & Record<"search" | "filters" | "add", {
+        supported: boolean;
+        control: Locator;
+    }>;
     "secondary-settings": {
         toggle: Locator;
         settings: Locator;

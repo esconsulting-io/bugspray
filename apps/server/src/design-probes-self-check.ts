@@ -16,6 +16,15 @@ try {
     <div role="grid" id="other"><div role="row"><div role="columnheader">Other</div></div></div>
     <section id="chart"><h2>Pressure</h2><svg width="60" height="30"></svg><span>psi</span></section>`);
   const table = createUiReviewCapture(page, "Reports", "catalog");
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend",
+    '<section id="drawer"><h2 id="title">New report</h2><button id="generate">Generate report</button></section><button id="outside">Create</button>'));
+  const readAction = (id: string) => table.readPrimaryAction(find("drawer"), find("title"), find(id));
+  assert.deepEqual(await readAction("generate"), { heading: "New report", label: "Generate report", accessibleName: "Generate report" });
+  await assert.rejects(readAction("outside"), /inside this surface/);
+  await find("generate").evaluate(node => node.setAttribute("aria-label", "Continue"));
+  await assert.rejects(readAction("generate"), /accessible name/);
+  await find("drawer").evaluate(node => node.remove());
+  await find("outside").evaluate(node => node.remove());
   await table.readTableCopy("reports", "Saved reports", find("reports"));
   await table.readTableCopy("other", "Other grid", find("other"));
   assert.deepEqual(uiReviewEvidenceSchema.parse(await table.evidence()).text, [

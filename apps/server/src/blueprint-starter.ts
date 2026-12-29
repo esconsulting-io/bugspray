@@ -18,6 +18,7 @@ export function starterBlueprintId(name: string) {
 
 /** The canonical probe helper that proves each starter interaction point; `interaction()` sets it as the point's `probe`. */
 export const starterInteractionProbes = {
+  "list-controls-together": "list-controls-together",
   "open-with-keyboard": "keyboard-opens-record",
   "focus-returns-to-list": "dismiss-returns-focus",
   "whole-row-opens": "row-opens-record",
@@ -121,7 +122,7 @@ const library: BlueprintContent[] = [
     ],
     checklist: [
       screenshot("list-shows-key-columns", "The list shows the details people need to compare items without opening each one."),
-      screenshot("list-controls-together", "Search, filters and the button to add a new item sit together above the list they affect.", false),
+      interaction("list-controls-together", "Group supported search, filter and add controls together above the list they affect."),
       screenshot("item-page-names-item", "The item's page heading names the item."),
       screenshot("page-has-way-back", "The item's page has a clear way back to the list, such as a back link that names the list."),
       wording("remove-says-what-changes", "Buttons say exactly what they change: \"Delete asset\" removes it everywhere, while \"Remove from project\" only takes it out of this list.", false),
@@ -332,7 +333,7 @@ const scratch: Record<BlueprintKind, BlueprintContent> = {
     checklist: [
       screenshot("open-item-shown", "You can tell which item is open."),
       screenshot("way-back-to-list", "The open item's details have a clear way back to the list."),
-      screenshot("list-controls-together", "Search, filters and the button to add a new item sit together above the list they affect.", false),
+      interaction("list-controls-together", "Group supported search, filter and add controls together above the list they affect."),
       phone("phone-list-readable", "At phone size the list and the open item stay readable and nothing is cut off."),
       openWithKeyboard()
     ],

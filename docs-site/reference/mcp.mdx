@@ -402,6 +402,8 @@ Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (
 
 ### `check_blueprint`
 
+The `list-controls-together` probe measures the loaded list and its controls in one collection. For search, filters and add, pass a locator and the support declared by the workflow. A missing supported control fails. Unknown or contradictory support stays unverified. The default collapsed view can wrap controls across rows. The helper treats a vertical gap larger than the tallest control as a separate group.
+
 Input (`submitBlueprintCheckSchema`):
 
 | Field | Contents |
@@ -410,6 +412,7 @@ Input (`submitBlueprintCheckSchema`):
 | `source` | Optional `{ agent, sessionId? }`, shown on the check page |
 | `screenshots` | 1–4 of `{ id, label, viewport: { width, height }, contentType, base64 }` (PNG, JPEG or WebP, each at most 2 MiB decoded). `viewport` is the browser viewport the screenshot was taken at |
 | `text` | Optional, up to 16 `{ id, text }` entries of visible copy for `wording` points |
+| `primaryAction` | Optional output from `await capture.readPrimaryAction(surface, heading, button)` for the creation form. Includes the visible heading, button label and matching accessible name. |
 | `observations` | Optional, up to 24 `{ pointId, probe: { id, version, facts }, before, after }` from the canonical probe helpers, for `interaction` points |
 | `widths` | Optional: the widths the screen is built for. `desktop` means it's used at a desk only, so `phone` points don't apply. Omitted, it is `desktop-and-phone` and every point is checked |
 
@@ -417,7 +420,7 @@ Each checklist point is graded by its `method`:
 
 - `screenshot`: Clef judges the desktop screenshots (those wider than 480; all of them if none are).
 - `phone`: Clef judges only the screenshots whose `viewport.width` is at most 480. With none, the point is `unverified`. With `widths: "desktop"`, the point is `out-of-scope` instead and never reaches Clef; a phone-size screenshot sent anyway is ignored for it, and its `reason` says so.
-- `wording`: Clef judges the submitted `text` with the screenshots. With no `text`, the point is `unverified`.
+- `wording`: For `commit-names-transaction` with the requirement “Name what the primary action creates or uploads.”, Bugspray compares the object in the creation heading with the named action. “New report” and “Generate report” match. “Submit” and “Continue” fail. Conflicting evidence stays unverified. Clef judges ambiguous cases and other wording from visible text and screenshots. Without wording evidence the point stays unverified.
 - `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. The published checklist point selects the helper through its `probe` field. A matching point ID alone cannot bind a helper. Missing bindings and unsupported versions stay `unverified`.
 
 Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
