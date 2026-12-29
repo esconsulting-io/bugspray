@@ -43,8 +43,30 @@ try {
     const evidence = uiReviewEvidenceSchema.parse(await capture.evidence());
     const result = evaluateCanonicalProbe(rule, evidence);
     assert.equal(result.verdict, expected, id + " " + JSON.stringify(result));
+    if (expected === "pass" && (id === "actions-reachable-short-host" || id === "focus-indicator-visible")) {
+      assert.equal(result.helperVersion, 4);
+      const old = id === "actions-reachable-short-host" ? 2 : 1;
+      const incompatible = structuredClone(evidence);
+      for (const item of incompatible.observations) item.probe!.version = old;
+      const rejected = evaluateCanonicalProbe(rule, incompatible);
+      assert.equal(rejected.verdict, "unverified");
+      assert.match(JSON.stringify(rejected.evidence), new RegExp(`helper v${old} .*supported v4`));
+    }
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
+
+  const originalSize = page.viewportSize();
+  const settings = { field: find("field"), action: find("action") };
+  for (const [desktop, phone, token, verdict] of [
+    [8, 8, ".5rem", "pass"], [7, 8, "8px", "fail"], [8, 7, "8px", "fail"], [10, 10, "", "unverified"]
+  ] as const) {
+    await page.setContent(`<style>:root {--acorn-space-sm:${token}}body{display:flex;gap:${desktop}px}
+      @media(max-width:480px){body{flex-direction:column;gap:${phone}px}}</style>
+      <input id="field"><button disabled id="action">Reset</button>`);
+    await check("settings-action-gap", settings, verdict);
+    assert.deepEqual(page.viewportSize(), originalSize);
+  }
+  await check("settings-action-gap", { ...settings, field: find("missing") }, "unverified");
 
   const divider = { chat: find("chat"), artifact: find("sidebar") };
   await page.setContent('<main style="display:flex;height:300px;gap:1px"><div style="flex:1;display:flex"><section id="chat" style="flex:1"></section></div><aside id="sidebar" style="width:45%"></aside></main>');

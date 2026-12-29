@@ -305,6 +305,17 @@ export const canonicalProbes = {
     targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
     expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
   },
+  "settings-action-gap": {
+    version: 1,
+    targets: {
+      field: "Nearest visible field in the settings section, excluding integrated controls.",
+      action: "One standalone action in that section. Include disabled actions in separate runs."
+    },
+    expect: [
+      { observation: "desktop-crowded", state: "present", before: false, after: false },
+      { observation: "phone-crowded", state: "present", before: false, after: false }
+    ]
+  },
   "drawer-header-scroll-fade": {
     version: 2,
     targets: {

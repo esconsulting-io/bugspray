@@ -301,6 +301,17 @@ export const canonicalProbes = {
         targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
         expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
     },
+    "settings-action-gap": {
+        version: 1,
+        targets: {
+            field: "Nearest visible field in the settings section, excluding integrated controls.",
+            action: "One standalone action in that section. Include disabled actions in separate runs."
+        },
+        expect: [
+            { observation: "desktop-crowded", state: "present", before: false, after: false },
+            { observation: "phone-crowded", state: "present", before: false, after: false }
+        ]
+    },
     "drawer-header-scroll-fade": {
         version: 2,
         targets: {
@@ -1805,6 +1816,36 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             await withViewport(original => step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
                 await page.setViewportSize({ width, height: original?.height ?? 800 });
             }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]));
+        },
+        async "settings-action-gap"({ field, action }) {
+            if (!page.viewportSize())
+                throw new Error("Use a resizable Playwright viewport for settings-action-gap.");
+            await withViewport(async () => {
+                for (const [observation, width, height] of [["desktop-crowded", 1440, 900], ["phone-crowded", 390, 844]]) {
+                    let crowded = false;
+                    const facts = { width };
+                    await step("settings-action-gap", `Measure the settings action gap at ${width}px`, async () => {
+                        await page.setViewportSize({ width, height });
+                        await settle();
+                        crowded = null;
+                        if (await field.count() !== 1 || await action.count() !== 1 || !await field.isVisible() || !await action.isVisible())
+                            return;
+                        const minimum = await action.evaluate(node => {
+                            const value = getComputedStyle(node).getPropertyValue("--acorn-space-sm").trim();
+                            const match = /^([0-9]*\.?[0-9]+)(px|rem)$/.exec(value);
+                            if (!match)
+                                return null;
+                            return Number(match[1]) * (match[2] === "rem" ? parseFloat(getComputedStyle(document.documentElement).fontSize) : 1);
+                        });
+                        const [a, b] = await Promise.all([field.boundingBox(), action.boundingBox()]);
+                        if (!a || !b || !minimum || !Number.isFinite(minimum) || minimum <= 0)
+                            return;
+                        const gap = Math.hypot(Math.max(0, a.x - b.x - b.width, b.x - a.x - a.width), Math.max(0, a.y - b.y - b.height, b.y - a.y - a.height));
+                        Object.assign(facts, { gap, minimum });
+                        crowded = gap < minimum;
+                    }, [{ observation, locator: action, facts, measure: async () => crowded }]);
+                }
+            });
         },
         async "drawer-header-scroll-fade"({ header, scroller }) {
             const probeId = "drawer-header-scroll-fade";

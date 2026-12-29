@@ -682,6 +682,24 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "settings-action-gap": {
+        readonly version: 1;
+        readonly targets: {
+            readonly field: "Nearest visible field in the settings section, excluding integrated controls.";
+            readonly action: "One standalone action in that section. Include disabled actions in separate runs.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "desktop-crowded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "phone-crowded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "drawer-header-scroll-fade": {
         readonly version: 2;
         readonly targets: {
@@ -1034,6 +1052,10 @@ type Targets = {
     "no-horizontal-overflow": {
         workspace: Locator;
         width?: number;
+    };
+    "settings-action-gap": {
+        field: Locator;
+        action: Locator;
     };
     "drawer-header-scroll-fade": {
         header: Locator;
