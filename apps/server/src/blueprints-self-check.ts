@@ -427,6 +427,14 @@ async function checkDesktopScope(store: CatalogStore, deps: BlueprintDependencie
   assert.deepEqual(replay.results, excluded.results);
   assert.match(replay.results[0].reason!, /Read-only directory/);
 
+  const creation = [{ id: "commit-names-transaction", text: "Name what the primary action creates or uploads.", method: "wording" as const, required: true }];
+  const form = await publish("New report", creation);
+  const secondForm = await publish("Other form", creation);
+  const generic = await agent.submitCheck({ blueprintId: form, screen: screen("/create"), screenshots: [shot("wide", 1440)],
+    primaryAction: { heading: "New report", label: "Submit", accessibleName: "Submit" } });
+  assert.equal(generic.results[0].outcome, "fail");
+  assert.deepEqual((await editor.recheck(generic.id, { requestId: "recheck-primary", blueprintId: secondForm })).results, generic.results);
+
   // A desktop check whose only gap is a required phone point is ready to hand off; the phone point is out of scope, not a pass.
   const desk = await agent.submitCheck({ blueprintId: deskId, screen: screen("/desk"), screenshots: [shot("desktop", 1440)], widths: "desktop" });
   assert.deepEqual(desk.results.map(result => [result.pointId, result.outcome]), [["layout", "pass"], ["phone-panel", "out-of-scope"]]);

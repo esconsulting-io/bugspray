@@ -1614,6 +1614,12 @@ type Measurement = {
 /** Collect observations, visible text and element screenshots for one review_ui evidence bundle. */
 export declare function createUiReviewCapture(page: Page, screen: string, scope: string): {
     page: Page;
+    /** Capture the object independently from the button. Both must belong to the same open surface. */
+    readPrimaryAction(surface: Locator, heading: Locator, button: Locator): Promise<{
+        heading: string;
+        label: string;
+        accessibleName: string;
+    }>;
     /** Agent-reported observation. Rules enforced by a canonical probe report these as unverified. */
     observe(action: string, perform: () => Promise<void>, measurements: Measurement[], settleMs?: number): Promise<void>;
     /** Used by the canonical probe helpers, which stamp what they record. */

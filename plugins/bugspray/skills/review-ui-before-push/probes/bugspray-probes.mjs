@@ -800,6 +800,20 @@ export function createUiReviewCapture(page, screen, scope) {
     };
     return {
         page,
+        /** Capture the object independently from the button. Both must belong to the same open surface. */
+        async readPrimaryAction(surface, heading, button) {
+            if (await surface.count() !== 1 || !await surface.isVisible())
+                throw new Error("Choose one visible creation surface.");
+            const title = await readVisibleText(surface.getByRole("heading").and(heading));
+            const action = surface.getByRole("button").and(button);
+            const label = await readVisibleText(action);
+            if (!title || !label)
+                throw new Error("Choose a visible heading and primary button inside this surface.");
+            if (await action.and(surface.getByRole("button", { name: label, exact: true })).count() !== 1) {
+                throw new Error("The visible action and accessible name differ. Send both for wording review.");
+            }
+            return { heading: title, label, accessibleName: label };
+        },
         /** Agent-reported observation. Rules enforced by a canonical probe report these as unverified. */
         async observe(action, perform, measurements, settleMs = 1500) {
             await captureViewport();

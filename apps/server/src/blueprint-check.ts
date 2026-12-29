@@ -57,6 +57,28 @@ function clefCriterion({ criterion, method, images }: BlueprintJudgeRequest) {
   return `${framing} Point: ${criterion}${images.length ? "" : " No screenshots are attached."}`;
 }
 
+// Bind the shortcut to the approved wording too. Editing the requirement must invalidate the shortcut.
+function primaryActionWording(point: ChecklistPoint, evidence: SubmitBlueprintCheck) {
+  if (point.method !== "wording" || point.id !== "commit-names-transaction" ||
+      point.text !== "Name what the primary action creates or uploads." || !evidence.primaryAction) return;
+  const { heading, label, accessibleName } = evidence.primaryAction;
+  const normalize = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+  const name = normalize(label);
+  if (normalize(accessibleName) !== name || evidence.text?.some(item =>
+    (["primary-action", "primary-button"].includes(item.id) && normalize(item.text) !== name) ||
+    (item.id === "title" && normalize(item.text) !== normalize(heading)))) {
+    return unverified("The captured heading or primary action conflicts with other wording evidence. Recapture the same form.");
+  }
+  const object = /^(?:new|create|generate|upload) (?:an? )?([a-z][a-z -]*)$/.exec(normalize(heading))?.[1];
+  if (object && ["generate", "create", "upload"].some(verb => name === verb + " " + object)) {
+    return { outcome: "pass" as const, now: null, shouldBe: null, reason: null, imageId: null, region: null };
+  }
+  if (/^(submit|continue|ok|create|generate|upload|save|next)$/.test(name)) {
+    return { outcome: "fail" as const, now: `“${label}” does not name what the action creates or uploads.`,
+      shouldBe: point.text, reason: null, imageId: null, region: null };
+  }
+}
+
 async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintCheck, minConfidence: number, judge: BlueprintJudge): Promise<BlueprintPointResult> {
   const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required };
   if (point.method === "phone" && evidence.widths === "desktop") {
@@ -83,6 +105,8 @@ async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintChe
       shouldBe: point.text, reason: null, imageId: null, region: null };
   }
   if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
+  const action = primaryActionWording(point, evidence);
+  if (action) return { ...base, ...action };
   const screenshots = point.method === "phone"
     ? evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH)
     // Prefer the wider screenshots for layout and wording; fall back to whatever was sent.
@@ -90,7 +114,11 @@ async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintChe
   if (point.method === "phone" && !screenshots.length) {
     return { ...base, ...unverified(`No phone-size screenshot was sent. Take one at ${PHONE_MAX_WIDTH} pixels wide or narrower and check again.`) };
   }
-  const text = point.method === "wording" ? evidence.text ?? [] : [];
+  const text = point.method === "wording" ? [...(evidence.text ?? [])] : [];
+  if (point.method === "wording" && point.id === "commit-names-transaction" && evidence.primaryAction) {
+    text.push({ id: "creation-heading", text: evidence.primaryAction.heading },
+      { id: "creation-button", text: evidence.primaryAction.label });
+  }
   if (point.method === "wording" && !text.length) {
     return { ...base, ...unverified("The agent didn't send the screen's visible wording (button labels, headings, messages), so it couldn't be read.") };
   }

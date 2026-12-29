@@ -41,6 +41,24 @@ async function run(checklist: ChecklistPoint[], answers: Record<string, Blueprin
 }
 
 {
+  const id = "commit-names-transaction";
+  const rule = { ...point(id, "wording"), text: "Name what the primary action creates or uploads." };
+  for (const [label, outcome] of [["Generate report", "pass"], ["Create report", "pass"], ["Submit", "fail"],
+    ["Continue", "fail"], ["Generate invoice", "unverified"], ["Regenerate summary", "unverified"]]) {
+    const primaryAction = { heading: "New report", label, accessibleName: label };
+    const result = await run([rule], { [rule.text]: { decision: "unclear", confidence: 0 } }, { primaryAction });
+    assert.equal(result.by(id).outcome, outcome);
+    assert.equal(result.calls.length, outcome === "unverified" ? 1 : 0);
+  }
+  const primaryAction = { heading: "Upload a file", label: "Upload file", accessibleName: "Upload file" };
+  assert.equal((await run([rule], {}, { primaryAction })).by(id).outcome, "pass");
+  assert.equal((await run([rule], {}, { primaryAction: { ...primaryAction, accessibleName: "Submit" } })).by(id).outcome, "unverified");
+  assert.equal((await run([rule], {}, { primaryAction, text: [{ id: "primary-action", text: "Continue" }] })).by(id).outcome, "unverified");
+  assert.equal((await run([{ ...rule, text: "Also require a file extension." }], {}, { primaryAction })).calls.length, 1);
+  assert.equal((await run([rule], {}, { text: [{ id: "primary-action", text: "Generate report" }] })).calls.length, 1);
+}
+
+{
   const list = [{ ...point("remove", "wording", false), appliesWhen: "remove-or-delete" as const }];
   const feature = { id: "remove-or-delete" as const, supported: false, rendered: false, basis: "Read-only directory" };
   for (const [capabilities, outcome] of [

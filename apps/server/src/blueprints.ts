@@ -236,6 +236,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
     // Text, observations and widths are kept for a faithful re-check; keys the agent didn't send stay absent.
     const stored = JSON.stringify({ ...(evidence.text ? { text: evidence.text } : {}), ...(evidence.observations ? { observations: evidence.observations } : {}),
       ...(evidence.capabilities ? { capabilities: evidence.capabilities } : {}),
+      ...(evidence.primaryAction ? { primaryAction: evidence.primaryAction } : {}),
       ...(evidence.widths ? { widths: evidence.widths } : {}) });
     return [{
       sql: `INSERT INTO blueprint_checks (id, blueprint_id, revision_id, screen_route, repository, screen_file, source_agent, source_session_id,
@@ -272,7 +273,7 @@ export function createBlueprints(store: CatalogStore, context: BlueprintContext,
       return { id: String(image.image_id), label: String(image.label), viewport: { width: Number(image.viewport_width), height: Number(image.viewport_height) },
         contentType: String(image.content_type), base64: toBase64(bytes) };
     }));
-    const kept = row.evidence_json === null || row.evidence_json === undefined ? {} : JSON.parse(String(row.evidence_json)) as Pick<SubmitBlueprintCheck, "text" | "observations" | "widths" | "capabilities">;
+    const kept = row.evidence_json === null || row.evidence_json === undefined ? {} : JSON.parse(String(row.evidence_json)) as Pick<SubmitBlueprintCheck, "text" | "observations" | "widths" | "capabilities" | "primaryAction">;
     const source = row.source_agent === null ? undefined : { agent: String(row.source_agent), ...(row.source_session_id === null ? {} : { sessionId: String(row.source_session_id) }) };
     const evidence = parseDesignRules(submitBlueprintCheckSchema, { blueprintId, screen: screenOf(row), ...(source ? { source } : {}), screenshots, ...kept });
     return { evidence, images: rows.map(image => ({ imageId: String(image.image_id), assetId: String(image.asset_id), label: String(image.label),

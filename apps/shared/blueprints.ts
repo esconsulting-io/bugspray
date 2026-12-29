@@ -327,6 +327,9 @@ export const selectBlueprintSchema = z.strictObject({
 });
 
 export const submitBlueprintCheckSchema = z.strictObject({
+  primaryAction: z.strictObject({
+    heading: shortText, label: shortText, accessibleName: shortText
+  }).optional().describe("For commit-names-transaction, send capture.readPrimaryAction(surface, heading, button) from the open creation form. Never infer the object from the button."),
   capabilities: z.array(z.strictObject({
     id: capability,
     supported: z.boolean(),
