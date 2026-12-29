@@ -331,6 +331,14 @@ try {
   await expansion.surface.locator("acorn-heading").evaluate(el => el.setAttribute("hidden", ""));
   await expansion.surface.evaluate(el => el.setAttribute("hidden", ""));
   await check("artifact-expansion", expansion, "pass");
+  for (const heading of ["Python completed", "Output"]) {
+    await expansion.surface.evaluate((root, label) => {
+      root.setAttribute("hidden", "");
+      root.innerHTML = `<h2 data-acorn-dialog-title>Python completed</h2>
+        <div data-acorn-dialog-body><acorn-surface-header><div slot="heading"><acorn-heading><h2>${label}</h2></acorn-heading></div></acorn-surface-header></div>`;
+    }, heading);
+    await check("artifact-expansion", expansion, heading === "Output" ? "pass" : "fail");
+  }
   await expansion.surface.evaluate(root => {
     root.setAttribute("hidden", "");
     root.innerHTML = '<div data-acorn-structured-block><div data-acorn-structured-display><div data-acorn-structured-chart-frame data-presentation="sparkline"><acorn-chart style="display:block;width:120px"></acorn-chart></div></div></div>';

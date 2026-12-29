@@ -2217,7 +2217,7 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (!await surface.isVisible()) return false;
         return surface.evaluate(root => {
           const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-          return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
+          return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity], [data-acorn-dialog-body] acorn-surface-header [slot=heading] acorn-heading"))
             .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
         });
       } }]);
