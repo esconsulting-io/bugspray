@@ -102,7 +102,7 @@
     "tsx": "4.20.3",
     "typescript": "5.8.3",
     "vite": "7.3.6",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "devDependencies": {
     "@cloudflare/containers": "0.3.7",
