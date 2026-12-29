@@ -11,7 +11,54 @@ export type CanonicalExpectation = { observation: string; state: "visible" | "fo
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
+function completedSteps<K extends string>(...steps: K[]) {
+  return steps.map(observation => ({ observation, state: "present", before: false, after: true } as const));
+}
+
 const individualProbes = {
+  "secondary-settings": {
+    version: 1,
+    targets: {
+      toggle: "The same disclosure in both states.",
+      settings: "Secondary controls revealed by the disclosure.",
+      primary: "Frequent actions visible in both modes.",
+      position: "Visible selection or position."
+    },
+    expect: completedSteps("initial", "expanded", "collapsed")
+  },
+  "submission-recovery": {
+    version: 1,
+    targets: {
+      submit: "Submit on a disposable fixture.",
+      write: "Isolated submission endpoint to intercept with 503.",
+      region: "Affected task region.",
+      notice: "Specific explanation for the uncertain outcome.",
+      check: "Check the saved state.",
+      read: "Expected scoped verification request.",
+      response: "Fixture for the verification response.",
+      result: "Visible verification result for the submitted object.",
+      signals: "Retained selection or input values."
+    },
+    expect: completedSteps("explained", "verified", "no-repeat")
+  },
+  "pointer-opens-record": {
+    version: 1,
+    targets: {
+      cell: "Noninteractive cell in the record row.",
+      destination: "Heading unique to the expected record."
+    },
+    expect: completedSteps("opened")
+  },
+  "cancel-deletion": {
+    version: 1,
+    targets: {
+      trigger: "Delete action on disposable data.",
+      record: "Record identifier visible behind confirmation.",
+      dialog: "Confirmation for this item.",
+      cancel: "Cancel button inside the confirmation."
+    },
+    expect: completedSteps("pending", "retained")
+  },
   "dismissal-focus-paths": {
     version: 1,
     targets: {
@@ -338,11 +385,12 @@ const individualProbes = {
     ]
   },
   "preserve-work": {
-    version: 1,
+    version: 2,
     targets: {
       toggle: "Collapsed ActionBar disclosure.",
       settings: "Settings region revealed in detailed mode.",
-      signals: "Stable object, position, preferences and running-state signals in both modes."
+      signals: "Object, position, preferences and running-state signals visible in both modes.",
+      advancing: "Set true for active numeric playback. Also run separately paused with a fixed position."
     },
     expect: [
       { observation: "expanded", state: "present", before: false, after: true },
@@ -350,7 +398,7 @@ const individualProbes = {
     ]
   },
   "companion-context": {
-    version: 1,
+    version: 2,
     targets: {
       open: "Action opening related evidence.",
       primary: "Primary pane.",

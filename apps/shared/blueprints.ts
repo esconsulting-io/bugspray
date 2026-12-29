@@ -92,7 +92,9 @@ export type ImageRegion = z.infer<typeof imageRegionSchema>;
 
 const probeIdSchema = z.enum(Object.keys(canonicalProbes) as [CanonicalProbeId, ...CanonicalProbeId[]]);
 
+const capability = z.enum(["bulk-selection", "remove-or-delete", "independent-row-actions", "deletion"]);
 export const checklistPointSchema = z.strictObject({
+  appliesWhen: capability.optional(),
   id: blueprintItemIdSchema,
   /** Something you could see is true or false, e.g. "The open item is highlighted in the list." */
   text: sentence,
@@ -110,6 +112,10 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "secondary-settings": "Frequent actions and position remain available when settings open and close",
+  "submission-recovery": "An uncertain submission can be checked before retrying",
+  "pointer-opens-record": "An ordinary cell opens its record",
+  "cancel-deletion": "Deletion waits for confirmation and cancellation keeps the record",
   "focus-on-dismissal": "Dismissal returns focus and respects outside focus",
   "invalid-field-focus-order": "Invalid fields reveal corrections before receiving focus",
   "contained-horizontal-scroll": "Only designated regions scroll sideways",
@@ -295,6 +301,7 @@ export const editBlueprintFields = z.strictObject({
     method: checkMethodSchema.optional(),
     required: z.boolean().optional(),
     probe: probeIdSchema.nullable().optional(),
+    appliesWhen: capability.nullable().optional(),
     exampleId: blueprintItemIdSchema.nullable().optional()
   })).max(20).refine(distinctIds, "Name each point once.").optional(),
   removePoints: z.array(blueprintItemIdSchema).max(20).optional(),
@@ -320,6 +327,13 @@ export const selectBlueprintSchema = z.strictObject({
 });
 
 export const submitBlueprintCheckSchema = z.strictObject({
+  capabilities: z.array(z.strictObject({
+    id: capability,
+    supported: z.boolean(),
+    rendered: z.boolean(),
+    basis: z.string().trim().min(1).max(300)
+  })).max(4).refine(distinctIds, "Report each capability once.").optional()
+    .describe("For appliesWhen points, cite the workflow contract in basis. Inspect rendered controls independently. Never infer unsupported from missing controls."),
   blueprintId: blueprintIdSchema,
   screen: blueprintScreenSchema,
   /** The agent session or tool that built the screen, shown on the check page. */

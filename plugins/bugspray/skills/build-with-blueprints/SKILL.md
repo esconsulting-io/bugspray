@@ -25,6 +25,10 @@ For a new Acorn app, [connect the project](../setup-acorn-project/SKILL.md) duri
 
 ## Check the rendered page
 
+For each `appliesWhen` key, send one entry in `capabilities` with its `id`, `supported` from the workflow contract, `rendered` from inspecting the relevant state and role, and `basis` citing the contract. Omit uncertain claims. Never infer lack of support from a missing locator. Only confirmed absence is out of scope. A supported control missing from its expected state fails. Inspect an eligible record and selection state before reporting a missing control.
+
+For `secondary-settings`, start collapsed and supply persistent locators. Run `preserve-work` with paused signals and again with `advancing: true` for a numeric position during playback. Keep trials separate. Use a disposable fixture for `cancel-deletion` and `submission-recovery`. Scope write and read patterns narrowly to distinct endpoints for that subject. Supply the actual recovery explanation and result locators. Never send real submissions to test recovery.
+
 For a build or a review with browser access, run the app with representative synthetic data, including several items, long names and one selected or open item where the blueprint has one. For a screenshot-only review, use the supplied shareable screenshots and leave checks that need more evidence unverified. Points have one of four check methods:
 
 | Method | Bugspray decides from | You send |

@@ -417,6 +417,16 @@ async function checkDesktopScope(store: CatalogStore, deps: BlueprintDependencie
   const shot = (id: string, width: number) => ({ id, label: id, viewport: { width, height: 800 }, contentType: "image/png", base64: pngBase64(72) });
   const screen = (route: string) => ({ route, repository: "acme/desk" });
 
+  const conditional = [{ id: "remove", text: "Confirm deletion.", method: "interaction" as const, required: false, appliesWhen: "deletion" as const }];
+  const source = await publish("Source directory", conditional);
+  const target = await publish("Target directory", conditional);
+  const excluded = await agent.submitCheck({ blueprintId: source, screen: screen("/readonly"), screenshots: [shot("wide", 1440)],
+    capabilities: [{ id: "deletion", supported: false, rendered: false, basis: "Read-only directory" }] });
+  assert.equal(excluded.results[0].outcome, "out-of-scope");
+  const replay = await editor.recheck(excluded.id, { requestId: "recheck-feature", blueprintId: target });
+  assert.deepEqual(replay.results, excluded.results);
+  assert.match(replay.results[0].reason!, /Read-only directory/);
+
   // A desktop check whose only gap is a required phone point is ready to hand off; the phone point is out of scope, not a pass.
   const desk = await agent.submitCheck({ blueprintId: deskId, screen: screen("/desk"), screenshots: [shot("desktop", 1440)], widths: "desktop" });
   assert.deepEqual(desk.results.map(result => [result.pointId, result.outcome]), [["layout", "pass"], ["phone-panel", "out-of-scope"]]);

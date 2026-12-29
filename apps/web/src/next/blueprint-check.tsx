@@ -385,7 +385,7 @@ export function BlueprintCheckPage({ canAuthor }: { canAuthor: boolean }) {
 
 /** "Bugspray didn't check its 2 phone-size points", or that none were affected. */
 function scopedOutPoints(check: BlueprintCheck) {
-  const count = check.counts["out-of-scope"];
+  const count = check.results.filter(result => result.outcome === "out-of-scope" && result.method === "phone").length;
   return count ? `Bugspray didn't check its ${plural(count, "phone-size point", "phone-size points")}` : "phone-size points weren't checked (this blueprint has none)";
 }
 

@@ -59,13 +59,30 @@ function clefCriterion({ criterion, method, images }: BlueprintJudgeRequest) {
 
 async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintCheck, minConfidence: number, judge: BlueprintJudge): Promise<BlueprintPointResult> {
   const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required };
-  if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
   if (point.method === "phone" && evidence.widths === "desktop") {
     const ignored = evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH).length;
     const note = !ignored ? "" : ignored === 1 ? " The phone-size screenshot sent was ignored for this point." : " The phone-size screenshots sent were ignored for this point.";
     return { ...base, outcome: "out-of-scope", now: null, shouldBe: null, reason: `${DESKTOP_ONLY}${note}`, imageId: null, region: null };
   }
 
+  if (point.appliesWhen) {
+    const feature = evidence.capabilities?.find(item => item.id === point.appliesWhen);
+    if (!feature) return { ...base, ...unverified(`Confirm whether this screen supports ${point.appliesWhen} and inspect its controls.`) };
+    const deletion = evidence.capabilities?.find(item => item.id === "deletion");
+    if (feature.id === "remove-or-delete" && !feature.supported && (deletion?.supported || deletion?.rendered)) {
+      return { ...base, ...unverified("Deletion evidence conflicts with the reported removal scope.") };
+    }
+    if (!feature.supported) {
+      if (feature.rendered || evidence.observations?.some(item => item.pointId === point.id)) {
+        return { ...base, ...unverified(`Resolve conflicting evidence for ${feature.id}.`) };
+      }
+      return { ...base, outcome: "out-of-scope", reason: `${feature.id} is outside this workflow. ${feature.basis}`,
+        now: null, shouldBe: null, imageId: null, region: null };
+    }
+    if (!feature.rendered) return { ...base, outcome: "fail", now: `The expected ${feature.id} control is missing.`,
+      shouldBe: point.text, reason: null, imageId: null, region: null };
+  }
+  if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
   const screenshots = point.method === "phone"
     ? evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH)
     // Prefer the wider screenshots for layout and wording; fall back to whatever was sent.
@@ -168,6 +185,10 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "secondary-settings": "Secondary settings did not toggle cleanly or primary controls disappeared.",
+  "submission-recovery": "The uncertain submission lost context, lacked a recovery path or submitted again.",
+  "pointer-opens-record": "Clicking an ordinary cell did not open the expected record.",
+  "cancel-deletion": "The record disappeared before confirmation or was lost on cancellation.",
   "focus-on-dismissal": "One or more checks failed for “Dismissal returns focus and respects outside focus”.",
   "invalid-field-focus-order": "One or more checks failed for “Invalid fields reveal corrections before receiving focus”.",
   "contained-horizontal-scroll": "One or more checks failed for “Only designated regions scroll sideways”.",

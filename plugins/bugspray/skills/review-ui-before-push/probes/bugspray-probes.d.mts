@@ -134,6 +134,69 @@ export declare const canonicalProbes: {
         };
         readonly expect: readonly CanonicalExpectation[];
     };
+    readonly "secondary-settings": {
+        readonly version: 1;
+        readonly targets: {
+            readonly toggle: "The same disclosure in both states.";
+            readonly settings: "Secondary controls revealed by the disclosure.";
+            readonly primary: "Frequent actions visible in both modes.";
+            readonly position: "Visible selection or position.";
+        };
+        readonly expect: {
+            readonly observation: "initial" | "expanded" | "collapsed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "submission-recovery": {
+        readonly version: 1;
+        readonly targets: {
+            readonly submit: "Submit on a disposable fixture.";
+            readonly write: "Isolated submission endpoint to intercept with 503.";
+            readonly region: "Affected task region.";
+            readonly notice: "Specific explanation for the uncertain outcome.";
+            readonly check: "Check the saved state.";
+            readonly read: "Expected scoped verification request.";
+            readonly response: "Fixture for the verification response.";
+            readonly result: "Visible verification result for the submitted object.";
+            readonly signals: "Retained selection or input values.";
+        };
+        readonly expect: {
+            readonly observation: "explained" | "verified" | "no-repeat";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "pointer-opens-record": {
+        readonly version: 1;
+        readonly targets: {
+            readonly cell: "Noninteractive cell in the record row.";
+            readonly destination: "Heading unique to the expected record.";
+        };
+        readonly expect: {
+            readonly observation: "opened";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "cancel-deletion": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trigger: "Delete action on disposable data.";
+            readonly record: "Record identifier visible behind confirmation.";
+            readonly dialog: "Confirmation for this item.";
+            readonly cancel: "Cancel button inside the confirmation.";
+        };
+        readonly expect: {
+            readonly observation: "pending" | "retained";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
     readonly "dismissal-focus-paths": {
         readonly version: 1;
         readonly targets: {
@@ -688,11 +751,12 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "preserve-work": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly toggle: "Collapsed ActionBar disclosure.";
             readonly settings: "Settings region revealed in detailed mode.";
-            readonly signals: "Stable object, position, preferences and running-state signals in both modes.";
+            readonly signals: "Object, position, preferences and running-state signals visible in both modes.";
+            readonly advancing: "Set true for active numeric playback. Also run separately paused with a fixed position.";
         };
         readonly expect: readonly [{
             readonly observation: "expanded";
@@ -707,7 +771,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "companion-context": {
-        readonly version: 1;
+        readonly version: 2;
         readonly targets: {
             readonly open: "Action opening related evidence.";
             readonly primary: "Primary pane.";
@@ -1764,6 +1828,33 @@ type PreviewOperation = {
     response: unknown;
 };
 type Targets = {
+    "secondary-settings": {
+        toggle: Locator;
+        settings: Locator;
+        primary: readonly Locator[];
+        position: Locator;
+    };
+    "submission-recovery": {
+        submit: Locator;
+        write: RequestPattern;
+        region: Locator;
+        notice: Locator;
+        check: Locator;
+        read: RequestPattern;
+        response: unknown;
+        result: Locator;
+        signals: readonly Locator[];
+    };
+    "pointer-opens-record": {
+        cell: Locator;
+        destination: Locator;
+    };
+    "cancel-deletion": {
+        trigger: Locator;
+        record: Locator;
+        dialog: Locator;
+        cancel: Locator;
+    };
     "dismissal-focus-paths": {
         reset: (path: "fallback" | "outside") => Promise<void>;
         surface: Locator;
@@ -1956,6 +2047,7 @@ type Targets = {
     "preserve-work": {
         toggle: Locator;
         settings: Locator;
+        advancing?: boolean;
         signals: {
             object: Locator;
             position: Locator;

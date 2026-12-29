@@ -40,6 +40,25 @@ async function run(checklist: ChecklistPoint[], answers: Record<string, Blueprin
   return { results, calls, by: (id: string) => results.find(result => result.pointId === id)! };
 }
 
+{
+  const list = [{ ...point("remove", "wording", false), appliesWhen: "remove-or-delete" as const }];
+  const feature = { id: "remove-or-delete" as const, supported: false, rendered: false, basis: "Read-only directory" };
+  for (const [capabilities, outcome] of [
+    [undefined, "unverified"], [[feature], "out-of-scope"], [[{ ...feature, rendered: true }], "unverified"],
+    [[{ ...feature, supported: true }], "fail"],
+    [[feature, { ...feature, id: "deletion", supported: true }], "unverified"]
+  ] as const) {
+    const result = await run(list, {}, { capabilities: capabilities && [...capabilities] });
+    assert.equal(result.by("remove").outcome, outcome);
+    assert.equal(result.calls.length, 0);
+  }
+  const present = await run(list, { "Point remove.": { decision: "pass", confidence: 1 } },
+    { capabilities: [{ ...feature, supported: true, rendered: true }], text: [{ id: "command", text: "Remove from list" }] });
+  assert.equal(present.by("remove").outcome, "pass");
+  const phone = [{ ...point("selection", "phone", false), appliesWhen: "bulk-selection" as const }];
+  assert.equal((await run(phone, {}, { widths: "desktop" })).by("selection").outcome, "out-of-scope");
+}
+
 const assertUnverified = (result: BlueprintPointResult, reason: RegExp) => {
   assert.equal(result.outcome, "unverified", `${result.pointId} should be unverified`);
   assert.match(result.reason ?? "", reason);

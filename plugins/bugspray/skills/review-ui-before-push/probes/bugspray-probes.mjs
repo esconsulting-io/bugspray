@@ -7,7 +7,53 @@
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
+function completedSteps(...steps) {
+    return steps.map(observation => ({ observation, state: "present", before: false, after: true }));
+}
 const individualProbes = {
+    "secondary-settings": {
+        version: 1,
+        targets: {
+            toggle: "The same disclosure in both states.",
+            settings: "Secondary controls revealed by the disclosure.",
+            primary: "Frequent actions visible in both modes.",
+            position: "Visible selection or position."
+        },
+        expect: completedSteps("initial", "expanded", "collapsed")
+    },
+    "submission-recovery": {
+        version: 1,
+        targets: {
+            submit: "Submit on a disposable fixture.",
+            write: "Isolated submission endpoint to intercept with 503.",
+            region: "Affected task region.",
+            notice: "Specific explanation for the uncertain outcome.",
+            check: "Check the saved state.",
+            read: "Expected scoped verification request.",
+            response: "Fixture for the verification response.",
+            result: "Visible verification result for the submitted object.",
+            signals: "Retained selection or input values."
+        },
+        expect: completedSteps("explained", "verified", "no-repeat")
+    },
+    "pointer-opens-record": {
+        version: 1,
+        targets: {
+            cell: "Noninteractive cell in the record row.",
+            destination: "Heading unique to the expected record."
+        },
+        expect: completedSteps("opened")
+    },
+    "cancel-deletion": {
+        version: 1,
+        targets: {
+            trigger: "Delete action on disposable data.",
+            record: "Record identifier visible behind confirmation.",
+            dialog: "Confirmation for this item.",
+            cancel: "Cancel button inside the confirmation."
+        },
+        expect: completedSteps("pending", "retained")
+    },
     "dismissal-focus-paths": {
         version: 1,
         targets: {
@@ -334,11 +380,12 @@ const individualProbes = {
         ]
     },
     "preserve-work": {
-        version: 1,
+        version: 2,
         targets: {
             toggle: "Collapsed ActionBar disclosure.",
             settings: "Settings region revealed in detailed mode.",
-            signals: "Stable object, position, preferences and running-state signals in both modes."
+            signals: "Object, position, preferences and running-state signals visible in both modes.",
+            advancing: "Set true for active numeric playback. Also run separately paused with a fixed position."
         },
         expect: [
             { observation: "expanded", state: "present", before: false, after: true },
@@ -346,7 +393,7 @@ const individualProbes = {
         ]
     },
     "companion-context": {
-        version: 1,
+        version: 2,
         targets: {
             open: "Action opening related evidence.",
             primary: "Primary pane.",
@@ -1146,19 +1193,23 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 (node.matches(":disabled,[aria-disabled=true]") && !clear(css.backgroundColor));
         });
     });
-    async function clickNoninteractive(cell) {
+    async function clickNoninteractive(cell, allowRow = false) {
         // Find a point in the cell whose hit target is not inside a link or control.
-        return cell.evaluate((element, selector) => {
+        return cell.evaluate((element, { selector, allowRow }) => {
             const box = element.getBoundingClientRect();
             const candidates = [[0.5, 0.5], [0.9, 0.5], [0.1, 0.5], [0.5, 0.85], [0.95, 0.15], [0.05, 0.85]];
             for (const [fx, fy] of candidates) {
                 const x = box.left + box.width * fx, y = box.top + box.height * fy;
                 const hit = document.elementFromPoint(x, y);
-                if (hit && element.contains(hit) && !hit.closest(selector))
+                if (!hit || !element.contains(hit))
+                    continue;
+                const control = hit.closest(selector);
+                if (!control || (allowRow && control.matches("tr,[role=row]") && control !== element)) {
                     return { x: x - box.left, y: y - box.top, interactive: false };
+                }
             }
             return { x: box.width / 2, y: box.height / 2, interactive: true };
-        }, INTERACTIVE);
+        }, { selector: INTERACTIVE, allowRow });
     }
     function inspectSkeleton(id, { artifact, shape }) {
         let mismatch = false;
@@ -1391,6 +1442,66 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         }
     }
     const helpers = {
+        "secondary-settings": ({ toggle, settings, primary, position }) => journey("secondary-settings", toggle, async (record) => {
+            if (!primary.length || !await toggle.isVisible())
+                return;
+            const available = async () => (await Promise.all([toggle, position, ...primary].map(item => item.isVisible()))).every(Boolean);
+            record("initial", !await settings.isVisible() && await available());
+            if (await settings.isVisible())
+                return;
+            for (const expanded of [true, false]) {
+                await toggle.click();
+                await settle();
+                record(expanded ? "expanded" : "collapsed", await settings.isVisible() === expanded && await available());
+            }
+        }),
+        "pointer-opens-record": ({ cell, destination }) => journey("pointer-opens-record", cell, async (record) => {
+            if (!await cell.isVisible() || await destination.isVisible())
+                return;
+            await cell.scrollIntoViewIfNeeded();
+            const hit = await clickNoninteractive(cell, true);
+            if (hit.interactive)
+                return;
+            await cell.click({ position: { x: hit.x, y: hit.y } });
+            await settle();
+            record("opened", await destination.isVisible());
+        }),
+        "cancel-deletion": ({ trigger, record: item, dialog, cancel }) => journey("cancel-deletion", trigger, async (record) => {
+            const initial = await snapshot([item]);
+            if (!initial || await dialog.isVisible())
+                return;
+            await trigger.click();
+            await settle();
+            record("pending", await inside(dialog, cancel) && await snapshot([item]) === initial);
+            if (!await inside(dialog, cancel))
+                return;
+            await cancel.click();
+            await settle();
+            record("retained", !await dialog.isVisible() && await snapshot([item]) === initial);
+        }),
+        "submission-recovery": ({ submit, write, region, notice, check, read, response, result, signals }) => journey("submission-recovery", submit, async (record) => {
+            const initial = await snapshot(signals);
+            if (!initial || await notice.isVisible() || await result.isVisible() || await check.isVisible())
+                return;
+            await delayed(write, "fail", async (writes) => {
+                writes.release();
+                await submit.click();
+                await settle();
+                if (!writes.requests.length || !/^(POST|PUT|PATCH)$/.test(JSON.parse(writes.requests[0])[0]))
+                    return;
+                record("explained", await inside(region, notice) && await inside(region, check) && await snapshot(signals) === initial);
+                if (!await inside(region, check) || await result.isVisible())
+                    return;
+                await delayed(read, { json: response }, async (reads) => {
+                    reads.release();
+                    await check.click();
+                    await settle();
+                    record("verified", reads.requests.length === 1 && JSON.parse(reads.requests[0])[0] === "GET"
+                        && await inside(region, result) && await snapshot(signals) === initial);
+                    record("no-repeat", writes.requests.length === 1);
+                });
+            });
+        }),
         "scoped-read-retry": ({ load, request, region, errors, retry, empty, response, retained, navigation, unrelated }) => journey("scoped-read-retry", region, async (record) => {
             const stable = async () => {
                 for (const target of retained)
@@ -1975,34 +2086,60 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             record("current", await inside(region, next) && !await previous.isVisible() && !await notice.isVisible()
                 && await input.inputValue() === changed);
         }),
-        "preserve-work": ({ toggle, settings, signals }) => journey("preserve-work", toggle, async (record) => {
-            const initial = await snapshot(Object.values(signals));
+        "preserve-work": ({ toggle, settings, signals, advancing }) => journey("preserve-work", toggle, async (record) => {
+            // Collapsed settings can retain a hidden native form value. Compare it in memory only.
+            const state = async () => {
+                const object = await snapshot([signals.object]);
+                if (!object || !await signals.running.isVisible() || await signals.preferences.count() !== 1)
+                    return null;
+                const running = await signals.running.evaluate(node => node.getAttribute("aria-pressed")
+                    ?? node.getAttribute("aria-label") ?? node.innerText?.trim());
+                const preference = await signals.preferences.evaluate(node => {
+                    if (node instanceof HTMLSelectElement)
+                        return node.value;
+                    if (node instanceof HTMLInputElement)
+                        return ["checkbox", "radio"].includes(node.type) ? String(node.checked) : node.value;
+                    return node.checkVisibility() ? node.innerText?.trim() : null;
+                });
+                return running && preference ? JSON.stringify([object, running, preference]) : null;
+            };
+            const initial = await state();
+            const position = async () => (await snapshot([signals.position]));
+            let previous = await position();
+            if (!previous)
+                return;
             if (!initial || await settings.isVisible() || !await tabTo(toggle))
                 return;
             for (const expanded of [true, false]) {
                 await page.keyboard.press("Enter");
                 await settle();
-                record(expanded ? "expanded" : "collapsed", await settings.isVisible() === expanded
+                const current = await position();
+                if (!current)
+                    return;
+                const retained = advancing ? Number(JSON.parse(current)[0]) > Number(JSON.parse(previous)[0]) : current === previous;
+                previous = current;
+                record(expanded ? "expanded" : "collapsed", retained && await settings.isVisible() === expanded
                     && await toggle.getAttribute("aria-expanded") === String(expanded)
-                    && await snapshot(Object.values(signals)) === initial && await measureState(toggle, "focused"));
+                    && await state() === initial && await measureState(toggle, "focused"));
                 if (!await measureState(toggle, "focused"))
                     return;
             }
         }),
         "companion-context": ({ open, primary, companion, back, object, signals }) => journey("companion-context", open, async (record) => {
             const initial = await snapshot(signals);
-            if (!initial || !await object.isVisible() || !await primary.isVisible() || await companion.isVisible())
+            const identity = await snapshot([object]);
+            if (!initial || !identity || !await primary.isVisible() || await companion.isVisible())
                 return;
             await open.click();
             await settle();
-            record("opened", await object.isVisible() && await companion.isVisible() && await inside(companion, back)
+            record("opened", await snapshot([object]) === identity && await companion.isVisible() && await inside(companion, back)
                 && (!await primary.isVisible() || await snapshot(signals) === initial));
             if (!await inside(companion, back))
                 return;
             await back.click();
             await settle();
-            record("returned", await primary.isVisible() && await object.isVisible() && await snapshot(signals) === initial
-                && !await companion.isVisible());
+            record("returned", await primary.isVisible() && await snapshot([object]) === identity && await snapshot(signals) === initial
+                && !await companion.isVisible() && await measureState(open, "focused"));
         }),
         async "return-preserves-context"({ launcher, detail, dismiss, signals, scroller }) {
             const offset = () => scroller.evaluate(node => node.scrollTop, undefined, { timeout: 1000 }).catch(() => null);

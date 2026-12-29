@@ -79,9 +79,31 @@ try {
       signals: { object: find("object"), position: find("pos"), preferences: find("prefs"), running: find("running") } }, expected);
 
     await page.setContent(`<h1 id="object">A</h1><main id="primary"><input id="pos" value="3"><button id="openBtn" onclick="evidence.hidden=false">Open</button></main>
-      <aside hidden id="evidence"><button id="back" onclick="evidence.hidden=true;${broken ? "pos.value='4'" : ""}">Back</button></aside>`);
+      <aside hidden id="evidence"><button id="back" onclick="evidence.hidden=true;${broken ? "" : "openBtn.focus()"}">Back</button></aside>`);
     await check("companion-context", { open: find("openBtn"), primary: find("primary"), companion: find("evidence"),
       back: find("back"), object: find("object"), signals: [find("pos")] }, expected);
+  }
+  for (const broken of [false, true]) {
+    const outcome = broken ? "fail" : "pass";
+    await page.setContent(`<button id="toggle" onclick="prefs.hidden=!prefs.hidden;${broken ? "play.hidden=true" : ""}">Options</button>
+      <span id="pos">3</span><button id="play">Play</button><div hidden id="prefs">Speed</div>`);
+    await check("secondary-settings", { toggle: find("toggle"), primary: [find("play")], settings: find("prefs"), position: find("pos") }, outcome);
+    await page.setContent(`<table><tr tabindex="0" onclick="${broken ? "" : "detail.hidden=false"}"><td id="cell">Record</td></tr></table>
+      <h1 id="detail" hidden>Record</h1>`);
+    await check("pointer-opens-record", { cell: find("cell"), destination: find("detail") }, outcome);
+    await page.setContent(`<span id="item">A</span><button id="remove" onclick="confirmBox.hidden=false">Remove</button>
+      <aside id="confirmBox" hidden><button id="cancel" onclick="confirmBox.hidden=true;${broken ? "item.remove()" : ""}">Cancel</button></aside>`);
+    await check("cancel-deletion", { trigger: find("remove"), record: find("item"), dialog: find("confirmBox"), cancel: find("cancel") }, outcome);
+    await page.setContent(`<main id="region"><input id="title" value="A">
+      <button id="submit" onclick="fetch('/write',{method:'POST'}).then(r=>{if(!r.ok) notice.hidden=false})">Save</button>
+      <div id="notice" hidden>Could not confirm <button id="verify" onclick="${broken ? "fetch('/write',{method:'POST'});" : ""}fetch('/lookup').then(()=>result.hidden=false)">Check</button></div>
+      <span id="result" hidden>Saved A</span></main>`);
+    await check("submission-recovery", { submit: find("submit"), write: "**/write", read: "**/lookup", response: { id: "A" },
+      region: find("region"), notice: find("notice"), check: find("verify"), result: find("result"), signals: [find("title")] }, outcome);
+    await page.setContent(`<button aria-expanded="false" id="toggle" onclick="settings.hidden=!settings.hidden;this.setAttribute('aria-expanded',!settings.hidden);${broken ? "" : "pos.innerText=Number(pos.innerText)+1"}">Settings</button>
+      <div hidden id="settings">Settings</div><span id="object">A</span><span id="pos">4</span><span id="prefs">Days</span><span id="running">Playing</span>`);
+    await check("preserve-work", { toggle: find("toggle"), settings: find("settings"), advancing: true,
+      signals: { object: find("object"), position: find("pos"), preferences: find("prefs"), running: find("running") } }, outcome);
   }
   for (const mode of ["save", "no-save", "early", "lost", "wrong-history", "undeclared"]) {
     html = `<main id="editor"><input id="field" value="Original"><button id="parent" onclick="ask('list')">List</button></main>

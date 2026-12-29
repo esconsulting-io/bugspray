@@ -225,6 +225,8 @@ export function sendBackNote(check: Pick<BlueprintCheck, "blueprint" | "screen" 
   ] : unclear.length ? [
     `Bugspray couldn't tell these on ${check.screen.route}. Send what each one needs, then check the screen again:\n\n${unclear.map((result, index) => `${index + 1}. ${result.pointText}${result.reason ? `\n   ${result.reason}` : ""}`).join("\n\n")}`,
     `Bugspray couldn't tell these on ${check.screen.route}. Send what each one needs, then check the screen again:\n${numbered(unclear, (result) => result.pointText)}`
+  ] : scopedOut.some(result => result.method !== "phone" || !result.reason?.startsWith("The screen is built for desktop only")) ? [
+    `Review the scope of these checks on ${check.screen.route} and rerun any that apply.\n\n${numbered(scopedOut, result => result.pointText)}`
   ] : scopedOut.length ? [
     `${check.screen.route} is used on phones too, so its phone-size points apply. Check it again without widths: "desktop", and send a screenshot ${PHONE_MAX_WIDTH} pixels wide or narrower for these:\n\n${numbered(scopedOut, (result) => result.pointText)}`,
     `${check.screen.route} is used on phones too. Check it again without widths: "desktop", and send a screenshot ${PHONE_MAX_WIDTH} pixels wide or narrower.`
