@@ -19,6 +19,331 @@ export type CanonicalExpectation = {
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export declare const canonicalProbes: {
+    readonly "facts-match-object": {
+        readonly version: 1;
+        readonly targets: {
+            readonly switchObject: "Open another object from an already loaded one.";
+            readonly previous: "Visible facts specific to the original object.";
+            readonly loading: "Pending state of the new object.";
+            readonly error: "Failed state of the new object.";
+            readonly request: "New object read pattern to delay and fail.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "pending";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "failed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-recovery": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Restore the closed preview before each trial.";
+            readonly open: "Preview launcher.";
+            readonly pane: "Preview region.";
+            readonly run: "Run action within the ready pane.";
+            readonly load: "Load request pattern, progress, error, named retry, empty result and empty response.";
+            readonly execute: "Run request pattern, progress, error, named retry, empty result and empty response.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "load-progress";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "load-error";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "load-retry";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "run-progress";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "run-error";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "run-retry";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-isolation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Arrange the first resource with preview closed.";
+            readonly open: "Open the preview.";
+            readonly pane: "Preview container.";
+            readonly close: "Close preview.";
+            readonly run: "Start a disposable preview trial.";
+            readonly resource: "Authoritative resource signals including its revision.";
+            readonly switchObject: "Switch to another resource.";
+            readonly second: "Second resource identity.";
+            readonly late: "Output unique to the delayed run.";
+            readonly request: "Request to delay.";
+            readonly response: "Response containing that unique output.";
+            readonly shared: "If preview can change shared data, the named command, expected name and confirmation or immediate policy. Otherwise null.";
+            readonly controls: "All shared mutation controls, including disabled actions.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unchanged";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "after-switch";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "after-close";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "shared-action";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "section-link-and-history": {
+        readonly version: 1;
+        readonly targets: {
+            readonly first: "Direct section URL, link and heading.";
+            readonly second: "Another section URL, link and heading on the same object.";
+            readonly object: "Visible identity specific to the intended object.";
+            readonly parent: "Breadcrumb link, expected parent URL and destination heading.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "direct";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "reload";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "switch";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "back";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "forward";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "parent";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "retain-drafts-when-switching": {
+        readonly version: 1;
+        readonly targets: {
+            readonly field: "Visible editable text field.";
+            readonly draft: "A distinct disposable edit.";
+            readonly object: "Current object identity.";
+            readonly away: "Link and heading of the second section.";
+            readonly back: "Link and heading of the original section.";
+            readonly guard: "When a switch risks losing work, the confirmation and Keep editing button.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "edited";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "protected";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "guard-departure-with-unsaved-work": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Arrange a disposable clean editor with its previous history entry before each trial.";
+            readonly field: "Text field in the current editor.";
+            readonly draft: "Disposable replacement value.";
+            readonly parent: "Parent link and expected destination.";
+            readonly history: "Expected destination of Back.";
+            readonly guard: "Confirmation with Keep editing and Discard controls.";
+            readonly save: "Save button, request pattern and confirmation response fixture, or null for a decision without Save.";
+            readonly reopen: "Reopen the same record from the destination to verify the stored value.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "parent-keep";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "parent-discard";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "parent-save";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "history-keep";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "history-discard";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "history-save";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "restore-directory-context": {
+        readonly version: 1;
+        readonly targets: {
+            readonly launcher: "Record in the arranged directory.";
+            readonly object: "Expected object heading.";
+            readonly back: "Return to the directory.";
+            readonly signals: "Visible search or sort state and corresponding results.";
+            readonly scroller: "Directory scroll owner.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "opened";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "restored";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-returns-context": {
+        readonly version: 1;
+        readonly targets: {
+            readonly launcher: "Preview action.";
+            readonly pane: "Preview container.";
+            readonly entry: "Expected initial focus target inside the pane.";
+            readonly close: "Visible Close or Back inside the pane.";
+            readonly selection: "Selected record identity.";
+            readonly draft: "Text field with unsaved input.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "entered";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "returned";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "retained";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-stale-output": {
+        readonly version: 1;
+        readonly targets: {
+            readonly input: "Editable query field.";
+            readonly changed: "Second query, distinct from the first.";
+            readonly run: "Preview action.";
+            readonly previous: "First query result.";
+            readonly next: "Distinct second result.";
+            readonly region: "Output region containing results and notice.";
+            readonly notice: "Explicit earlier-input notice, located by its text.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "initial";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "stale";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "current";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preserve-work": {
+        readonly version: 1;
+        readonly targets: {
+            readonly toggle: "Collapsed ActionBar disclosure.";
+            readonly settings: "Settings region revealed in detailed mode.";
+            readonly signals: "Stable object, position, preferences and running-state signals in both modes.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "expanded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "collapsed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "companion-context": {
+        readonly version: 1;
+        readonly targets: {
+            readonly open: "Action opening related evidence.";
+            readonly primary: "Primary pane.";
+            readonly companion: "Evidence pane.";
+            readonly back: "Return control inside the companion.";
+            readonly object: "Object identifier visible in both contexts.";
+            readonly signals: "Primary pane position, selection and settings to compare on return.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "opened";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "returned";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
     readonly "named-facts": {
         readonly version: 1;
         readonly targets: {
@@ -889,7 +1214,141 @@ type TranscriptMessage = {
     replyCount?: number;
     replies?: readonly TranscriptMessage[];
 };
+type Destination = {
+    url: string;
+    heading: Locator;
+};
+type Section = {
+    link: Locator;
+    heading: Locator;
+};
+type Guard = {
+    dialog: Locator;
+    keep: Locator;
+};
+type RequestPattern = string | RegExp;
+type PreviewOperation = {
+    request: RequestPattern;
+    progress: Locator;
+    error: Locator;
+    retry: Locator;
+    name: string;
+    empty: Locator;
+    response: unknown;
+};
 type Targets = {
+    "facts-match-object": {
+        switchObject: Locator;
+        previous: Locator;
+        loading: Locator;
+        error: Locator;
+        request: RequestPattern;
+    };
+    "preview-recovery": {
+        reset: () => Promise<void>;
+        open: Locator;
+        pane: Locator;
+        run: Locator;
+        load: PreviewOperation;
+        execute: PreviewOperation;
+    };
+    "preview-isolation": {
+        reset: () => Promise<void>;
+        open: Locator;
+        pane: Locator;
+        close: Locator;
+        run: Locator;
+        resource: readonly Locator[];
+        switchObject: Locator;
+        second: Locator;
+        late: Locator;
+        request: RequestPattern;
+        response: unknown;
+        controls: Locator;
+        shared: null | {
+            command: Locator;
+            name: string;
+            request: RequestPattern;
+            confirmation: null | {
+                dialog: Locator;
+                cancel: Locator;
+            };
+        };
+    };
+    "section-link-and-history": {
+        first: Section & Destination;
+        second: Section & Destination;
+        object: Locator;
+        parent: Section & Destination;
+    };
+    "retain-drafts-when-switching": {
+        field: Locator;
+        draft: string;
+        object: Locator;
+        away: Section;
+        back: Section;
+        guard?: Guard;
+    };
+    "guard-departure-with-unsaved-work": {
+        reset: () => Promise<void>;
+        field: Locator;
+        draft: string;
+        parent: Destination & {
+            link: Locator;
+        };
+        history: Destination;
+        guard: Guard & {
+            discard: Locator;
+        };
+        save: {
+            button: Locator;
+            request: RequestPattern;
+            response: unknown;
+        } | null;
+        reopen: Locator;
+    };
+    "restore-directory-context": {
+        launcher: Locator;
+        object: Locator;
+        back: Locator;
+        signals: readonly Locator[];
+        scroller: Locator;
+    };
+    "preview-returns-context": {
+        launcher: Locator;
+        pane: Locator;
+        entry: Locator;
+        close: Locator;
+        selection: Locator;
+        draft: Locator;
+    };
+    "preview-stale-output": {
+        input: Locator;
+        changed: string;
+        run: Locator;
+        previous: Locator;
+        next: Locator;
+        region: Locator;
+        notice: Locator;
+    };
+    "preserve-work": {
+        toggle: Locator;
+        settings: Locator;
+        signals: {
+            object: Locator;
+            position: Locator;
+            preferences: Locator;
+            running: Locator;
+        };
+    };
+    "companion-context": {
+        open: Locator;
+        primary: Locator;
+        companion: Locator;
+        back: Locator;
+        object: Locator;
+        signals: readonly Locator[];
+    };
     "return-preserves-context": {
         launcher: Locator;
         detail: Locator;

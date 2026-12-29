@@ -110,6 +110,17 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "facts-match-object": "Facts clear on delayed and failed object changes",
+  "preview-recovery": "Preview progress, failure, retry and empty outcomes remain local",
+  "preview-isolation": "Late preview results stay with the correct resource",
+  "section-link-and-history": "Section links survive reload and browser history",
+  "retain-drafts-when-switching": "Section switches retain edits or ask before losing them",
+  "guard-departure-with-unsaved-work": "Unsaved work is protected on parent and history exits",
+  "restore-directory-context": "Returning restores the filtered or sorted directory",
+  "preview-returns-context": "Keyboard preview restores focus, selection and unsaved input",
+  "preview-stale-output": "Earlier preview output is marked until rerun",
+  "preserve-work": "The console keeps focus and work through both display modes",
+  "companion-context": "Related evidence retains the object and working context",
   "named-facts": "Supporting facts have an accessible name without a second main landmark",
   "keyboard-section-navigation": "Keyboard navigation updates the current section and keeps focus usable",
   "settings-action-gap": "Standalone settings actions have enough space on desktop and phone",

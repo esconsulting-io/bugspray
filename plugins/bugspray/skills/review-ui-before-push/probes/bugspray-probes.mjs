@@ -8,6 +8,190 @@
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export const canonicalProbes = {
+    "facts-match-object": {
+        version: 1,
+        targets: {
+            switchObject: "Open another object from an already loaded one.",
+            previous: "Visible facts specific to the original object.",
+            loading: "Pending state of the new object.",
+            error: "Failed state of the new object.",
+            request: "New object read pattern to delay and fail."
+        },
+        expect: [
+            { observation: "pending", state: "present", before: false, after: true },
+            { observation: "failed", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-recovery": {
+        version: 1,
+        targets: {
+            reset: "Restore the closed preview before each trial.",
+            open: "Preview launcher.",
+            pane: "Preview region.",
+            run: "Run action within the ready pane.",
+            load: "Load request pattern, progress, error, named retry, empty result and empty response.",
+            execute: "Run request pattern, progress, error, named retry, empty result and empty response."
+        },
+        expect: [
+            { observation: "load-progress", state: "present", before: false, after: true },
+            { observation: "load-error", state: "present", before: false, after: true },
+            { observation: "load-retry", state: "present", before: false, after: true },
+            { observation: "run-progress", state: "present", before: false, after: true },
+            { observation: "run-error", state: "present", before: false, after: true },
+            { observation: "run-retry", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-isolation": {
+        version: 1,
+        targets: {
+            reset: "Arrange the first resource with preview closed.",
+            open: "Open the preview.",
+            pane: "Preview container.",
+            close: "Close preview.",
+            run: "Start a disposable preview trial.",
+            resource: "Authoritative resource signals including its revision.",
+            switchObject: "Switch to another resource.",
+            second: "Second resource identity.",
+            late: "Output unique to the delayed run.",
+            request: "Request to delay.",
+            response: "Response containing that unique output.",
+            shared: "If preview can change shared data, the named command, expected name and confirmation or immediate policy. Otherwise null.",
+            controls: "All shared mutation controls, including disabled actions."
+        },
+        expect: [
+            { observation: "unchanged", state: "present", before: false, after: true },
+            { observation: "after-switch", state: "present", before: false, after: true },
+            { observation: "after-close", state: "present", before: false, after: true },
+            { observation: "shared-action", state: "present", before: false, after: true }
+        ]
+    },
+    "section-link-and-history": {
+        version: 1,
+        targets: {
+            first: "Direct section URL, link and heading.",
+            second: "Another section URL, link and heading on the same object.",
+            object: "Visible identity specific to the intended object.",
+            parent: "Breadcrumb link, expected parent URL and destination heading."
+        },
+        expect: [
+            { observation: "direct", state: "present", before: false, after: true },
+            { observation: "reload", state: "present", before: false, after: true },
+            { observation: "switch", state: "present", before: false, after: true },
+            { observation: "back", state: "present", before: false, after: true },
+            { observation: "forward", state: "present", before: false, after: true },
+            { observation: "parent", state: "present", before: false, after: true }
+        ]
+    },
+    "retain-drafts-when-switching": {
+        version: 1,
+        targets: {
+            field: "Visible editable text field.",
+            draft: "A distinct disposable edit.",
+            object: "Current object identity.",
+            away: "Link and heading of the second section.",
+            back: "Link and heading of the original section.",
+            guard: "When a switch risks losing work, the confirmation and Keep editing button."
+        },
+        expect: [
+            { observation: "edited", state: "present", before: false, after: true },
+            { observation: "protected", state: "present", before: false, after: true }
+        ]
+    },
+    "guard-departure-with-unsaved-work": {
+        version: 1,
+        targets: {
+            reset: "Arrange a disposable clean editor with its previous history entry before each trial.",
+            field: "Text field in the current editor.",
+            draft: "Disposable replacement value.",
+            parent: "Parent link and expected destination.",
+            history: "Expected destination of Back.",
+            guard: "Confirmation with Keep editing and Discard controls.",
+            save: "Save button, request pattern and confirmation response fixture, or null for a decision without Save.",
+            reopen: "Reopen the same record from the destination to verify the stored value."
+        },
+        expect: [
+            { observation: "parent-keep", state: "present", before: false, after: true },
+            { observation: "parent-discard", state: "present", before: false, after: true },
+            { observation: "parent-save", state: "present", before: false, after: true },
+            { observation: "history-keep", state: "present", before: false, after: true },
+            { observation: "history-discard", state: "present", before: false, after: true },
+            { observation: "history-save", state: "present", before: false, after: true }
+        ]
+    },
+    "restore-directory-context": {
+        version: 1,
+        targets: {
+            launcher: "Record in the arranged directory.",
+            object: "Expected object heading.",
+            back: "Return to the directory.",
+            signals: "Visible search or sort state and corresponding results.",
+            scroller: "Directory scroll owner."
+        },
+        expect: [
+            { observation: "opened", state: "present", before: false, after: true },
+            { observation: "restored", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-returns-context": {
+        version: 1,
+        targets: {
+            launcher: "Preview action.",
+            pane: "Preview container.",
+            entry: "Expected initial focus target inside the pane.",
+            close: "Visible Close or Back inside the pane.",
+            selection: "Selected record identity.",
+            draft: "Text field with unsaved input."
+        },
+        expect: [
+            { observation: "entered", state: "present", before: false, after: true },
+            { observation: "returned", state: "present", before: false, after: true },
+            { observation: "retained", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-stale-output": {
+        version: 1,
+        targets: {
+            input: "Editable query field.",
+            changed: "Second query, distinct from the first.",
+            run: "Preview action.",
+            previous: "First query result.",
+            next: "Distinct second result.",
+            region: "Output region containing results and notice.",
+            notice: "Explicit earlier-input notice, located by its text."
+        },
+        expect: [
+            { observation: "initial", state: "present", before: false, after: true },
+            { observation: "stale", state: "present", before: false, after: true },
+            { observation: "current", state: "present", before: false, after: true }
+        ]
+    },
+    "preserve-work": {
+        version: 1,
+        targets: {
+            toggle: "Collapsed ActionBar disclosure.",
+            settings: "Settings region revealed in detailed mode.",
+            signals: "Stable object, position, preferences and running-state signals in both modes."
+        },
+        expect: [
+            { observation: "expanded", state: "present", before: false, after: true },
+            { observation: "collapsed", state: "present", before: false, after: true }
+        ]
+    },
+    "companion-context": {
+        version: 1,
+        targets: {
+            open: "Action opening related evidence.",
+            primary: "Primary pane.",
+            companion: "Evidence pane.",
+            back: "Return control inside the companion.",
+            object: "Object identifier visible in both contexts.",
+            signals: "Primary pane position, selection and settings to compare on return."
+        },
+        expect: [
+            { observation: "opened", state: "present", before: false, after: true },
+            { observation: "returned", state: "present", before: false, after: true }
+        ]
+    },
     "named-facts": {
         version: 1,
         targets: { facts: "Visible facts region or group.", name: "Expected accessible name of the facts region." },
@@ -768,7 +952,441 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             probe: { id: "redundant-dismissal-controls", version: canonicalProbes["redundant-dismissal-controls"].version, facts: { comparedActions } }
         });
     }
+    // A compound journey starts with no completed assertions. An interrupted step
+    // leaves the remaining observations unknown, including on a repeated run.
+    async function journey(id, target, run) {
+        const definition = canonicalProbes[id];
+        const results = new Map();
+        let interrupted = false;
+        try {
+            await run((key, result) => results.set(key, result));
+        }
+        catch {
+            // Locator errors can contain private page content. Do not include it in evidence.
+            interrupted = true;
+        }
+        for (const { observation, state } of definition.expect) {
+            const after = results.get(observation) ?? null;
+            await capture.record({
+                id: probeObservationId(id, observation), target: describe(target), state,
+                action: `Verify ${id} / ${observation}`, before: after === null ? null : false, after,
+                probe: { id, version: definition.version, facts: { interrupted } }
+            });
+        }
+    }
+    const inside = (parent, child) => parent.locator("*").and(child).isVisible();
+    const at = async (destination) => page.url() === destination.url && await destination.heading.isVisible();
+    async function snapshot(signals) {
+        if (!signals.length || !(await Promise.all(signals.map(signal => signal.isVisible()))).every(Boolean))
+            return null;
+        const values = await Promise.all(signals.map(signal => signal.evaluate(el => {
+            if (el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type))
+                return el.checked;
+            if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)
+                return el.value;
+            return el.getAttribute("aria-valuenow") ?? el.getAttribute("aria-pressed") ?? el.getAttribute("aria-checked")
+                ?? el.getAttribute("aria-sort") ?? el.innerText?.trim();
+        })));
+        return values.every(value => value !== "" && value != null) ? JSON.stringify(values) : null;
+    }
+    async function edit(field, draft) {
+        if (!draft || !await field.isVisible() || await field.inputValue() === draft)
+            return false;
+        await field.fill(draft);
+        await settle();
+        return await field.inputValue() === draft;
+    }
+    // Hold the first response until the UI has been observed. Never send
+    // intercepted requests to the backing service or include payloads in evidence.
+    async function delayed(pattern, reply, run, retry) {
+        const requests = [];
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        const handler = async (route) => {
+            const request = route.request();
+            requests.push(JSON.stringify([request.method(), request.url(), request.postData()]));
+            const response = requests.length > 1 && retry ? retry : reply;
+            await held;
+            // Closing a pane may have already cancelled its request.
+            try {
+                if (response === "fail")
+                    await route.fulfill({ status: 503, json: {} });
+                else
+                    await route.fulfill(response);
+            }
+            catch (error) {
+                if (!request.failure())
+                    throw error;
+            }
+        };
+        await page.route(pattern, handler);
+        try {
+            await run({ requests, release });
+        }
+        finally {
+            release();
+            await page.unroute(pattern, handler);
+        }
+    }
     const helpers = {
+        "facts-match-object": ({ switchObject, previous, loading, error, request }) => journey("facts-match-object", switchObject, async (record) => {
+            if (!await previous.isVisible() || await loading.isVisible() || await error.isVisible())
+                return;
+            await delayed(request, "fail", async ({ requests, release }) => {
+                await switchObject.click();
+                await settle();
+                if (!requests.length || !await loading.isVisible())
+                    return;
+                record("pending", !await previous.isVisible());
+                release();
+                await settle();
+                if (await error.isVisible())
+                    record("failed", !await previous.isVisible() && !await loading.isVisible());
+            });
+        }),
+        "preview-recovery": ({ reset, open, pane, run, load, execute }) => journey("preview-recovery", open, async (record) => {
+            for (const phase of ["load", "run"]) {
+                await reset();
+                if (await pane.isVisible())
+                    return;
+                const op = phase === "load" ? load : execute;
+                if (!op.name.trim())
+                    return;
+                if (phase === "run") {
+                    await open.click();
+                    await settle();
+                    if (!await inside(pane, run))
+                        return;
+                }
+                if (await op.error.isVisible() || await op.progress.isVisible())
+                    return;
+                await delayed(op.request, "fail", async ({ requests, release }) => {
+                    await (phase === "load" ? open : run).click();
+                    await settle();
+                    if (!requests.length)
+                        return;
+                    record(`${phase}-progress`, await inside(pane, op.progress) && !await op.error.isVisible());
+                    release();
+                    await settle();
+                    const scoped = await inside(pane, op.error) && await inside(pane, op.retry)
+                        && await op.retry.and(page.getByRole("button", { name: op.name, exact: true })).isVisible()
+                        && !await op.empty.isVisible() && !await op.progress.isVisible();
+                    record(`${phase}-error`, scoped);
+                    if (!scoped || requests.length !== 1)
+                        return;
+                    await op.retry.click();
+                    await settle();
+                    const attempts = requests.slice();
+                    record(`${phase}-retry`, attempts.length === 2 && attempts[0] === attempts[1] && await inside(pane, op.empty)
+                        && !await op.error.isVisible() && !await op.retry.isVisible() && !await op.progress.isVisible());
+                }, { json: op.response });
+            }
+        }),
+        "preview-isolation": ({ reset, open, pane, close, run, resource, switchObject, second, late, request, response, controls, shared }) => journey("preview-isolation", open, async (record) => {
+            for (const trial of ["unchanged", "positive", "after-switch", "after-close", "shared-action"]) {
+                await reset();
+                const initial = await snapshot(resource);
+                if (!initial || await pane.isVisible() || await second.isVisible() || await late.isVisible())
+                    return;
+                await open.click();
+                await settle();
+                if (!await inside(pane, close) || !await inside(pane, run))
+                    return;
+                if (trial === "unchanged") {
+                    await close.click();
+                    await settle();
+                    record(trial, !await pane.isVisible() && initial === await snapshot(resource));
+                }
+                else if (trial === "shared-action") {
+                    if (!shared) {
+                        record(trial, await controls.count() === 0 ? true : null);
+                        return;
+                    }
+                    if (!shared.name.trim() || await controls.count() !== 1 || !await controls.and(shared.command).isVisible())
+                        return;
+                    if (!await inside(pane, shared.command)
+                        || !await shared.command.and(page.getByRole("button", { name: shared.name, exact: true })).isVisible()) {
+                        record(trial, false);
+                        return;
+                    }
+                    await delayed(shared.request, "fail", async ({ requests }) => {
+                        await shared.command.click();
+                        await settle();
+                        if (!shared.confirmation) {
+                            record(trial, requests.length === 1);
+                            return;
+                        }
+                        const { dialog, cancel } = shared.confirmation;
+                        if (!await inside(dialog, cancel) || requests.length) {
+                            record(trial, false);
+                            return;
+                        }
+                        await cancel.click();
+                        await settle();
+                        record(trial, !await dialog.isVisible() && requests.length === 0);
+                    });
+                }
+                else {
+                    let observed = false;
+                    await delayed(request, { json: response }, async ({ requests, release }) => {
+                        await run.click();
+                        await settle();
+                        if (requests.length !== 1 || await late.isVisible())
+                            return;
+                        if (trial !== "positive") {
+                            await (trial === "after-switch" ? switchObject : close).click();
+                            await settle();
+                        }
+                        release();
+                        await settle();
+                        if (trial === "positive")
+                            observed = await inside(pane, late);
+                        else {
+                            observed = true;
+                            if (trial === "after-switch") {
+                                if (!await second.isVisible()) {
+                                    record(trial, false);
+                                    return;
+                                }
+                            }
+                            else if (await pane.isVisible() || initial !== await snapshot(resource)) {
+                                record(trial, false);
+                                return;
+                            }
+                            if (!await pane.isVisible()) {
+                                await open.click();
+                                await settle();
+                            }
+                            record(trial, await pane.isVisible() && !await late.isVisible());
+                        }
+                    });
+                    if (!observed)
+                        return;
+                }
+            }
+        }),
+        "guard-departure-with-unsaved-work": ({ reset, field, draft, parent, history, guard, save, reopen }) => journey("guard-departure-with-unsaved-work", field, async (record) => {
+            for (const exit of ["parent", "history"]) {
+                const destination = exit === "parent" ? parent : history;
+                for (const choice of ["keep", "discard", "save"]) {
+                    const key = `${exit}-${choice}`;
+                    await reset();
+                    const origin = page.url();
+                    if (origin === destination.url || await guard.dialog.isVisible())
+                        return;
+                    const original = await field.inputValue();
+                    if (!await edit(field, draft))
+                        return;
+                    if (exit === "parent")
+                        await parent.link.click();
+                    else
+                        await page.goBack();
+                    await settle();
+                    if (!await guard.dialog.isVisible() || await at(destination) || !await inside(guard.dialog, guard.keep)
+                        || !await inside(guard.dialog, guard.discard)) {
+                        record(key, false);
+                        return;
+                    }
+                    if (choice === "keep") {
+                        await guard.keep.click();
+                        await settle();
+                        record(key, page.url() === origin && !await guard.dialog.isVisible() && await field.isVisible()
+                            && await field.inputValue() === draft);
+                        continue;
+                    }
+                    if (choice === "save") {
+                        if (!save) {
+                            // A two-choice guard with no third command has no save branch.
+                            const buttons = guard.dialog.getByRole("button");
+                            record(key, await buttons.count() === 2 && await buttons.and(guard.keep).count() === 1
+                                && await buttons.and(guard.discard).count() === 1 && !await guard.dialog.getByRole("link").count() ? true : null);
+                            await guard.keep.click();
+                            await settle();
+                            continue;
+                        }
+                        if (!await inside(guard.dialog, save.button)) {
+                            record(key, false);
+                            return;
+                        }
+                        let writes = 0;
+                        let release;
+                        const held = new Promise(resolve => { release = resolve; });
+                        const intercept = async (route) => {
+                            if (!["POST", "PATCH", "PUT"].includes(route.request().method()))
+                                return route.fallback();
+                            writes++;
+                            await held;
+                            await route.fulfill({ json: save.response });
+                        };
+                        await page.route(save.request, intercept);
+                        try {
+                            await save.button.click();
+                            await settle();
+                            if (writes !== 1 || page.url() !== origin || await at(destination)) {
+                                record(key, false);
+                                return;
+                            }
+                            release();
+                            await settle();
+                            if (writes !== 1) {
+                                record(key, false);
+                                return;
+                            }
+                        }
+                        finally {
+                            release();
+                            await page.unroute(save.request, intercept);
+                        }
+                    }
+                    else {
+                        await guard.discard.click();
+                        await settle();
+                    }
+                    if (!await at(destination) || await guard.dialog.isVisible()) {
+                        record(key, false);
+                        return;
+                    }
+                    await reopen.click();
+                    await settle();
+                    record(key, page.url() === origin && await field.isVisible() && await field.inputValue() === (choice === "save" ? draft : original));
+                }
+            }
+        }),
+        "section-link-and-history": ({ first, second, object, parent }) => journey("section-link-and-history", first.link, async (record) => {
+            const matches = async (destination) => await at(destination) && await object.isVisible()
+                && await destination.link.isVisible() && ["true", "page", "location"].includes(await destination.link.getAttribute("aria-current") ?? "");
+            if (first.url === second.url || new URL(first.url).origin !== new URL(second.url).origin)
+                return;
+            await page.goto(first.url);
+            await settle();
+            record("direct", await matches(first));
+            await page.reload();
+            await settle();
+            record("reload", await matches(first));
+            await second.link.click();
+            await settle();
+            record("switch", await matches(second));
+            if (page.url() !== second.url)
+                return;
+            await page.goBack();
+            await settle();
+            record("back", await matches(first));
+            await page.goForward();
+            await settle();
+            record("forward", await matches(second));
+            await page.goto(first.url);
+            await settle();
+            if (!await matches(first))
+                return;
+            await parent.link.click();
+            await settle();
+            record("parent", await at(parent));
+        }),
+        "retain-drafts-when-switching": ({ field, draft, object, away, back, guard }) => journey("retain-drafts-when-switching", field, async (record) => {
+            if (!await object.isVisible() || !await back.heading.isVisible() || await away.heading.isVisible())
+                return;
+            if (!await edit(field, draft))
+                return;
+            record("edited", true);
+            const url = page.url();
+            await away.link.click();
+            await settle();
+            if (guard) {
+                if (!await guard.dialog.isVisible() || !await inside(guard.dialog, guard.keep) || page.url() !== url || await away.heading.isVisible()) {
+                    record("protected", false);
+                    return;
+                }
+                await guard.keep.click();
+            }
+            else {
+                if (!await away.heading.isVisible() || !await object.isVisible() || await back.heading.isVisible()) {
+                    record("protected", false);
+                    return;
+                }
+                await back.link.click();
+            }
+            await settle();
+            record("protected", await object.isVisible() && await back.heading.isVisible() && !await away.heading.isVisible()
+                && (!guard || !await guard.dialog.isVisible()) && await field.isVisible() && await field.inputValue() === draft);
+        }),
+        "restore-directory-context": ({ launcher, object, back, signals, scroller }) => journey("restore-directory-context", launcher, async (record) => {
+            const initial = await snapshot(signals);
+            if (signals.length < 2 || !initial || !await scroller.isVisible() || await object.isVisible())
+                return;
+            const offset = () => scroller.evaluate(el => el.scrollTop);
+            const top = await offset();
+            await launcher.click();
+            await settle();
+            const opened = await object.isVisible();
+            record("opened", opened);
+            if (!opened)
+                return;
+            await back.click();
+            await settle();
+            record("restored", !await object.isVisible() && await launcher.isVisible() && await scroller.isVisible()
+                && Math.abs(await offset() - top) <= 1 && await snapshot(signals) === initial);
+        }),
+        "preview-returns-context": ({ launcher, pane, entry, close, selection, draft }) => journey("preview-returns-context", launcher, async (record) => {
+            const initial = await snapshot([selection, draft]);
+            if (!initial || await pane.isVisible() || !await tabTo(launcher))
+                return;
+            await page.keyboard.press("Enter");
+            await settle();
+            record("entered", await pane.isVisible() && await inside(pane, entry) && await measureState(entry, "focused"));
+            if (!await inside(pane, close)) {
+                record("returned", false);
+                return;
+            }
+            await close.click();
+            await settle();
+            record("returned", !await pane.isVisible() && await measureState(launcher, "focused"));
+            record("retained", await snapshot([selection, draft]) === initial);
+        }),
+        "preview-stale-output": ({ input, changed, run, previous, next, region, notice }) => journey("preview-stale-output", input, async (record) => {
+            if (!changed || !await input.inputValue() || await input.inputValue() === changed || await previous.isVisible() || await next.isVisible())
+                return;
+            await run.click();
+            await settle();
+            record("initial", await inside(region, previous) && !await notice.isVisible());
+            if (!await previous.isVisible())
+                return;
+            if (!await edit(input, changed) || !await previous.isVisible())
+                return;
+            record("stale", await inside(region, previous) && await inside(region, notice) && !await next.isVisible());
+            await run.click();
+            await settle();
+            record("current", await inside(region, next) && !await previous.isVisible() && !await notice.isVisible()
+                && await input.inputValue() === changed);
+        }),
+        "preserve-work": ({ toggle, settings, signals }) => journey("preserve-work", toggle, async (record) => {
+            const initial = await snapshot(Object.values(signals));
+            if (!initial || await settings.isVisible() || !await tabTo(toggle))
+                return;
+            for (const expanded of [true, false]) {
+                await page.keyboard.press("Enter");
+                await settle();
+                record(expanded ? "expanded" : "collapsed", await settings.isVisible() === expanded
+                    && await toggle.getAttribute("aria-expanded") === String(expanded)
+                    && await snapshot(Object.values(signals)) === initial && await measureState(toggle, "focused"));
+                if (!await measureState(toggle, "focused"))
+                    return;
+            }
+        }),
+        "companion-context": ({ open, primary, companion, back, object, signals }) => journey("companion-context", open, async (record) => {
+            const initial = await snapshot(signals);
+            if (!initial || !await object.isVisible() || !await primary.isVisible() || await companion.isVisible())
+                return;
+            await open.click();
+            await settle();
+            record("opened", await object.isVisible() && await companion.isVisible() && await inside(companion, back)
+                && (!await primary.isVisible() || await snapshot(signals) === initial));
+            if (!await inside(companion, back))
+                return;
+            await back.click();
+            await settle();
+            record("returned", await primary.isVisible() && await object.isVisible() && await snapshot(signals) === initial
+                && !await companion.isVisible());
+        }),
         async "return-preserves-context"({ launcher, detail, dismiss, signals, scroller }) {
             const offset = () => scroller.evaluate(node => node.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
             const read = async () => {

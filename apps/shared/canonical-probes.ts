@@ -12,6 +12,190 @@ export type CanonicalExpectation = { observation: string; state: "visible" | "fo
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export const canonicalProbes = {
+  "facts-match-object": {
+    version: 1,
+    targets: {
+      switchObject: "Open another object from an already loaded one.",
+      previous: "Visible facts specific to the original object.",
+      loading: "Pending state of the new object.",
+      error: "Failed state of the new object.",
+      request: "New object read pattern to delay and fail."
+    },
+    expect: [
+      { observation: "pending", state: "present", before: false, after: true },
+      { observation: "failed", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-recovery": {
+    version: 1,
+    targets: {
+      reset: "Restore the closed preview before each trial.",
+      open: "Preview launcher.",
+      pane: "Preview region.",
+      run: "Run action within the ready pane.",
+      load: "Load request pattern, progress, error, named retry, empty result and empty response.",
+      execute: "Run request pattern, progress, error, named retry, empty result and empty response."
+    },
+    expect: [
+      { observation: "load-progress", state: "present", before: false, after: true },
+      { observation: "load-error", state: "present", before: false, after: true },
+      { observation: "load-retry", state: "present", before: false, after: true },
+      { observation: "run-progress", state: "present", before: false, after: true },
+      { observation: "run-error", state: "present", before: false, after: true },
+      { observation: "run-retry", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-isolation": {
+    version: 1,
+    targets: {
+      reset: "Arrange the first resource with preview closed.",
+      open: "Open the preview.",
+      pane: "Preview container.",
+      close: "Close preview.",
+      run: "Start a disposable preview trial.",
+      resource: "Authoritative resource signals including its revision.",
+      switchObject: "Switch to another resource.",
+      second: "Second resource identity.",
+      late: "Output unique to the delayed run.",
+      request: "Request to delay.",
+      response: "Response containing that unique output.",
+      shared: "If preview can change shared data, the named command, expected name and confirmation or immediate policy. Otherwise null.",
+      controls: "All shared mutation controls, including disabled actions."
+    },
+    expect: [
+      { observation: "unchanged", state: "present", before: false, after: true },
+      { observation: "after-switch", state: "present", before: false, after: true },
+      { observation: "after-close", state: "present", before: false, after: true },
+      { observation: "shared-action", state: "present", before: false, after: true }
+    ]
+  },
+  "section-link-and-history": {
+    version: 1,
+    targets: {
+      first: "Direct section URL, link and heading.",
+      second: "Another section URL, link and heading on the same object.",
+      object: "Visible identity specific to the intended object.",
+      parent: "Breadcrumb link, expected parent URL and destination heading."
+    },
+    expect: [
+      { observation: "direct", state: "present", before: false, after: true },
+      { observation: "reload", state: "present", before: false, after: true },
+      { observation: "switch", state: "present", before: false, after: true },
+      { observation: "back", state: "present", before: false, after: true },
+      { observation: "forward", state: "present", before: false, after: true },
+      { observation: "parent", state: "present", before: false, after: true }
+    ]
+  },
+  "retain-drafts-when-switching": {
+    version: 1,
+    targets: {
+      field: "Visible editable text field.",
+      draft: "A distinct disposable edit.",
+      object: "Current object identity.",
+      away: "Link and heading of the second section.",
+      back: "Link and heading of the original section.",
+      guard: "When a switch risks losing work, the confirmation and Keep editing button."
+    },
+    expect: [
+      { observation: "edited", state: "present", before: false, after: true },
+      { observation: "protected", state: "present", before: false, after: true }
+    ]
+  },
+  "guard-departure-with-unsaved-work": {
+    version: 1,
+    targets: {
+      reset: "Arrange a disposable clean editor with its previous history entry before each trial.",
+      field: "Text field in the current editor.",
+      draft: "Disposable replacement value.",
+      parent: "Parent link and expected destination.",
+      history: "Expected destination of Back.",
+      guard: "Confirmation with Keep editing and Discard controls.",
+      save: "Save button, request pattern and confirmation response fixture, or null for a decision without Save.",
+      reopen: "Reopen the same record from the destination to verify the stored value."
+    },
+    expect: [
+      { observation: "parent-keep", state: "present", before: false, after: true },
+      { observation: "parent-discard", state: "present", before: false, after: true },
+      { observation: "parent-save", state: "present", before: false, after: true },
+      { observation: "history-keep", state: "present", before: false, after: true },
+      { observation: "history-discard", state: "present", before: false, after: true },
+      { observation: "history-save", state: "present", before: false, after: true }
+    ]
+  },
+  "restore-directory-context": {
+    version: 1,
+    targets: {
+      launcher: "Record in the arranged directory.",
+      object: "Expected object heading.",
+      back: "Return to the directory.",
+      signals: "Visible search or sort state and corresponding results.",
+      scroller: "Directory scroll owner."
+    },
+    expect: [
+      { observation: "opened", state: "present", before: false, after: true },
+      { observation: "restored", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-returns-context": {
+    version: 1,
+    targets: {
+      launcher: "Preview action.",
+      pane: "Preview container.",
+      entry: "Expected initial focus target inside the pane.",
+      close: "Visible Close or Back inside the pane.",
+      selection: "Selected record identity.",
+      draft: "Text field with unsaved input."
+    },
+    expect: [
+      { observation: "entered", state: "present", before: false, after: true },
+      { observation: "returned", state: "present", before: false, after: true },
+      { observation: "retained", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-stale-output": {
+    version: 1,
+    targets: {
+      input: "Editable query field.",
+      changed: "Second query, distinct from the first.",
+      run: "Preview action.",
+      previous: "First query result.",
+      next: "Distinct second result.",
+      region: "Output region containing results and notice.",
+      notice: "Explicit earlier-input notice, located by its text."
+    },
+    expect: [
+      { observation: "initial", state: "present", before: false, after: true },
+      { observation: "stale", state: "present", before: false, after: true },
+      { observation: "current", state: "present", before: false, after: true }
+    ]
+  },
+  "preserve-work": {
+    version: 1,
+    targets: {
+      toggle: "Collapsed ActionBar disclosure.",
+      settings: "Settings region revealed in detailed mode.",
+      signals: "Stable object, position, preferences and running-state signals in both modes."
+    },
+    expect: [
+      { observation: "expanded", state: "present", before: false, after: true },
+      { observation: "collapsed", state: "present", before: false, after: true }
+    ]
+  },
+  "companion-context": {
+    version: 1,
+    targets: {
+      open: "Action opening related evidence.",
+      primary: "Primary pane.",
+      companion: "Evidence pane.",
+      back: "Return control inside the companion.",
+      object: "Object identifier visible in both contexts.",
+      signals: "Primary pane position, selection and settings to compare on return."
+    },
+    expect: [
+      { observation: "opened", state: "present", before: false, after: true },
+      { observation: "returned", state: "present", before: false, after: true }
+    ]
+  },
   "named-facts": {
     version: 1,
     targets: { facts: "Visible facts region or group.", name: "Expected accessible name of the facts region." },

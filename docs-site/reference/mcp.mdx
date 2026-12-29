@@ -103,6 +103,17 @@ For probe rules, run Bugspray's canonical probe helpers. They ship inside the `r
 | --- | --- | --- |
 | `row-opens-record` | `cell`, `destination`, optional `keyboardTarget`, `cellControl`, `reset` | `record-detail`, `record-detail-via-keyboard`, `record-detail-from-cell-control` (must stay closed) |
 | `keyboard-opens-record` | `keyboardTarget`, `destination` | `record-detail-via-keyboard` |
+| `section-link-and-history` | Two distinct section URLs with links and headings, object identity and parent breadcrumb destination | Direct entry, reload, switch, Back, Forward and parent |
+| `retain-drafts-when-switching` | An editable field, distinct draft, object identity, both sections and optional Keep editing guard | Edit and retention or protection |
+| `guard-departure-with-unsaved-work` | Reset a disposable editor with a prior history entry. Supply parent and history destinations, decision controls and reopening action. Supply Save with its write pattern and confirmed response, or null for a two-button guard. | Keep, discard and save policy on both exit paths |
+| `restore-directory-context` | Record launcher, object, back, signals for filter or sort and results, scroll owner | Open and restored directory |
+| `preview-returns-context` | Launcher, pane, initial focus target, dismissal, selection and unsaved input | Keyboard entry, focus return and restored input |
+| `preview-stale-output` | Initial query, changed query, Run, both results, output region and earlier-input notice | Initial, stale and current output |
+| `preview-recovery` | Closed preview reset, launch and run controls. Each phase needs a request pattern, progress, error, named retry, empty state and valid empty response. | Progress, error and matching retry for both phases |
+| `preview-isolation` | Disposable reset, pane controls, resource signals, second object, delayed request and output, shared actions and confirmation policy | No mutation, late result after switch and close, shared action policy |
+| `facts-match-object` | Switch, old facts, loading, error and new read pattern | Previous facts absent during delay and failure |
+| `preserve-work` | Collapsed toggle, settings and visible signals for object, position, preferences and running status | Context, focus and expanded state in both directions |
+| `companion-context` | Primary and companion panes, open and return actions, identity and working signals | Context on open and return |
 | `keyboard-section-navigation` | Inactive `link`, destination `heading` inside object-specific `content` | `heading`, `current`, `usable-focus` |
 | `named-facts` | Visible `facts` region and expected accessible `name` | `named-region`, `extra-main` |
 | `settings-action-gap` | Nearest `field` and standalone `action` in one section. Run each action separately, including disabled actions. Check group ownership independently. | `desktop-crowded` and `phone-crowded` against the resolved small token at 1440 and 390 CSS px |
@@ -367,7 +378,7 @@ Each checklist point is graded by its `method`:
 - `screenshot`: Clef judges the desktop screenshots (those wider than 480; all of them if none are).
 - `phone`: Clef judges only the screenshots whose `viewport.width` is at most 480. With none, the point is `unverified`. With `widths: "desktop"`, the point is `out-of-scope` instead and never reaches Clef; a phone-size screenshot sent anyway is ignored for it, and its `reason` says so.
 - `wording`: Clef judges the submitted `text` with the screenshots. With no `text`, the point is `unverified`.
-- `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. Only checklist points Bugspray maps to a probe can pass or fail: `open-with-keyboard` (`keyboard-opens-record`), `focus-returns-to-list` (`dismiss-returns-focus`), `popup-focus-returns` (`dialog-restores-focus`), `whole-row-opens` (`row-opens-record`), `delete-confirms` (`destructive-opens-confirmation`), `load-error` (`failed-load-shows-error`), `no-overflow` (`no-horizontal-overflow`) and `next-disabled` (`disabled-when-unavailable`). Other interaction points are `unverified`.
+- `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. The published checklist point selects the helper through its `probe` field. A matching point ID alone cannot bind a helper. Missing bindings and unsupported versions stay `unverified`.
 
 Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
 

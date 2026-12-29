@@ -204,7 +204,36 @@ type TranscriptMessage = {
   replyCount?: number;
   replies?: readonly TranscriptMessage[];
 };
+type Destination = { url: string; heading: Locator };
+type Section = { link: Locator; heading: Locator };
+type Guard = { dialog: Locator; keep: Locator };
+type RequestPattern = string | RegExp;
+type PreviewOperation = {
+  request: RequestPattern; progress: Locator; error: Locator; retry: Locator; name: string;
+  empty: Locator; response: unknown;
+};
 type Targets = {
+  "facts-match-object": { switchObject: Locator; previous: Locator; loading: Locator; error: Locator; request: RequestPattern };
+  "preview-recovery": {
+    reset: () => Promise<void>; open: Locator; pane: Locator; run: Locator; load: PreviewOperation; execute: PreviewOperation;
+  };
+  "preview-isolation": {
+    reset: () => Promise<void>; open: Locator; pane: Locator; close: Locator; run: Locator; resource: readonly Locator[];
+    switchObject: Locator; second: Locator; late: Locator; request: RequestPattern; response: unknown;
+    controls: Locator; shared: null | { command: Locator; name: string; request: RequestPattern; confirmation: null | { dialog: Locator; cancel: Locator } };
+  };
+  "section-link-and-history": { first: Section & Destination; second: Section & Destination; object: Locator; parent: Section & Destination };
+  "retain-drafts-when-switching": { field: Locator; draft: string; object: Locator; away: Section; back: Section; guard?: Guard };
+  "guard-departure-with-unsaved-work": {
+    reset: () => Promise<void>; field: Locator; draft: string; parent: Destination & { link: Locator }; history: Destination;
+    guard: Guard & { discard: Locator }; save: { button: Locator; request: RequestPattern; response: unknown } | null;
+    reopen: Locator;
+  };
+  "restore-directory-context": { launcher: Locator; object: Locator; back: Locator; signals: readonly Locator[]; scroller: Locator };
+  "preview-returns-context": { launcher: Locator; pane: Locator; entry: Locator; close: Locator; selection: Locator; draft: Locator };
+  "preview-stale-output": { input: Locator; changed: string; run: Locator; previous: Locator; next: Locator; region: Locator; notice: Locator };
+  "preserve-work": { toggle: Locator; settings: Locator; signals: { object: Locator; position: Locator; preferences: Locator; running: Locator } };
+  "companion-context": { open: Locator; primary: Locator; companion: Locator; back: Locator; object: Locator; signals: readonly Locator[] };
   "return-preserves-context": { launcher: Locator; detail: Locator; dismiss: Locator; signals: readonly Locator[]; scroller: Locator };
   "select-visible-labels": { controls: Locator };
   "row-roles-aligned": { values: Locator; edge?: "start" | "end" };
@@ -480,7 +509,403 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
     });
   }
 
+  // A compound journey starts with no completed assertions. An interrupted step
+  // leaves the remaining observations unknown, including on a repeated run.
+  async function journey<P extends CanonicalProbeId>(id: P, target: Locator,
+    run: (record: (key: typeof canonicalProbes[P]["expect"][number]["observation"], result: boolean | null) => void) => Promise<void>) {
+    const definition = canonicalProbes[id];
+    const results = new Map<string, boolean | null>();
+    let interrupted = false;
+    try {
+      await run((key, result) => results.set(key, result));
+    } catch {
+      // Locator errors can contain private page content. Do not include it in evidence.
+      interrupted = true;
+    }
+    for (const { observation, state } of definition.expect) {
+      const after = results.get(observation) ?? null;
+      await capture.record({
+        id: probeObservationId(id, observation), target: describe(target), state,
+        action: `Verify ${id} / ${observation}`, before: after === null ? null : false, after,
+        probe: { id, version: definition.version, facts: { interrupted } }
+      });
+    }
+  }
+
+  const inside = (parent: Locator, child: Locator) => parent.locator("*").and(child).isVisible();
+  const at = async (destination: Destination) => page.url() === destination.url && await destination.heading.isVisible();
+  async function snapshot(signals: readonly Locator[]) {
+    if (!signals.length || !(await Promise.all(signals.map(signal => signal.isVisible()))).every(Boolean)) return null;
+    const values = await Promise.all(signals.map(signal => signal.evaluate(el => {
+      if (el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type)) return el.checked;
+      if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement) return el.value;
+      return el.getAttribute("aria-valuenow") ?? el.getAttribute("aria-pressed") ?? el.getAttribute("aria-checked")
+        ?? el.getAttribute("aria-sort") ?? (el as HTMLElement).innerText?.trim();
+    })));
+    return values.every(value => value !== "" && value != null) ? JSON.stringify(values) : null;
+  }
+
+  async function edit(field: Locator, draft: string) {
+    if (!draft || !await field.isVisible() || await field.inputValue() === draft) return false;
+    await field.fill(draft);
+    await settle();
+    return await field.inputValue() === draft;
+  }
+  // Hold the first response until the UI has been observed. Never send
+  // intercepted requests to the backing service or include payloads in evidence.
+  async function delayed(pattern: RequestPattern, reply: { json: unknown } | "fail",
+    run: (trial: { requests: string[]; release: () => void }) => Promise<void>, retry?: { json: unknown }) {
+    const requests: string[] = [];
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const handler = async (route: import("@playwright/test").Route) => {
+      const request = route.request();
+      requests.push(JSON.stringify([request.method(), request.url(), request.postData()]));
+      const response = requests.length > 1 && retry ? retry : reply;
+      await held;
+      // Closing a pane may have already cancelled its request.
+      try {
+        if (response === "fail") await route.fulfill({ status: 503, json: {} });
+        else await route.fulfill(response);
+      } catch (error) {
+        if (!request.failure()) throw error;
+      }
+    };
+    await page.route(pattern, handler);
+    try {
+      await run({ requests, release });
+    } finally {
+      release();
+      await page.unroute(pattern, handler);
+    }
+  }
   const helpers: { [P in CanonicalProbeId]: (targets: Targets[P]) => Promise<void> } = {
+    "facts-match-object": ({ switchObject, previous, loading, error, request }) =>
+      journey("facts-match-object", switchObject, async record => {
+        if (!await previous.isVisible() || await loading.isVisible() || await error.isVisible()) return;
+        await delayed(request, "fail", async ({ requests, release }) => {
+          await switchObject.click();
+          await settle();
+          if (!requests.length || !await loading.isVisible()) return;
+          record("pending", !await previous.isVisible());
+          release();
+          await settle();
+          if (await error.isVisible()) record("failed", !await previous.isVisible() && !await loading.isVisible());
+        });
+      }),
+    "preview-recovery": ({ reset, open, pane, run, load, execute }) =>
+      journey("preview-recovery", open, async record => {
+        for (const phase of ["load", "run"] as const) {
+          await reset();
+          if (await pane.isVisible()) return;
+          const op = phase === "load" ? load : execute;
+          if (!op.name.trim()) return;
+          if (phase === "run") {
+            await open.click();
+            await settle();
+            if (!await inside(pane, run)) return;
+          }
+          if (await op.error.isVisible() || await op.progress.isVisible()) return;
+          await delayed(op.request, "fail", async ({ requests, release }) => {
+            await (phase === "load" ? open : run).click();
+            await settle();
+            if (!requests.length) return;
+            record(`${phase}-progress`, await inside(pane, op.progress) && !await op.error.isVisible());
+            release();
+            await settle();
+            const scoped = await inside(pane, op.error) && await inside(pane, op.retry)
+              && await op.retry.and(page.getByRole("button", { name: op.name, exact: true })).isVisible()
+              && !await op.empty.isVisible() && !await op.progress.isVisible();
+            record(`${phase}-error`, scoped);
+            if (!scoped || requests.length !== 1) return;
+            await op.retry.click();
+            await settle();
+            const attempts = requests.slice();
+            record(`${phase}-retry`, attempts.length === 2 && attempts[0] === attempts[1] && await inside(pane, op.empty)
+              && !await op.error.isVisible() && !await op.retry.isVisible() && !await op.progress.isVisible());
+          }, { json: op.response });
+        }
+      }),
+    "preview-isolation": ({ reset, open, pane, close, run, resource, switchObject, second, late, request, response, controls, shared }) =>
+      journey("preview-isolation", open, async record => {
+        for (const trial of ["unchanged", "positive", "after-switch", "after-close", "shared-action"] as const) {
+          await reset();
+          const initial = await snapshot(resource);
+          if (!initial || await pane.isVisible() || await second.isVisible() || await late.isVisible()) return;
+          await open.click();
+          await settle();
+          if (!await inside(pane, close) || !await inside(pane, run)) return;
+          if (trial === "unchanged") {
+            await close.click();
+            await settle();
+            record(trial, !await pane.isVisible() && initial === await snapshot(resource));
+          } else if (trial === "shared-action") {
+            if (!shared) {
+              record(trial, await controls.count() === 0 ? true : null);
+              return;
+            }
+            if (!shared.name.trim() || await controls.count() !== 1 || !await controls.and(shared.command).isVisible()) return;
+            if (!await inside(pane, shared.command)
+              || !await shared.command.and(page.getByRole("button", { name: shared.name, exact: true })).isVisible()) {
+              record(trial, false);
+              return;
+            }
+            await delayed(shared.request, "fail", async ({ requests }) => {
+              await shared.command.click();
+              await settle();
+              if (!shared.confirmation) {
+                record(trial, requests.length === 1);
+                return;
+              }
+              const { dialog, cancel } = shared.confirmation;
+              if (!await inside(dialog, cancel) || requests.length) {
+                record(trial, false);
+                return;
+              }
+              await cancel.click();
+              await settle();
+              record(trial, !await dialog.isVisible() && requests.length === 0);
+            });
+          } else {
+            let observed = false;
+            await delayed(request, { json: response }, async ({ requests, release }) => {
+              await run.click();
+              await settle();
+              if (requests.length !== 1 || await late.isVisible()) return;
+              if (trial !== "positive") {
+                await (trial === "after-switch" ? switchObject : close).click();
+                await settle();
+              }
+              release();
+              await settle();
+              if (trial === "positive") observed = await inside(pane, late);
+              else {
+                observed = true;
+                if (trial === "after-switch") {
+                  if (!await second.isVisible()) {
+                    record(trial, false);
+                    return;
+                  }
+                } else if (await pane.isVisible() || initial !== await snapshot(resource)) {
+                  record(trial, false);
+                  return;
+                }
+                if (!await pane.isVisible()) {
+                  await open.click();
+                  await settle();
+                }
+                record(trial, await pane.isVisible() && !await late.isVisible());
+              }
+            });
+            if (!observed) return;
+          }
+        }
+      }),
+    "guard-departure-with-unsaved-work": ({ reset, field, draft, parent, history, guard, save, reopen }) =>
+      journey("guard-departure-with-unsaved-work", field, async record => {
+        for (const exit of ["parent", "history"] as const) {
+          const destination = exit === "parent" ? parent : history;
+          for (const choice of ["keep", "discard", "save"] as const) {
+            const key = `${exit}-${choice}` as const;
+            await reset();
+            const origin = page.url();
+            if (origin === destination.url || await guard.dialog.isVisible()) return;
+            const original = await field.inputValue();
+            if (!await edit(field, draft)) return;
+            if (exit === "parent") await parent.link.click();
+            else await page.goBack();
+            await settle();
+            if (!await guard.dialog.isVisible() || await at(destination) || !await inside(guard.dialog, guard.keep)
+              || !await inside(guard.dialog, guard.discard)) {
+              record(key, false);
+              return;
+            }
+            if (choice === "keep") {
+              await guard.keep.click();
+              await settle();
+              record(key, page.url() === origin && !await guard.dialog.isVisible() && await field.isVisible()
+                && await field.inputValue() === draft);
+              continue;
+            }
+            if (choice === "save") {
+              if (!save) {
+                // A two-choice guard with no third command has no save branch.
+                const buttons = guard.dialog.getByRole("button");
+                record(key, await buttons.count() === 2 && await buttons.and(guard.keep).count() === 1
+                  && await buttons.and(guard.discard).count() === 1 && !await guard.dialog.getByRole("link").count() ? true : null);
+                await guard.keep.click();
+                await settle();
+                continue;
+              }
+              if (!await inside(guard.dialog, save.button)) {
+                record(key, false);
+                return;
+              }
+              let writes = 0;
+              let release!: () => void;
+              const held = new Promise<void>(resolve => { release = resolve; });
+              const intercept = async (route: import("@playwright/test").Route) => {
+                if (!["POST", "PATCH", "PUT"].includes(route.request().method())) return route.fallback();
+                writes++;
+                await held;
+                await route.fulfill({ json: save.response });
+              };
+              await page.route(save.request, intercept);
+              try {
+                await save.button.click();
+                await settle();
+                if (writes !== 1 || page.url() !== origin || await at(destination)) {
+                  record(key, false);
+                  return;
+                }
+                release();
+                await settle();
+                if (writes !== 1) {
+                  record(key, false);
+                  return;
+                }
+              } finally {
+                release();
+                await page.unroute(save.request, intercept);
+              }
+            } else {
+              await guard.discard.click();
+              await settle();
+            }
+            if (!await at(destination) || await guard.dialog.isVisible()) {
+              record(key, false);
+              return;
+            }
+            await reopen.click();
+            await settle();
+            record(key, page.url() === origin && await field.isVisible() && await field.inputValue() === (choice === "save" ? draft : original));
+          }
+        }
+      }),
+    "section-link-and-history": ({ first, second, object, parent }) => journey("section-link-and-history", first.link, async record => {
+      const matches = async (destination: Section & Destination) => await at(destination) && await object.isVisible()
+        && await destination.link.isVisible() && ["true", "page", "location"].includes(await destination.link.getAttribute("aria-current") ?? "");
+      if (first.url === second.url || new URL(first.url).origin !== new URL(second.url).origin) return;
+      await page.goto(first.url);
+      await settle();
+      record("direct", await matches(first));
+      await page.reload();
+      await settle();
+      record("reload", await matches(first));
+      await second.link.click();
+      await settle();
+      record("switch", await matches(second));
+      if (page.url() !== second.url) return;
+      await page.goBack();
+      await settle();
+      record("back", await matches(first));
+      await page.goForward();
+      await settle();
+      record("forward", await matches(second));
+      await page.goto(first.url);
+      await settle();
+      if (!await matches(first)) return;
+      await parent.link.click();
+      await settle();
+      record("parent", await at(parent));
+    }),
+    "retain-drafts-when-switching": ({ field, draft, object, away, back, guard }) =>
+      journey("retain-drafts-when-switching", field, async record => {
+        if (!await object.isVisible() || !await back.heading.isVisible() || await away.heading.isVisible()) return;
+        if (!await edit(field, draft)) return;
+        record("edited", true);
+        const url = page.url();
+        await away.link.click();
+        await settle();
+        if (guard) {
+          if (!await guard.dialog.isVisible() || !await inside(guard.dialog, guard.keep) || page.url() !== url || await away.heading.isVisible()) {
+            record("protected", false);
+            return;
+          }
+          await guard.keep.click();
+        } else {
+          if (!await away.heading.isVisible() || !await object.isVisible() || await back.heading.isVisible()) {
+            record("protected", false);
+            return;
+          }
+          await back.link.click();
+        }
+        await settle();
+        record("protected", await object.isVisible() && await back.heading.isVisible() && !await away.heading.isVisible()
+          && (!guard || !await guard.dialog.isVisible()) && await field.isVisible() && await field.inputValue() === draft);
+      }),
+    "restore-directory-context": ({ launcher, object, back, signals, scroller }) =>
+      journey("restore-directory-context", launcher, async record => {
+        const initial = await snapshot(signals);
+        if (signals.length < 2 || !initial || !await scroller.isVisible() || await object.isVisible()) return;
+        const offset = () => scroller.evaluate(el => el.scrollTop);
+        const top = await offset();
+        await launcher.click();
+        await settle();
+        const opened = await object.isVisible();
+        record("opened", opened);
+        if (!opened) return;
+        await back.click();
+        await settle();
+        record("restored", !await object.isVisible() && await launcher.isVisible() && await scroller.isVisible()
+          && Math.abs(await offset() - top) <= 1 && await snapshot(signals) === initial);
+      }),
+    "preview-returns-context": ({ launcher, pane, entry, close, selection, draft }) =>
+      journey("preview-returns-context", launcher, async record => {
+        const initial = await snapshot([selection, draft]);
+        if (!initial || await pane.isVisible() || !await tabTo(launcher)) return;
+        await page.keyboard.press("Enter");
+        await settle();
+        record("entered", await pane.isVisible() && await inside(pane, entry) && await measureState(entry, "focused"));
+        if (!await inside(pane, close)) {
+          record("returned", false);
+          return;
+        }
+        await close.click();
+        await settle();
+        record("returned", !await pane.isVisible() && await measureState(launcher, "focused"));
+        record("retained", await snapshot([selection, draft]) === initial);
+      }),
+    "preview-stale-output": ({ input, changed, run, previous, next, region, notice }) =>
+      journey("preview-stale-output", input, async record => {
+        if (!changed || !await input.inputValue() || await input.inputValue() === changed || await previous.isVisible() || await next.isVisible()) return;
+        await run.click();
+        await settle();
+        record("initial", await inside(region, previous) && !await notice.isVisible());
+        if (!await previous.isVisible()) return;
+        if (!await edit(input, changed) || !await previous.isVisible()) return;
+        record("stale", await inside(region, previous) && await inside(region, notice) && !await next.isVisible());
+        await run.click();
+        await settle();
+        record("current", await inside(region, next) && !await previous.isVisible() && !await notice.isVisible()
+          && await input.inputValue() === changed);
+      }),
+    "preserve-work": ({ toggle, settings, signals }) => journey("preserve-work", toggle, async record => {
+      const initial = await snapshot(Object.values(signals));
+      if (!initial || await settings.isVisible() || !await tabTo(toggle)) return;
+      for (const expanded of [true, false]) {
+        await page.keyboard.press("Enter");
+        await settle();
+        record(expanded ? "expanded" : "collapsed", await settings.isVisible() === expanded
+          && await toggle.getAttribute("aria-expanded") === String(expanded)
+          && await snapshot(Object.values(signals)) === initial && await measureState(toggle, "focused"));
+        if (!await measureState(toggle, "focused")) return;
+      }
+    }),
+    "companion-context": ({ open, primary, companion, back, object, signals }) =>
+      journey("companion-context", open, async record => {
+        const initial = await snapshot(signals);
+        if (!initial || !await object.isVisible() || !await primary.isVisible() || await companion.isVisible()) return;
+        await open.click();
+        await settle();
+        record("opened", await object.isVisible() && await companion.isVisible() && await inside(companion, back)
+          && (!await primary.isVisible() || await snapshot(signals) === initial));
+        if (!await inside(companion, back)) return;
+        await back.click();
+        await settle();
+        record("returned", await primary.isVisible() && await object.isVisible() && await snapshot(signals) === initial
+          && !await companion.isVisible());
+      }),
     async "return-preserves-context"({ launcher, detail, dismiss, signals, scroller }) {
       const offset = () => scroller.evaluate(node => node.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
       const read = async () => {

@@ -168,6 +168,17 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "facts-match-object": "Previous object facts remained while loading or after failure.",
+  "preview-recovery": "Preview progress, failure or recovery escaped the pane or retried the wrong operation.",
+  "preview-isolation": "Closing or switching previews changed the underlying record or showed results from the previous resource.",
+  "section-link-and-history": "Direct entry, reload, section history or the parent breadcrumb led to the wrong place.",
+  "retain-drafts-when-switching": "Changing sections lost a draft without a decision.",
+  "guard-departure-with-unsaved-work": "An exit lost edits, discarded the wrong state or continued before save confirmation.",
+  "restore-directory-context": "The directory lost its previous controls, results or scroll position.",
+  "preview-returns-context": "Preview lost focus, the selection or unsaved input.",
+  "preview-stale-output": "The notice failed to track the inputs used by the displayed output.",
+  "preserve-work": "Changing display mode lost focus, expanded state or working context.",
+  "companion-context": "Related evidence lost the object, context or return path.",
   "named-facts": "The facts region lacks its expected accessible name or the page has multiple main landmarks.",
   "keyboard-section-navigation": "Keyboard navigation lost focus or did not identify and display the chosen section.",
   "return-preserves-context": "The detail did not open and close with the original values and scroll position intact.",
