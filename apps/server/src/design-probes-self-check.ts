@@ -275,6 +275,22 @@ try {
   await workbookHost.locator("[data-acorn-tabs-list]").evaluate(el => (el as HTMLElement).style.margin = "8px");
   await check("artifact-controls", sidebar, "pass");
 
+  await workbookHost.evaluate(el => {
+    el.innerHTML = '<div data-acorn-workbook-editor><input aria-label="Formula bar" value="EastWest"></div>' +
+      '<div data-acorn-workbook-cell><span data-acorn-workbook-cell-text>East\nWest</span>' +
+      '<div data-acorn-cell-entry><input value="EastWest"></div></div>';
+  });
+  await check("artifact-controls", sidebar, "fail");
+  await workbookHost.evaluate(el => {
+    for (const input of el.querySelectorAll("input")) {
+      const field = document.createElement("textarea");
+      field.value = "East\nWest";
+      field.style.height = "18px";
+      input.replaceWith(field);
+    }
+  });
+  await check("artifact-controls", sidebar, "pass");
+
   const expansion = { opener: find("expand"), surface: find("surface") };
   await page.setContent('<button id="expand" hidden onclick="this.nextElementSibling.hidden=false">Expand</button><div id="surface" hidden style="position:fixed;inset:0"></div>');
   await check("artifact-expansion", expansion, "fail");

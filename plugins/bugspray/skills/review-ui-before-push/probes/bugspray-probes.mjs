@@ -1483,6 +1483,16 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 if (await workbook.evaluateAll(readers => readers.some(reader => {
                     const box = reader.getBoundingClientRect();
                     const parent = reader.parentElement.getBoundingClientRect();
+                    const editing = reader.querySelector("[data-acorn-cell-entry]")?.closest("[data-acorn-workbook-cell]");
+                    if (editing) {
+                        const entry = editing.querySelector("[data-acorn-cell-entry] :is(input, textarea)");
+                        const bar = reader.querySelector("[data-acorn-workbook-editor] :is(input, textarea)");
+                        if (!entry || !bar || entry.value !== bar.value)
+                            return true;
+                        const text = editing.querySelector("[data-acorn-workbook-cell-text]")?.textContent;
+                        if (text && /[\r\n]/.test(text) && (entry.tagName !== "TEXTAREA" || bar.tagName !== "TEXTAREA"))
+                            return true;
+                    }
                     const grid = reader.querySelector("[data-acorn-workbook][data-interactive]");
                     const tabs = grid?.querySelector("[data-acorn-tabs-list]");
                     if (grid && tabs?.checkVisibility()) {
