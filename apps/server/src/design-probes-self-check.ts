@@ -518,6 +518,10 @@ try {
   await check("artifact-recovery", refresh, "pass");
   await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
   await check("artifact-recovery", refresh, "fail");
+  const errorCopy = failedRead.artifact.getByRole("alert");
+  await errorCopy.evaluate(el => { el.textContent = "Couldn’t load this change results."; });
+  await check("artifact-recovery", failedRead, "fail");
+  await errorCopy.evaluate(el => { el.textContent = "Couldn’t load this change summary."; });
   await check("artifact-recovery", failedRead, "pass");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
   await failedRead.artifact.locator("button").evaluate(el => el.remove());
