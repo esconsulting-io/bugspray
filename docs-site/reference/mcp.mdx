@@ -95,7 +95,36 @@ Before collecting evidence, read each probe, judge and agent rule against your d
 
 `collect` lists every observation, text ID and image ID to gather. A probe ID without a Bugspray helper is reported as `canonical: false`, and `review_ui` marks that rule unverified.
 
+### Compare layouts and states during review
+
+Use `collectReviewSeries` from the plugin probes module for one requirement at a time. Each frame can arrange a state, wait for its own visible marker and select a viewport. Use a clean baseline for independent trials. The helper restores viewport size. The caller restores application state.
+
+```js
+const frames = [
+  { id: "wide", label: "Desktop", viewport: { width: 1440, height: 900 } },
+  { id: "phone", label: "Phone", viewport: { width: 390, height: 844 } }
+].map(frame => ({ ...frame, ready: form, targets: {
+  first: { locator: firstField, owner: form },
+  second: { locator: nextField, owner: form },
+  save: { locator: submit, accessible: { role: "button", name: "Save" } }
+} }));
+const series = await collectReviewSeries(page, point.id, revision, frames);
+const comparisons = compareReviewSeries(series, frames.map(frame => ({
+  id: frame.id,
+  read: { frame: frame.id, target: "second", relativeTo: "first", geometry: "verticalGap" },
+  compare: "equals", expected: 16
+})));
+```
+
+Use a numeric minimum or maximum with `at-least` or `at-most`. To compare across frames, supply another reading as the expected value. Add a positive `factor` to compare ratios. A missing locator yields an unresolved comparison. An existing hidden node can establish a hidden state. A DOM containment check cannot prove which component authored a slot. Verify that in source.
+
+The local series omits input values. Visible text and screenshots require explicit opt-in on shareable fixtures. Set `screenshot: true` on at most four frames. Send only the resulting `screenshots` to the corresponding blueprint screenshot field. Keep measurements with the review notes. A comparison reports a single match, mismatch or unknown, never an overall rule verdict.
+
 ### Capture evidence with canonical probes
+
+Blueprint points can specify `appliesWhen` for `bulk-selection`, `remove-or-delete`, `deletion` or `independent-row-actions`. An editor can set the key through `edit_blueprint`, or clear it with null. Send the corresponding `capabilities` with `check_blueprint`. A read-only directory might supply `[{ "id": "deletion", "supported": false, "rendered": false, "basis": "The directory contract allows browsing only." }]`. Confirm both workflow scope and the rendered state for the relevant role. Unknown or conflicting scope remains unverified. A missing expected control fails. A confirmed exclusion stays separate from passes and is retained for rechecks.
+
+When the selected probe has `primary` and `supplement` targets, pass both target objects and a `reset` callback to its single `run` call. The callback restores the original subject between trials. The two methods share one checklist point. Submit every resulting observation under that point, including the original method’s observations. Each part contributes to the supported version. Never copy observations from a standalone run into a combined check.
 
 For probe rules, run Bugspray's canonical probe helpers. They ship inside the `review-ui-before-push` skill as a dependency-free module, `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs` (with `bugspray-probes.d.mts`), that takes your own Playwright `Page` and locators, so it works from any repository with `@playwright/test`. It is generated from [the server source](https://github.com/esconsulting-io/bugspray/blob/main/apps/server/src/ui-review-probes.ts) by `pnpm build:plugin-probes`, and `pnpm test:ui-review` fails if the committed copy drifts, so the helper you run is the one `review_ui` verifies against. You supply locators, and the helper performs the action, waits 1.5 seconds and measures. It stamps each observation with the probe ID, the helper version and method facts, such as whether the click landed outside any link or control, or whether Tab reached the target. `review_ui` accepts only stamped observations from the supported helper version for canonical-probe rules. Hand-written observations, or a manifest expectation that differs from the helper's, are unverified. Stamping keeps the measurement method uniform; it is not a signature against deliberate forgery.
 
@@ -103,6 +132,31 @@ For probe rules, run Bugspray's canonical probe helpers. They ship inside the `r
 | --- | --- | --- |
 | `row-opens-record` | `cell`, `destination`, optional `keyboardTarget`, `cellControl`, `reset` | `record-detail`, `record-detail-via-keyboard`, `record-detail-from-cell-control` (must stay closed) |
 | `keyboard-opens-record` | `keyboardTarget`, `destination` | `record-detail-via-keyboard` |
+| `dismissal-focus-paths` | Reset each open surface with a removed trigger or external focus target. Supply a retained heading and outside control. | Focus after Escape on both paths |
+| `validation-order` | Submit and initially mounted but collapsed field and correction | Both visible at first focus and after settling |
+| `regional-overflow` | Workspace, width, allowed local scroll owners and long values expected to wrap | Overflow containment and wrapping |
+| `independent-cell-effect` | Independent control, previously absent effect and all potential record destinations | Local effect and no navigation |
+| `draft-exit-decisions` | Disposable editor reset, draft, supported exits, guard controls and reopening trigger | Keep and discard on every declared path |
+| `scoped-read-retry` | Load, request, scoped error, retry, successful empty fixture, retained identities, navigation and unrelated request patterns | Failure, scope, request equality and valid empty result |
+| `restored-result-set` | Nonempty query, final filter, result items, ID attribute and complete expected ID set in an unpaginated fixture | Query and exact restored membership |
+| `confirmation-decline` | Disposable target, decision and decline, retained signals and reversible draft removal | Decline retains the target and reversible removal skips confirmation |
+| `dialog-controls` | Clean dialog reset, header, named icon-only Close and applicable task footer | Placement and dismissal using Escape and Close |
+| `panel-commit-result` | Dialog commit, record-specific panel and row, both new states, query and scrolled list | Closure, updated state and retained context |
+| `confirmation-content` | Trigger, dialog, expected heading and consequence, footer and named choices | Decision content and both footer actions |
+| `section-link-and-history` | Two distinct section URLs with links and headings, object identity and parent breadcrumb destination | Direct entry, reload, switch, Back, Forward and parent |
+| `retain-drafts-when-switching` | An editable field, distinct draft, object identity, both sections and optional Keep editing guard | Edit and retention or protection |
+| `guard-departure-with-unsaved-work` | Reset a disposable editor with a prior history entry. Supply parent and history destinations, decision controls and reopening action. Supply Save with its write pattern and confirmed response, or null for a two-button guard. | Keep, discard and save policy on both exit paths |
+| `restore-directory-context` | Record launcher, object, back, signals for filter or sort and results, scroll owner | Open and restored directory |
+| `preview-returns-context` | Launcher, pane, initial focus target, dismissal, selection and unsaved input | Keyboard entry, focus return and restored input |
+| `preview-stale-output` | Initial query, changed query, Run, both results, output region and earlier-input notice | Initial, stale and current output |
+| `preview-recovery` | Closed preview reset, launch and run controls. Each phase needs a request pattern, progress, error, named retry, empty state and valid empty response. | Progress, error and matching retry for both phases |
+| `preview-isolation` | Disposable reset, pane controls, resource signals, second object, delayed request and output, shared actions and confirmation policy | No mutation, late result after switch and close, shared action policy |
+| `facts-match-object` | Switch, old facts, loading, error and new read pattern | Previous facts absent during delay and failure |
+| `preserve-work` | Collapsed toggle, settings and visible signals for object, position, preferences and running status | Context, focus and expanded state in both directions |
+| `companion-context` | Primary and companion panes, open and return actions, identity and working signals | Context on open and return |
+| `keyboard-section-navigation` | Inactive `link`, destination `heading` inside object-specific `content` | `heading`, `current`, `usable-focus` |
+| `named-facts` | Visible `facts` region and expected accessible `name` | `named-region`, `extra-main` |
+| `settings-action-gap` | Nearest `field` and standalone `action` in one section. Run each action separately, including disabled actions. Check group ownership independently. | `desktop-crowded` and `phone-crowded` against the resolved small token at 1440 and 390 CSS px |
 | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` | `confirm-dialog`, `target-record` (still present) |
 | `dialog-restores-focus` / `dismiss-returns-focus` | `launcher`, `dialog`, `dismiss` (a locator or `"Escape"`) | `dialog` (closed), `launcher` (focused) / `launcher` only |
 | `redundant-dismissal-controls` | `surface`, `close`, `actions`, `effects`, `reset` | `duplicate-dismissal` (absent) |
@@ -155,6 +209,20 @@ await capture.readCopy("editor-status", "Editor › Save status",
 
 Before calling Clef, `review_ui` checks that each example has every `requiredText` ID, every `requiredStates` entry with a measured value, and every `requiredImages` ID. A missing piece makes that example `unverified` with `unverifiedBecause: "missing_evidence"`, a `missing` list (`save`, `save:disabled`) and a reason naming what to collect, and Clef is not called for it.
 
+When a rule requires `column-header`, pass one loaded table or grid and supply the other text and action locators for the same example. The helper reads every visible column header in order and excludes body cells.
+
+```ts
+await capture.readTableCopy("reports", "Saved reports", page.getByRole("table", { name: "Saved reports" }),
+  { "page-title": page.getByRole("heading", { level: 1 }) });
+```
+
+When a rule requires `chart-context` and `chart-and-heading`, select the smallest shareable panel containing the chart and its title. The helper records the visible text and a PNG of that panel. Images apply to the whole bundle, so submit each chart separately.
+
+```ts
+const chartCapture = createUiReviewCapture(page, "/telemetry", "detail");
+await chartCapture.readChart("pressure", "Pressure chart", page.getByRole("figure", { name: "Pressure" }));
+```
+
 `apps/server/src/ui-review-feedback-self-check.ts` runs this on a fixture screen with examples designers would pass, obvious copy problems, and an ambiguous label, and checks the rendered feedback word for word.
 
 `apps/server/src/ui-review-e2e-self-check.ts` runs this whole sequence on a fixture screen whose Delete skips confirmation: describe the change in a scratch git repository, select through the MCP handler, run the plugin probes, collect text, and review with a stubbed Clef.
@@ -163,7 +231,7 @@ Before calling Clef, `review_ui` checks that each example has every `requiredTex
 
 `review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Two optional inputs carry what the agent did itself, and each becomes a verdict marked `reportedBy: "agent"`:
 
-- `lint`: `[{ tool, failingRules }]`, the linter rule names each run reported, or an empty list when it was clean. The lint rules that tool covers pass or fail. A tool left out keeps its rules delegated, and an `upgrade_required` rule stays unverified.
+- `lint`: `[{ tool, checkedRules, failingRules }]`. Supply exact names verified active on the applicable paths that ran and exact names reporting violations. A violation fails its rule. A clean result passes only when all component checks are covered. Missing coverage stays unverified, including clean reports from older clients. A tool left out keeps its rules delegated, and an `upgrade_required` rule stays unverified.
 - `dismissed`: `[{ ruleId, ruleSet?, reason }]` for probe, judge and agent rules the change cannot affect. Each is recorded `not_applicable` with the reason and is not evaluated. A lint rule cannot be dismissed: the linter decides. A dismissal that names no selected rule comes back as a notice.
 
 Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:
@@ -350,7 +418,7 @@ Each checklist point is graded by its `method`:
 - `screenshot`: Clef judges the desktop screenshots (those wider than 480; all of them if none are).
 - `phone`: Clef judges only the screenshots whose `viewport.width` is at most 480. With none, the point is `unverified`. With `widths: "desktop"`, the point is `out-of-scope` instead and never reaches Clef; a phone-size screenshot sent anyway is ignored for it, and its `reason` says so.
 - `wording`: Clef judges the submitted `text` with the screenshots. With no `text`, the point is `unverified`.
-- `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. Only checklist points Bugspray maps to a probe can pass or fail: `open-with-keyboard` (`keyboard-opens-record`), `focus-returns-to-list` (`dismiss-returns-focus`), `popup-focus-returns` (`dialog-restores-focus`), `whole-row-opens` (`row-opens-record`), `delete-confirms` (`destructive-opens-confirmation`), `load-error` (`failed-load-shows-error`), `no-overflow` (`no-horizontal-overflow`) and `next-disabled` (`disabled-when-unavailable`). Other interaction points are `unverified`.
+- `interaction`: graded only from observations recorded by a [canonical probe helper](#capture-evidence-with-canonical-probes) and verified exactly as `review_ui` verifies them (stamp, helper version, required facts, baseline, end state). `probe.id` is the helper's observation ID, `<probe>.<observation>` such as `dialog-restores-focus.launcher`; a probe with one observation may use the bare probe ID. Every observation of the probe must be sent. The published checklist point selects the helper through its `probe` field. A matching point ID alone cannot bind a helper. Missing bindings and unsupported versions stay `unverified`.
 
 Clef decisions below Bugspray's confidence threshold (0.17), Clef's "can't tell" answer, and checks Bugspray could not run (for example, no Workers AI binding on a local Node server) are `unverified`. An agent's own claims never pass a point.
 

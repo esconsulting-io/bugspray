@@ -7,7 +7,427 @@
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
-export const canonicalProbes = {
+function completedSteps(...steps) {
+    return steps.map(observation => ({ observation, state: "present", before: false, after: true }));
+}
+const individualProbes = {
+    "secondary-settings": {
+        version: 1,
+        targets: {
+            toggle: "The same disclosure in both states.",
+            settings: "Secondary controls revealed by the disclosure.",
+            primary: "Frequent actions visible in both modes.",
+            position: "Visible selection or position."
+        },
+        expect: completedSteps("initial", "expanded", "collapsed")
+    },
+    "submission-recovery": {
+        version: 1,
+        targets: {
+            submit: "Submit on a disposable fixture.",
+            write: "Isolated submission endpoint to intercept with 503.",
+            region: "Affected task region.",
+            notice: "Specific explanation for the uncertain outcome.",
+            check: "Check the saved state.",
+            read: "Expected scoped verification request.",
+            response: "Fixture for the verification response.",
+            result: "Visible verification result for the submitted object.",
+            signals: "Retained selection or input values."
+        },
+        expect: completedSteps("explained", "verified", "no-repeat")
+    },
+    "pointer-opens-record": {
+        version: 1,
+        targets: {
+            cell: "Noninteractive cell in the record row.",
+            destination: "Heading unique to the expected record."
+        },
+        expect: completedSteps("opened")
+    },
+    "cancel-deletion": {
+        version: 1,
+        targets: {
+            trigger: "Delete action on disposable data.",
+            record: "Record identifier visible behind confirmation.",
+            dialog: "Confirmation for this item.",
+            cancel: "Cancel button inside the confirmation."
+        },
+        expect: completedSteps("pending", "retained")
+    },
+    "dismissal-focus-paths": {
+        version: 1,
+        targets: {
+            reset: "Open the surface with a removed opener or a usable outside focus target.",
+            surface: "Open surface.",
+            heading: "Retained heading when the opener disappears.",
+            outside: "Focusable workspace control outside the surface."
+        },
+        expect: [
+            { observation: "fallback", state: "present", before: false, after: true },
+            { observation: "outside", state: "present", before: false, after: true }
+        ]
+    },
+    "validation-order": {
+        version: 1,
+        targets: {
+            submit: "Submit invalid form.",
+            field: "Initially collapsed field.",
+            error: "Associated correction message."
+        },
+        expect: [
+            { observation: "revealed", state: "present", before: false, after: true },
+            { observation: "before-focus", state: "present", before: false, after: true }
+        ]
+    },
+    "regional-overflow": {
+        version: 1,
+        targets: {
+            workspace: "Workspace or panel containing the regions.",
+            allowed: "Permitted horizontal scroll owners within this workspace.",
+            wrap: "Long values that must actually wrap, or an empty array.",
+            width: "Narrow viewport width."
+        },
+        expect: [
+            { observation: "contained", state: "present", before: false, after: true },
+            { observation: "wrapped", state: "present", before: false, after: true }
+        ]
+    },
+    "independent-cell-effect": {
+        version: 1,
+        targets: {
+            control: "Independent control within a cell.",
+            effect: "Visible result specific to this control, initially absent.",
+            destinations: "All record destinations or details, initially closed."
+        },
+        expect: [
+            { observation: "effect", state: "present", before: false, after: true },
+            { observation: "stationary", state: "present", before: false, after: true }
+        ]
+    },
+    "draft-exit-decisions": {
+        version: 1,
+        targets: {
+            reset: "Open a clean disposable editor for each exit.",
+            field: "Editable field.",
+            draft: "Disposable replacement text.",
+            exits: "All supported dismissal, navigation or selection controls and Escape as applicable.",
+            guard: "Decision, Keep editing and Discard controls.",
+            reopen: "Reopen the same record after discarding."
+        },
+        expect: [
+            { observation: "protected", state: "present", before: false, after: true },
+            { observation: "kept", state: "present", before: false, after: true },
+            { observation: "discarded", state: "present", before: false, after: true }
+        ]
+    },
+    "scoped-read-retry": {
+        version: 1,
+        targets: {
+            load: "Load the read under test.",
+            request: "Exact request pattern to fail once.",
+            region: "Owner of this read.",
+            errors: "All error messages for the operation.",
+            retry: "Retry action in this region.",
+            empty: "Successful empty result in the region.",
+            response: "Successful empty response for this operation.",
+            retained: "Stable report or tab identities that must remain visible.",
+            navigation: "Unaffected navigation controls that must remain reachable.",
+            unrelated: "Other request patterns that must not repeat on retry."
+        },
+        expect: [
+            { observation: "failed", state: "present", before: false, after: true },
+            { observation: "scoped", state: "present", before: false, after: true },
+            { observation: "retried", state: "present", before: false, after: true },
+            { observation: "empty", state: "present", before: false, after: true }
+        ]
+    },
+    "restored-result-set": {
+        version: 1,
+        targets: {
+            search: "Search input.",
+            remove: "Last filter removal control.",
+            records: "All rendered result items in this controlled, unpaginated example.",
+            attribute: "Attribute containing stable record IDs.",
+            expected: "Complete expected unique IDs."
+        },
+        expect: [
+            { observation: "query", state: "present", before: false, after: true },
+            { observation: "results", state: "present", before: false, after: true }
+        ]
+    },
+    "confirmation-decline": {
+        version: 1,
+        targets: {
+            trigger: "Disposable destructive command.",
+            dialog: "Decision dialog.",
+            decline: "Safe choice inside the dialog.",
+            signals: "Target and retained draft signals.",
+            reversible: "Reversible draft removal action, row and possible confirmation."
+        },
+        expect: [
+            { observation: "declined", state: "present", before: false, after: true },
+            { observation: "reversible", state: "present", before: false, after: true }
+        ]
+    },
+    "dialog-controls": {
+        version: 1,
+        targets: {
+            reset: "Open the same clean ordinary dialog.",
+            dialog: "Dialog container.",
+            header: "Dialog header.",
+            close: "Icon-only Close button.",
+            name: "Expected accessible name.",
+            icon: "Close icon inside the button.",
+            footer: "Native footer when the dialog has a task.",
+            commit: "Task action in the footer, when applicable."
+        },
+        expect: [
+            { observation: "header", state: "present", before: false, after: true },
+            { observation: "footer", state: "present", before: false, after: true },
+            { observation: "escape", state: "present", before: false, after: true },
+            { observation: "closed", state: "present", before: false, after: true }
+        ]
+    },
+    "panel-commit-result": {
+        version: 1,
+        targets: {
+            dialog: "Open action dialog.",
+            commit: "Action completing the operation.",
+            panel: "Panel specific to the open record.",
+            row: "Row specific to the same record.",
+            panelState: "Expected new status in the panel.",
+            rowState: "Expected new status on the row.",
+            search: "Retained list query.",
+            scroller: "List scroll owner."
+        },
+        expect: [
+            { observation: "closed", state: "present", before: false, after: true },
+            { observation: "updated", state: "present", before: false, after: true },
+            { observation: "context", state: "present", before: false, after: true }
+        ]
+    },
+    "confirmation-content": {
+        version: 1,
+        targets: {
+            trigger: "Action opening the decision.",
+            dialog: "Confirmation dialog.",
+            heading: "Heading with expected action and item.",
+            consequence: "Visible consequence matching the operation.",
+            footer: "Decision footer.",
+            confirm: "Expected accessible name of the committing button.",
+            safe: "Expected accessible name of the safe choice."
+        },
+        expect: [
+            { observation: "decision", state: "present", before: false, after: true },
+            { observation: "choices", state: "present", before: false, after: true }
+        ]
+    },
+    "facts-match-object": {
+        version: 1,
+        targets: {
+            switchObject: "Open another object from an already loaded one.",
+            previous: "Visible facts specific to the original object.",
+            loading: "Pending state of the new object.",
+            error: "Failed state of the new object.",
+            request: "New object read pattern to delay and fail."
+        },
+        expect: [
+            { observation: "pending", state: "present", before: false, after: true },
+            { observation: "failed", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-recovery": {
+        version: 1,
+        targets: {
+            reset: "Restore the closed preview before each trial.",
+            open: "Preview launcher.",
+            pane: "Preview region.",
+            run: "Run action within the ready pane.",
+            load: "Load request pattern, progress, error, named retry, empty result and empty response.",
+            execute: "Run request pattern, progress, error, named retry, empty result and empty response."
+        },
+        expect: [
+            { observation: "load-progress", state: "present", before: false, after: true },
+            { observation: "load-error", state: "present", before: false, after: true },
+            { observation: "load-retry", state: "present", before: false, after: true },
+            { observation: "run-progress", state: "present", before: false, after: true },
+            { observation: "run-error", state: "present", before: false, after: true },
+            { observation: "run-retry", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-isolation": {
+        version: 1,
+        targets: {
+            reset: "Arrange the first resource with preview closed.",
+            open: "Open the preview.",
+            pane: "Preview container.",
+            close: "Close preview.",
+            run: "Start a disposable preview trial.",
+            resource: "Authoritative resource signals including its revision.",
+            switchObject: "Switch to another resource.",
+            second: "Second resource identity.",
+            late: "Output unique to the delayed run.",
+            request: "Request to delay.",
+            response: "Response containing that unique output.",
+            shared: "If preview can change shared data, the named command, expected name and confirmation or immediate policy. Otherwise null.",
+            controls: "All shared mutation controls, including disabled actions."
+        },
+        expect: [
+            { observation: "unchanged", state: "present", before: false, after: true },
+            { observation: "after-switch", state: "present", before: false, after: true },
+            { observation: "after-close", state: "present", before: false, after: true },
+            { observation: "shared-action", state: "present", before: false, after: true }
+        ]
+    },
+    "section-link-and-history": {
+        version: 1,
+        targets: {
+            first: "Direct section URL, link and heading.",
+            second: "Another section URL, link and heading on the same object.",
+            object: "Visible identity specific to the intended object.",
+            parent: "Breadcrumb link, expected parent URL and destination heading."
+        },
+        expect: [
+            { observation: "direct", state: "present", before: false, after: true },
+            { observation: "reload", state: "present", before: false, after: true },
+            { observation: "switch", state: "present", before: false, after: true },
+            { observation: "back", state: "present", before: false, after: true },
+            { observation: "forward", state: "present", before: false, after: true },
+            { observation: "parent", state: "present", before: false, after: true }
+        ]
+    },
+    "retain-drafts-when-switching": {
+        version: 1,
+        targets: {
+            field: "Visible editable text field.",
+            draft: "A distinct disposable edit.",
+            object: "Current object identity.",
+            away: "Link and heading of the second section.",
+            back: "Link and heading of the original section.",
+            guard: "When a switch risks losing work, the confirmation and Keep editing button."
+        },
+        expect: [
+            { observation: "edited", state: "present", before: false, after: true },
+            { observation: "protected", state: "present", before: false, after: true }
+        ]
+    },
+    "guard-departure-with-unsaved-work": {
+        version: 1,
+        targets: {
+            reset: "Arrange a disposable clean editor with its previous history entry before each trial.",
+            field: "Text field in the current editor.",
+            draft: "Disposable replacement value.",
+            parent: "Parent link and expected destination.",
+            history: "Expected destination of Back.",
+            guard: "Confirmation with Keep editing and Discard controls.",
+            save: "Save button, request pattern and confirmation response fixture, or null for a decision without Save.",
+            reopen: "Reopen the same record from the destination to verify the stored value."
+        },
+        expect: [
+            { observation: "parent-keep", state: "present", before: false, after: true },
+            { observation: "parent-discard", state: "present", before: false, after: true },
+            { observation: "parent-save", state: "present", before: false, after: true },
+            { observation: "history-keep", state: "present", before: false, after: true },
+            { observation: "history-discard", state: "present", before: false, after: true },
+            { observation: "history-save", state: "present", before: false, after: true }
+        ]
+    },
+    "restore-directory-context": {
+        version: 1,
+        targets: {
+            launcher: "Record in the arranged directory.",
+            object: "Expected object heading.",
+            back: "Return to the directory.",
+            signals: "Visible search or sort state and corresponding results.",
+            scroller: "Directory scroll owner."
+        },
+        expect: [
+            { observation: "opened", state: "present", before: false, after: true },
+            { observation: "restored", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-returns-context": {
+        version: 1,
+        targets: {
+            launcher: "Preview action.",
+            pane: "Preview container.",
+            entry: "Expected initial focus target inside the pane.",
+            close: "Visible Close or Back inside the pane.",
+            selection: "Selected record identity.",
+            draft: "Text field with unsaved input."
+        },
+        expect: [
+            { observation: "entered", state: "present", before: false, after: true },
+            { observation: "returned", state: "present", before: false, after: true },
+            { observation: "retained", state: "present", before: false, after: true }
+        ]
+    },
+    "preview-stale-output": {
+        version: 1,
+        targets: {
+            input: "Editable query field.",
+            changed: "Second query, distinct from the first.",
+            run: "Preview action.",
+            previous: "First query result.",
+            next: "Distinct second result.",
+            region: "Output region containing results and notice.",
+            notice: "Explicit earlier-input notice, located by its text."
+        },
+        expect: [
+            { observation: "initial", state: "present", before: false, after: true },
+            { observation: "stale", state: "present", before: false, after: true },
+            { observation: "current", state: "present", before: false, after: true }
+        ]
+    },
+    "preserve-work": {
+        version: 2,
+        targets: {
+            toggle: "Collapsed ActionBar disclosure.",
+            settings: "Settings region revealed in detailed mode.",
+            signals: "Object, position, preferences and running-state signals visible in both modes.",
+            advancing: "Set true for active numeric playback. Also run separately paused with a fixed position."
+        },
+        expect: [
+            { observation: "expanded", state: "present", before: false, after: true },
+            { observation: "collapsed", state: "present", before: false, after: true }
+        ]
+    },
+    "companion-context": {
+        version: 2,
+        targets: {
+            open: "Action opening related evidence.",
+            primary: "Primary pane.",
+            companion: "Evidence pane.",
+            back: "Return control inside the companion.",
+            object: "Object identifier visible in both contexts.",
+            signals: "Primary pane position, selection and settings to compare on return."
+        },
+        expect: [
+            { observation: "opened", state: "present", before: false, after: true },
+            { observation: "returned", state: "present", before: false, after: true }
+        ]
+    },
+    "named-facts": {
+        version: 1,
+        targets: { facts: "Visible facts region or group.", name: "Expected accessible name of the facts region." },
+        expect: [
+            { observation: "named-region", state: "present", before: false, after: true },
+            { observation: "extra-main", state: "present", before: false, after: false }
+        ]
+    },
+    "keyboard-section-navigation": {
+        version: 1,
+        targets: {
+            link: "A section link that is not current yet.",
+            heading: "The destination section heading, scoped to the expected object and section.",
+            content: "Content area of that same section."
+        },
+        expect: [
+            { observation: "heading", state: "visible", before: false, after: true },
+            { observation: "current", state: "present", before: false, after: true },
+            { observation: "usable-focus", state: "present", before: false, after: true }
+        ]
+    },
     "return-preserves-context": {
         version: 1,
         targets: {
@@ -301,6 +721,17 @@ export const canonicalProbes = {
         targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
         expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
     },
+    "settings-action-gap": {
+        version: 1,
+        targets: {
+            field: "Nearest visible field in the settings section, excluding integrated controls.",
+            action: "One standalone action in that section. Include disabled actions in separate runs."
+        },
+        expect: [
+            { observation: "desktop-crowded", state: "present", before: false, after: false },
+            { observation: "phone-crowded", state: "present", before: false, after: false }
+        ]
+    },
     "drawer-header-scroll-fade": {
         version: 2,
         targets: {
@@ -317,6 +748,40 @@ export const canonicalProbes = {
         targets: { control: "The control whose action becomes unavailable.", makeUnavailable: "An arrangement callback that puts the app in the unavailable state (no measurement)." },
         expect: [{ observation: "control-disabled", state: "disabled", before: false, after: true }]
     }
+};
+function pair(primary, supplement) {
+    const original = individualProbes[primary], extra = individualProbes[supplement];
+    const expect = [...original.expect, ...extra.expect];
+    if (new Set(expect.map(item => item.observation)).size !== expect.length || expect.length > 6) {
+        throw new Error(`Incompatible probe observations in ${primary} + ${supplement}`);
+    }
+    // Both methods contribute to the stamp. A revision of either invalidates old observations.
+    if (extra.version >= 1000)
+        throw new Error("Supplement version is outside the paired version range.");
+    return {
+        version: original.version * 1000 + extra.version,
+        primary, supplement,
+        targets: {
+            primary: `Targets for ${primary}: ${Object.keys(original.targets).join(", ")}.`,
+            reset: "Restore the same subject and starting state for the supplemental check.",
+            supplement: `Targets for ${supplement}: ${Object.keys(extra.targets).join(", ")}.`
+        },
+        expect
+    };
+}
+export const canonicalProbes = {
+    ...individualProbes,
+    "focus-on-dismissal": pair("dismiss-returns-focus", "dismissal-focus-paths"),
+    "invalid-field-focus-order": pair("invalid-field-revealed", "validation-order"),
+    "contained-horizontal-scroll": pair("no-horizontal-overflow", "regional-overflow"),
+    "row-and-cell-actions": pair("row-opens-record", "independent-cell-effect"),
+    "protected-draft-exits": pair("dismissal-guards-draft", "draft-exit-decisions"),
+    "read-error-and-retry": pair("failed-load-shows-error", "scoped-read-retry"),
+    "complete-filter-reset": pair("remove-last-filter", "restored-result-set"),
+    "destructive-and-reversible": pair("destructive-opens-confirmation", "confirmation-decline"),
+    "single-dialog-dismissal": pair("redundant-dismissal-controls", "dialog-controls"),
+    "commit-preserves-context": pair("return-preserves-context", "panel-commit-result"),
+    "named-confirmation": pair("destructive-opens-confirmation", "confirmation-content"),
 };
 export const isCanonicalProbe = (id) => Object.hasOwn(canonicalProbes, id);
 /** Observation IDs a canonical helper emits are namespaced by probe so several probes share one bundle. */
@@ -386,6 +851,39 @@ export function createUiReviewCapture(page, screen, scope) {
                 states.push({ id, state: "disabled", value: shown ? await measureState(locator, "disabled") : null, instance, location });
             }
         },
+        /** Supply one table or grid. Keep every visible column label in the same example as the surrounding copy. */
+        async readTableCopy(instance, location, table, parts = {}, actions = {}) {
+            if ("column-header" in parts || "column-header" in actions) {
+                throw new Error("readTableCopy collects column-header automatically. Omit it from parts and actions.");
+            }
+            if (await table.count() !== 1 || !await table.isVisible()) {
+                throw new Error("readTableCopy needs one visible table or grid.");
+            }
+            const headers = await table.getByRole("columnheader").all();
+            const labels = (await Promise.all(headers.map(readVisibleText))).filter(Boolean);
+            const value = labels.join(" | ");
+            if (!value)
+                throw new Error("No visible column headers found. Check the table locator and loaded state.");
+            if (value.length > 1000)
+                throw new Error("Column headers exceed 1000 characters. Review smaller groups separately.");
+            await this.readCopy(instance, location, parts, actions);
+            text.push({ id: "column-header", text: value, instance, location });
+        },
+        /** Judge images apply to the whole bundle. Capture each chart in a separate bundle. */
+        async readChart(instance, location, panel) {
+            if (images.some(item => item.id === "chart-and-heading") || text.some(item => item.id === "chart-context")) {
+                throw new Error("Use a separate capture for each chart. Images are shared across examples.");
+            }
+            const context = await readVisibleText(panel);
+            if (!context)
+                throw new Error("Select a visible panel containing both the chart and its heading.");
+            if (context.length > 1000)
+                throw new Error("Chart context exceeds 1000 characters. Select a smaller chart panel.");
+            await this.readImage("chart-and-heading", panel);
+            if (!images.some(item => item.id === "chart-and-heading"))
+                throw new Error("The chart disappeared before capture.");
+            text.push({ id: "chart-context", text: context, instance, location });
+        },
         /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
         async readImage(id, locator) {
             await captureViewport();
@@ -402,6 +900,166 @@ export function createUiReviewCapture(page, screen, scope) {
             return { screen, scope, viewport: viewport, observations: [...observations], text: [...text],
                 ...(states.length ? { states: [...states] } : {}), ...(images.length ? { images: [...images] } : {}) };
         }
+    };
+}
+/** Evaluate individual observations locally. Unknown data never counts as an observed difference. */
+export function compareReviewSeries(series, assertions) {
+    const read = (ref) => {
+        const targets = series.readings.find(item => item.id === ref.frame)?.targets;
+        if (!targets || !Object.hasOwn(targets, ref.target))
+            return undefined;
+        const value = targets[ref.target];
+        if ("relativeTo" in ref) {
+            if (!Object.hasOwn(targets, ref.relativeTo))
+                return undefined;
+            return reviewGeometry(targets[ref.relativeTo], value)?.[ref.geometry];
+        }
+        if (ref.property === "status")
+            return value.status === "missing" ? undefined : value.status;
+        if (value.status !== "visible")
+            return undefined;
+        const [key, property] = ref.property.split(".");
+        if (!Object.hasOwn(value, key))
+            return undefined;
+        if (key === "style" || key === "scroll" || key === "box") {
+            const group = value[key];
+            return Object.hasOwn(group, property) ? group[property] : undefined;
+        }
+        return value[key];
+    };
+    if (!assertions.length || assertions.some(item => !item.id.trim()) || new Set(assertions.map(item => item.id)).size !== assertions.length) {
+        throw new Error("Provide a unique ID for each comparison.");
+    }
+    return assertions.map(item => {
+        const actual = read(item.read);
+        let expected = typeof item.expected === "object" ? read(item.expected) : item.expected;
+        if (item.factor !== undefined) {
+            if (!Number.isFinite(item.factor) || item.factor <= 0)
+                throw new Error("Use a positive comparison factor.");
+            expected = typeof expected === "number" ? expected * item.factor : undefined;
+        }
+        let matches = null;
+        if (actual != null && expected != null && typeof actual === typeof expected) {
+            if (item.compare === "equals")
+                matches = actual === expected;
+            if (item.compare === "differs")
+                matches = actual !== expected;
+            if (typeof actual === "number" && typeof expected === "number") {
+                if (item.compare === "at-least")
+                    matches = actual >= expected;
+                if (item.compare === "at-most")
+                    matches = actual <= expected;
+            }
+        }
+        return { id: item.id, actual, expected, matches };
+    });
+}
+async function inspectReviewTarget(page, target) {
+    const { locator, accessible, owner } = target;
+    if (locator.page() !== page || owner && owner.page() !== page)
+        throw new Error("Review targets must use the capture page.");
+    const count = await locator.count();
+    if (count > 1)
+        throw new Error("Ambiguous review target. Scope each locator to a single subject.");
+    if (!count || !await locator.isVisible())
+        return { status: count ? "hidden" : "missing" };
+    const box = await locator.boundingBox();
+    if (!box)
+        throw new Error("Review target disappeared during measurement.");
+    const details = await locator.evaluate(node => {
+        const css = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        const x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+        const root = node.getRootNode();
+        const hit = root.elementFromPoint(x, y);
+        return {
+            tag: node.localName, slot: node.getAttribute("slot"),
+            focused: node.matches(":focus"), disabled: node.matches(":disabled,[aria-disabled=true]"),
+            expanded: node.getAttribute("aria-expanded"), current: node.getAttribute("aria-current"),
+            selected: node.getAttribute("aria-selected"), sort: node.getAttribute("aria-sort"),
+            scroll: { left: node.scrollLeft, top: node.scrollTop, width: node.scrollWidth, height: node.scrollHeight,
+                clientWidth: node.clientWidth, clientHeight: node.clientHeight },
+            centerHit: !!hit && node.contains(hit),
+            style: { display: css.display, position: css.position, direction: css.direction, flexDirection: css.flexDirection,
+                gap: css.gap, padding: css.padding, fontSize: css.fontSize, lineHeight: css.lineHeight, fontWeight: css.fontWeight,
+                color: css.color, background: css.backgroundColor, whiteSpace: css.whiteSpace, overflowX: css.overflowX,
+                overflowY: css.overflowY, textOverflow: css.textOverflow, borderWidth: css.borderWidth,
+                stroke: css.stroke, strokeDasharray: css.strokeDasharray, opacity: css.opacity }
+        };
+    });
+    if (accessible && !accessible.name.trim())
+        throw new Error("Supply the expected nonblank accessible name.");
+    const nameMatches = accessible ? await locator.and(page.getByRole(accessible.role, { name: accessible.name, exact: true })).count() === 1 : undefined;
+    const owned = owner ? await owner.count() === 1 && await owner.locator("*").and(locator).count() === 1 : undefined;
+    const copy = target.copy ? await readVisibleText(locator) : undefined;
+    if (copy && copy.length > 1000)
+        throw new Error("Select a smaller visible label for review.");
+    return { status: "visible", box, ...details, nameMatches, owned, copy };
+}
+/** Local evidence for one rule or checklist point. Measurements do not stamp an automatic verdict. */
+export async function collectReviewSeries(page, reference, revision, frames) {
+    if (!reference.trim() || !revision.trim() || !frames.length)
+        throw new Error("A reference, revision and at least one frame are required.");
+    if (new Set(frames.map(f => f.id)).size !== frames.length || frames.some(f => !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(f.id) || !f.label.trim() || f.label.length > 120 || !Object.keys(f.targets).length)) {
+        throw new Error("Use unique evidence IDs, short labels and scoped targets for every frame.");
+    }
+    if (frames.filter(frame => frame.screenshot).length > 4)
+        throw new Error("Capture at most four screenshots per blueprint check.");
+    const original = page.viewportSize();
+    if (!original && frames.some(f => f.viewport))
+        throw new Error("Resizing needs a Playwright viewport.");
+    const readings = [];
+    const screenshots = [];
+    try {
+        for (const frame of frames) {
+            if (frame.ready.page() !== page)
+                throw new Error("Readiness must be checked on the capture page.");
+            const size = frame.viewport ?? original;
+            if (size && (page.viewportSize()?.width !== size.width || page.viewportSize()?.height !== size.height))
+                await page.setViewportSize(size);
+            await frame.arrange?.();
+            await frame.ready.waitFor({ state: "visible", timeout: 5000 });
+            await page.evaluate(async () => {
+                await document.fonts.ready;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            });
+            const viewport = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+            if (size && (viewport.width !== size.width || viewport.height !== size.height))
+                throw new Error("Arrangement changed the requested viewport.");
+            const targets = Object.create(null);
+            for (const [key, target] of Object.entries(frame.targets))
+                targets[key] = await inspectReviewTarget(page, target);
+            if (frame.screenshot) {
+                const png = await page.screenshot({ type: "png", animations: "disabled" });
+                if (png.byteLength > MAX_IMAGE_BYTES)
+                    throw new Error("Screenshot exceeds 2 MiB. Use a smaller viewport.");
+                screenshots.push({ id: frame.id, label: frame.label, viewport, contentType: "image/png", base64: png.toString("base64") });
+            }
+            if (!await frame.ready.isVisible())
+                throw new Error("The requested state changed during capture.");
+            readings.push({ id: frame.id, label: frame.label, viewport, targets });
+        }
+    }
+    finally {
+        if (original && (page.viewportSize()?.width !== original.width || page.viewportSize()?.height !== original.height)) {
+            await page.setViewportSize(original);
+        }
+    }
+    return { reference, revision, readings, screenshots };
+}
+/** Signed gaps in CSS pixels. Negative values indicate overlap on that axis. */
+export function reviewGeometry(a, b) {
+    if (a.status !== "visible" || b.status !== "visible")
+        return null;
+    const left = a.box, right = b.box;
+    const dx = right.x - left.x, dy = right.y - left.y;
+    return {
+        horizontalGap: dx - left.width, verticalGap: dy - left.height,
+        topDelta: dy, bottomDelta: dy + right.height - left.height,
+        leftDelta: dx, rightDelta: dx + right.width - left.width,
+        heightDelta: right.height - left.height, widthDelta: right.width - left.width,
+        overlap: Math.min(left.x + left.width, right.x + right.width) > Math.max(left.x, right.x)
+            && Math.min(left.y + left.height, right.y + right.height) > Math.max(left.y, right.y)
     };
 }
 /**
@@ -535,19 +1193,23 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 (node.matches(":disabled,[aria-disabled=true]") && !clear(css.backgroundColor));
         });
     });
-    async function clickNoninteractive(cell) {
+    async function clickNoninteractive(cell, allowRow = false) {
         // Find a point in the cell whose hit target is not inside a link or control.
-        return cell.evaluate((element, selector) => {
+        return cell.evaluate((element, { selector, allowRow }) => {
             const box = element.getBoundingClientRect();
             const candidates = [[0.5, 0.5], [0.9, 0.5], [0.1, 0.5], [0.5, 0.85], [0.95, 0.15], [0.05, 0.85]];
             for (const [fx, fy] of candidates) {
                 const x = box.left + box.width * fx, y = box.top + box.height * fy;
                 const hit = document.elementFromPoint(x, y);
-                if (hit && element.contains(hit) && !hit.closest(selector))
+                if (!hit || !element.contains(hit))
+                    continue;
+                const control = hit.closest(selector);
+                if (!control || (allowRow && control.matches("tr,[role=row]") && control !== element)) {
                     return { x: x - box.left, y: y - box.top, interactive: false };
+                }
             }
             return { x: box.width / 2, y: box.height / 2, interactive: true };
-        }, INTERACTIVE);
+        }, { selector: INTERACTIVE, allowRow });
     }
     function inspectSkeleton(id, { artifact, shape }) {
         let mismatch = false;
@@ -703,7 +1365,782 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             probe: { id: "redundant-dismissal-controls", version: canonicalProbes["redundant-dismissal-controls"].version, facts: { comparedActions } }
         });
     }
+    // A compound journey starts with no completed assertions. An interrupted step
+    // leaves the remaining observations unknown, including on a repeated run.
+    async function journey(id, target, run) {
+        const definition = canonicalProbes[id];
+        const results = new Map();
+        let interrupted = false;
+        try {
+            await run((key, result) => results.set(key, result));
+        }
+        catch {
+            // Locator errors can contain private page content. Do not include it in evidence.
+            interrupted = true;
+        }
+        for (const { observation, state } of definition.expect) {
+            const after = results.get(observation) ?? null;
+            await capture.record({
+                id: probeObservationId(id, observation), target: describe(target), state,
+                action: `Verify ${id} / ${observation}`, before: after === null ? null : false, after,
+                probe: { id, version: definition.version, facts: { interrupted } }
+            });
+        }
+    }
+    const inside = (parent, child) => parent.locator("*").and(child).isVisible();
+    const at = async (destination) => page.url() === destination.url && await destination.heading.isVisible();
+    async function snapshot(signals) {
+        if (!signals.length || !(await Promise.all(signals.map(signal => signal.isVisible()))).every(Boolean))
+            return null;
+        const values = await Promise.all(signals.map(signal => signal.evaluate(el => {
+            if (el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type))
+                return el.checked;
+            if (el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)
+                return el.value;
+            return el.getAttribute("aria-valuenow") ?? el.getAttribute("aria-pressed") ?? el.getAttribute("aria-checked")
+                ?? el.getAttribute("aria-sort") ?? el.innerText?.trim();
+        })));
+        return values.every(value => value !== "" && value != null) ? JSON.stringify(values) : null;
+    }
+    async function edit(field, draft) {
+        if (!draft || !await field.isVisible() || await field.inputValue() === draft)
+            return false;
+        await field.fill(draft);
+        await settle();
+        return await field.inputValue() === draft;
+    }
+    // Hold the first response until the UI has been observed. Never send
+    // intercepted requests to the backing service or include payloads in evidence.
+    async function delayed(pattern, reply, run, retry) {
+        const requests = [];
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        const handler = async (route) => {
+            const request = route.request();
+            requests.push(JSON.stringify([request.method(), request.url(), request.postData()]));
+            const response = requests.length > 1 && retry ? retry : reply;
+            await held;
+            // Closing a pane may have already cancelled its request.
+            try {
+                if (response === "fail")
+                    await route.fulfill({ status: 503, json: {} });
+                else
+                    await route.fulfill(response);
+            }
+            catch (error) {
+                if (!request.failure())
+                    throw error;
+            }
+        };
+        await page.route(pattern, handler);
+        try {
+            await run({ requests, release });
+        }
+        finally {
+            release();
+            await page.unroute(pattern, handler);
+        }
+    }
     const helpers = {
+        "secondary-settings": ({ toggle, settings, primary, position }) => journey("secondary-settings", toggle, async (record) => {
+            if (!primary.length || !await toggle.isVisible())
+                return;
+            const available = async () => (await Promise.all([toggle, position, ...primary].map(item => item.isVisible()))).every(Boolean);
+            record("initial", !await settings.isVisible() && await available());
+            if (await settings.isVisible())
+                return;
+            for (const expanded of [true, false]) {
+                await toggle.click();
+                await settle();
+                record(expanded ? "expanded" : "collapsed", await settings.isVisible() === expanded && await available());
+            }
+        }),
+        "pointer-opens-record": ({ cell, destination }) => journey("pointer-opens-record", cell, async (record) => {
+            if (!await cell.isVisible() || await destination.isVisible())
+                return;
+            await cell.scrollIntoViewIfNeeded();
+            const hit = await clickNoninteractive(cell, true);
+            if (hit.interactive)
+                return;
+            await cell.click({ position: { x: hit.x, y: hit.y } });
+            await settle();
+            record("opened", await destination.isVisible());
+        }),
+        "cancel-deletion": ({ trigger, record: item, dialog, cancel }) => journey("cancel-deletion", trigger, async (record) => {
+            const initial = await snapshot([item]);
+            if (!initial || await dialog.isVisible())
+                return;
+            await trigger.click();
+            await settle();
+            record("pending", await inside(dialog, cancel) && await snapshot([item]) === initial);
+            if (!await inside(dialog, cancel))
+                return;
+            await cancel.click();
+            await settle();
+            record("retained", !await dialog.isVisible() && await snapshot([item]) === initial);
+        }),
+        "submission-recovery": ({ submit, write, region, notice, check, read, response, result, signals }) => journey("submission-recovery", submit, async (record) => {
+            const initial = await snapshot(signals);
+            if (!initial || await notice.isVisible() || await result.isVisible() || await check.isVisible())
+                return;
+            await delayed(write, "fail", async (writes) => {
+                writes.release();
+                await submit.click();
+                await settle();
+                if (!writes.requests.length || !/^(POST|PUT|PATCH)$/.test(JSON.parse(writes.requests[0])[0]))
+                    return;
+                record("explained", await inside(region, notice) && await inside(region, check) && await snapshot(signals) === initial);
+                if (!await inside(region, check) || await result.isVisible())
+                    return;
+                await delayed(read, { json: response }, async (reads) => {
+                    reads.release();
+                    await check.click();
+                    await settle();
+                    record("verified", reads.requests.length === 1 && JSON.parse(reads.requests[0])[0] === "GET"
+                        && await inside(region, result) && await snapshot(signals) === initial);
+                    record("no-repeat", writes.requests.length === 1);
+                });
+            });
+        }),
+        "scoped-read-retry": ({ load, request, region, errors, retry, empty, response, retained, navigation, unrelated }) => journey("scoped-read-retry", region, async (record) => {
+            const stable = async () => {
+                for (const target of retained)
+                    if (!await target.isVisible())
+                        return false;
+                for (const target of navigation) {
+                    if (!await target.isVisible() || !await target.isEnabled())
+                        return false;
+                    await target.click({ trial: true, timeout: 800 });
+                }
+                return true;
+            };
+            await delayed(request, "fail", async ({ requests, release }) => {
+                release();
+                await load();
+                await settle();
+                if (!requests.length)
+                    return;
+                record("failed", await errors.count() === 1 && await inside(region, errors) && !await empty.isVisible());
+                record("scoped", await inside(region, retry) && await stable());
+                if (requests.length !== 1 || !await retry.isVisible())
+                    return;
+                let other = 0;
+                const intercept = async (route) => { other++; await route.abort(); };
+                try {
+                    for (const pattern of unrelated)
+                        await page.route(pattern, intercept);
+                    await retry.click();
+                    await settle();
+                    const attempts = requests.slice();
+                    record("retried", other === 0 && attempts.length === 2 && attempts[0] === attempts[1]);
+                    record("empty", await inside(region, empty) && !await errors.first().isVisible() && !await retry.isVisible() && await stable());
+                }
+                finally {
+                    for (const pattern of unrelated)
+                        await page.unroute(pattern, intercept);
+                }
+            }, { json: response });
+        }),
+        "restored-result-set": ({ search, remove, records, attribute, expected }) => journey("restored-result-set", remove, async (record) => {
+            const query = await search.inputValue();
+            if (!query || !expected.length || expected.includes("") || new Set(expected).size !== expected.length
+                || await records.count() || !await remove.isVisible())
+                return;
+            await remove.click();
+            await settle();
+            record("query", !await remove.isVisible() && await search.inputValue() === query);
+            const actual = await records.evaluateAll((nodes, key) => nodes.filter(n => n.checkVisibility({ visibilityProperty: true })).map(n => n.getAttribute(key)), attribute);
+            record("results", actual.some(id => !id) ? null :
+                actual.length === expected.length && expected.every(id => actual.includes(id)));
+        }),
+        "confirmation-decline": ({ trigger, dialog, decline, signals, reversible }) => journey("confirmation-decline", trigger, async (record) => {
+            const original = await snapshot(signals);
+            if (!original || await dialog.isVisible())
+                return;
+            await trigger.click();
+            await settle();
+            if (!await inside(dialog, decline)) {
+                record("declined", false);
+                return;
+            }
+            await decline.click();
+            await settle();
+            record("declined", !await dialog.isVisible() && await snapshot(signals) === original);
+            if (!await reversible.row.isVisible() || await reversible.confirmation.isVisible())
+                return;
+            await reversible.remove.click();
+            await settle();
+            record("reversible", !await reversible.confirmation.isVisible() && !await reversible.row.isVisible());
+        }),
+        "dialog-controls": ({ reset, dialog, header, close, name, icon, footer, commit }) => journey("dialog-controls", dialog, async (record) => {
+            await reset();
+            if (!await dialog.isVisible() || !name.trim())
+                return;
+            const named = page.getByRole("button", { name, exact: true });
+            record("header", await inside(dialog, header) && await inside(header, close) && await close.and(named).isVisible()
+                && await inside(close, icon) && !(await close.innerText()).trim());
+            record("footer", !footer ? !await dialog.locator("footer").isVisible() :
+                await inside(dialog, footer) && await inside(footer, commit));
+            await page.keyboard.press("Escape");
+            await settle();
+            record("escape", !await dialog.isVisible());
+            await reset();
+            if (!await dialog.isVisible())
+                return;
+            await close.click();
+            await settle();
+            record("closed", !await dialog.isVisible());
+        }),
+        "panel-commit-result": ({ dialog, commit, panel, row, panelState, rowState, search, scroller }) => journey("panel-commit-result", dialog, async (record) => {
+            const query = await search.inputValue();
+            const top = () => scroller.evaluate(node => node.scrollTop);
+            const before = await top();
+            if (!query || before <= 0 || !await inside(dialog, commit) || !await panel.isVisible() || !await row.isVisible()
+                || await panelState.isVisible() || await rowState.isVisible())
+                return;
+            await commit.click();
+            await settle();
+            record("closed", !await dialog.isVisible());
+            record("updated", await inside(panel, panelState) && await inside(row, rowState));
+            record("context", await panel.isVisible() && await row.isVisible() && await search.inputValue() === query
+                && Math.abs(await top() - before) <= 1);
+        }),
+        "confirmation-content": ({ trigger, dialog, heading, consequence, footer, confirm, safe }) => journey("confirmation-content", trigger, async (record) => {
+            if (await dialog.isVisible() || !confirm.trim() || !safe.trim() || confirm === safe)
+                return;
+            await trigger.click();
+            await settle();
+            const fields = dialog.locator("input:not([type=hidden]), textarea, select, [contenteditable=true], [role=textbox]");
+            record("decision", await inside(dialog, heading) && await inside(dialog, consequence)
+                && !await fields.evaluateAll(nodes => nodes.some(node => node.checkVisibility())));
+            const choice = (name) => footer.getByRole("button", { name, exact: true }).isVisible();
+            record("choices", await inside(dialog, footer) && await choice(confirm) && await choice(safe));
+        }),
+        "dismissal-focus-paths": ({ reset, surface, heading, outside }) => journey("dismissal-focus-paths", surface, async (record) => {
+            for (const path of ["fallback", "outside"]) {
+                await reset(path);
+                const target = path === "fallback" ? heading : outside;
+                if (!await surface.isVisible() || !await target.isVisible() || await inside(surface, target))
+                    return;
+                if (path === "outside")
+                    await outside.focus();
+                if (!await inside(path === "outside" ? page.locator("body") : surface, page.locator(":focus"))
+                    || path === "outside" && !await measureState(outside, "focused"))
+                    return;
+                await page.keyboard.press("Escape");
+                await settle();
+                record(path, !await surface.isVisible() && await measureState(target, "focused"));
+            }
+        }),
+        "validation-order": ({ submit, field, error }) => journey("validation-order", field, async (record) => {
+            if (await field.isVisible() || await error.isVisible() || await field.count() !== 1 || await error.count() !== 1)
+                return;
+            // Observe synchronously at focus time. A snapshot after submitting misses late corrections.
+            const message = await error.elementHandle();
+            if (!message)
+                return;
+            const observed = await field.evaluateHandle((control, correction) => {
+                const visible = (node) => node.isConnected && node.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+                    && node.getClientRects().length > 0;
+                let first = null;
+                const inspect = () => {
+                    first = visible(control) && visible(correction) && !!correction.innerText?.trim();
+                };
+                control.addEventListener("focus", inspect, { once: true, capture: true });
+                return { read: () => first, stop: () => control.removeEventListener("focus", inspect, true) };
+            }, message);
+            try {
+                await submit.click();
+                await settle();
+                record("revealed", await field.isVisible() && await error.isVisible() && await measureState(field, "focused"));
+                record("before-focus", await observed.evaluate(state => state.read()));
+            }
+            finally {
+                await observed.evaluate(state => state.stop()).catch(() => undefined);
+                await observed.dispose();
+                await message.dispose();
+            }
+        }),
+        "regional-overflow": ({ workspace, allowed, wrap, width }) => journey("regional-overflow", workspace, async (record) => {
+            if (!page.viewportSize() || !Number.isInteger(width) || width <= 0)
+                return;
+            await withViewport(async (original) => {
+                await page.setViewportSize({ width, height: original.height });
+                await settle();
+                if (!await workspace.isVisible())
+                    return;
+                for (const owner of allowed)
+                    if (!await inside(workspace, owner))
+                        return;
+                const owners = await Promise.all(allowed.map(owner => owner.elementHandle()));
+                try {
+                    if (owners.includes(null))
+                        return;
+                    record("contained", await workspace.evaluate((root, permitted) => {
+                        const inspect = (node) => {
+                            if (node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 0
+                                && (node === root || getComputedStyle(node).overflowX !== "visible")
+                                && !(permitted.includes(node) && ["auto", "scroll"].includes(getComputedStyle(node).overflowX)))
+                                return false;
+                            return Array.from(node.children).every(inspect) && (!node.shadowRoot || Array.from(node.shadowRoot.children).every(inspect));
+                        };
+                        return inspect(root);
+                    }, owners));
+                }
+                finally {
+                    await Promise.all(owners.map(owner => owner?.dispose()));
+                }
+                for (const value of wrap) {
+                    if (!await inside(workspace, value))
+                        return;
+                    const wrapped = await value.evaluate(node => {
+                        const range = document.createRange();
+                        range.selectNodeContents(node);
+                        const lines = new Set(Array.from(range.getClientRects()).filter(r => r.width > 0).map(r => Math.round(r.top)));
+                        return lines.size > 1 && node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1;
+                    });
+                    if (!wrapped) {
+                        record("wrapped", false);
+                        return;
+                    }
+                }
+                record("wrapped", true);
+            });
+        }),
+        "independent-cell-effect": ({ control, effect, destinations }) => journey("independent-cell-effect", control, async (record) => {
+            const open = () => destinations.evaluateAll(nodes => nodes.some(node => node.checkVisibility({ visibilityProperty: true })));
+            if (!await control.isVisible() || await effect.isVisible() || await open())
+                return;
+            const origin = page.url();
+            await control.click();
+            await settle();
+            record("effect", await effect.isVisible());
+            record("stationary", page.url() === origin && !await open());
+        }),
+        "draft-exit-decisions": ({ reset, field, draft, exits, guard, reopen }) => journey("draft-exit-decisions", field, async (record) => {
+            if (!exits.length)
+                return;
+            for (const exit of exits) {
+                for (const keep of [true, false]) {
+                    await reset();
+                    const initial = await field.inputValue();
+                    const url = page.url();
+                    if (await guard.dialog.isVisible() || !await edit(field, draft))
+                        return;
+                    if (exit === "Escape")
+                        await page.keyboard.press("Escape");
+                    else
+                        await exit.click();
+                    await settle();
+                    if (!await inside(guard.dialog, guard.keep) || !await inside(guard.dialog, guard.discard)) {
+                        record("protected", false);
+                        return;
+                    }
+                    await (keep ? guard.keep : guard.discard).click();
+                    await settle();
+                    if (!keep) {
+                        if (await field.isVisible() || !await reopen.isVisible()) {
+                            record("discarded", false);
+                            return;
+                        }
+                        await reopen.click();
+                        await settle();
+                    }
+                    if (await guard.dialog.isVisible() || page.url() !== url || !await field.isVisible()
+                        || await field.inputValue() !== (keep ? draft : initial)) {
+                        record(keep ? "kept" : "discarded", false);
+                        return;
+                    }
+                }
+            }
+            record("protected", true);
+            record("kept", true);
+            record("discarded", true);
+        }),
+        "facts-match-object": ({ switchObject, previous, loading, error, request }) => journey("facts-match-object", switchObject, async (record) => {
+            if (!await previous.isVisible() || await loading.isVisible() || await error.isVisible())
+                return;
+            await delayed(request, "fail", async ({ requests, release }) => {
+                await switchObject.click();
+                await settle();
+                if (!requests.length || !await loading.isVisible())
+                    return;
+                record("pending", !await previous.isVisible());
+                release();
+                await settle();
+                if (await error.isVisible())
+                    record("failed", !await previous.isVisible() && !await loading.isVisible());
+            });
+        }),
+        "preview-recovery": ({ reset, open, pane, run, load, execute }) => journey("preview-recovery", open, async (record) => {
+            for (const phase of ["load", "run"]) {
+                await reset();
+                if (await pane.isVisible())
+                    return;
+                const op = phase === "load" ? load : execute;
+                if (!op.name.trim())
+                    return;
+                if (phase === "run") {
+                    await open.click();
+                    await settle();
+                    if (!await inside(pane, run))
+                        return;
+                }
+                if (await op.error.isVisible() || await op.progress.isVisible())
+                    return;
+                await delayed(op.request, "fail", async ({ requests, release }) => {
+                    await (phase === "load" ? open : run).click();
+                    await settle();
+                    if (!requests.length)
+                        return;
+                    record(`${phase}-progress`, await inside(pane, op.progress) && !await op.error.isVisible());
+                    release();
+                    await settle();
+                    const scoped = await inside(pane, op.error) && await inside(pane, op.retry)
+                        && await op.retry.and(page.getByRole("button", { name: op.name, exact: true })).isVisible()
+                        && !await op.empty.isVisible() && !await op.progress.isVisible();
+                    record(`${phase}-error`, scoped);
+                    if (!scoped || requests.length !== 1)
+                        return;
+                    await op.retry.click();
+                    await settle();
+                    const attempts = requests.slice();
+                    record(`${phase}-retry`, attempts.length === 2 && attempts[0] === attempts[1] && await inside(pane, op.empty)
+                        && !await op.error.isVisible() && !await op.retry.isVisible() && !await op.progress.isVisible());
+                }, { json: op.response });
+            }
+        }),
+        "preview-isolation": ({ reset, open, pane, close, run, resource, switchObject, second, late, request, response, controls, shared }) => journey("preview-isolation", open, async (record) => {
+            for (const trial of ["unchanged", "positive", "after-switch", "after-close", "shared-action"]) {
+                await reset();
+                const initial = await snapshot(resource);
+                if (!initial || await pane.isVisible() || await second.isVisible() || await late.isVisible())
+                    return;
+                await open.click();
+                await settle();
+                if (!await inside(pane, close) || !await inside(pane, run))
+                    return;
+                if (trial === "unchanged") {
+                    await close.click();
+                    await settle();
+                    record(trial, !await pane.isVisible() && initial === await snapshot(resource));
+                }
+                else if (trial === "shared-action") {
+                    if (!shared) {
+                        record(trial, await controls.count() === 0 ? true : null);
+                        return;
+                    }
+                    if (!shared.name.trim() || await controls.count() !== 1 || !await controls.and(shared.command).isVisible())
+                        return;
+                    if (!await inside(pane, shared.command)
+                        || !await shared.command.and(page.getByRole("button", { name: shared.name, exact: true })).isVisible()) {
+                        record(trial, false);
+                        return;
+                    }
+                    await delayed(shared.request, "fail", async ({ requests }) => {
+                        await shared.command.click();
+                        await settle();
+                        if (!shared.confirmation) {
+                            record(trial, requests.length === 1);
+                            return;
+                        }
+                        const { dialog, cancel } = shared.confirmation;
+                        if (!await inside(dialog, cancel) || requests.length) {
+                            record(trial, false);
+                            return;
+                        }
+                        await cancel.click();
+                        await settle();
+                        record(trial, !await dialog.isVisible() && requests.length === 0);
+                    });
+                }
+                else {
+                    let observed = false;
+                    await delayed(request, { json: response }, async ({ requests, release }) => {
+                        await run.click();
+                        await settle();
+                        if (requests.length !== 1 || await late.isVisible())
+                            return;
+                        if (trial !== "positive") {
+                            await (trial === "after-switch" ? switchObject : close).click();
+                            await settle();
+                        }
+                        release();
+                        await settle();
+                        if (trial === "positive")
+                            observed = await inside(pane, late);
+                        else {
+                            observed = true;
+                            if (trial === "after-switch") {
+                                if (!await second.isVisible()) {
+                                    record(trial, false);
+                                    return;
+                                }
+                            }
+                            else if (await pane.isVisible() || initial !== await snapshot(resource)) {
+                                record(trial, false);
+                                return;
+                            }
+                            if (!await pane.isVisible()) {
+                                await open.click();
+                                await settle();
+                            }
+                            record(trial, await pane.isVisible() && !await late.isVisible());
+                        }
+                    });
+                    if (!observed)
+                        return;
+                }
+            }
+        }),
+        "guard-departure-with-unsaved-work": ({ reset, field, draft, parent, history, guard, save, reopen }) => journey("guard-departure-with-unsaved-work", field, async (record) => {
+            for (const exit of ["parent", "history"]) {
+                const destination = exit === "parent" ? parent : history;
+                for (const choice of ["keep", "discard", "save"]) {
+                    const key = `${exit}-${choice}`;
+                    await reset();
+                    const origin = page.url();
+                    if (origin === destination.url || await guard.dialog.isVisible())
+                        return;
+                    const original = await field.inputValue();
+                    if (!await edit(field, draft))
+                        return;
+                    if (exit === "parent")
+                        await parent.link.click();
+                    else
+                        await page.goBack();
+                    await settle();
+                    if (!await guard.dialog.isVisible() || await at(destination) || !await inside(guard.dialog, guard.keep)
+                        || !await inside(guard.dialog, guard.discard)) {
+                        record(key, false);
+                        return;
+                    }
+                    if (choice === "keep") {
+                        await guard.keep.click();
+                        await settle();
+                        record(key, page.url() === origin && !await guard.dialog.isVisible() && await field.isVisible()
+                            && await field.inputValue() === draft);
+                        continue;
+                    }
+                    if (choice === "save") {
+                        if (!save) {
+                            // A two-choice guard with no third command has no save branch.
+                            const buttons = guard.dialog.getByRole("button");
+                            record(key, await buttons.count() === 2 && await buttons.and(guard.keep).count() === 1
+                                && await buttons.and(guard.discard).count() === 1 && !await guard.dialog.getByRole("link").count() ? true : null);
+                            await guard.keep.click();
+                            await settle();
+                            continue;
+                        }
+                        if (!await inside(guard.dialog, save.button)) {
+                            record(key, false);
+                            return;
+                        }
+                        let writes = 0;
+                        let release;
+                        const held = new Promise(resolve => { release = resolve; });
+                        const intercept = async (route) => {
+                            if (!["POST", "PATCH", "PUT"].includes(route.request().method()))
+                                return route.fallback();
+                            writes++;
+                            await held;
+                            await route.fulfill({ json: save.response });
+                        };
+                        await page.route(save.request, intercept);
+                        try {
+                            await save.button.click();
+                            await settle();
+                            if (writes !== 1 || page.url() !== origin || await at(destination)) {
+                                record(key, false);
+                                return;
+                            }
+                            release();
+                            await settle();
+                            if (writes !== 1) {
+                                record(key, false);
+                                return;
+                            }
+                        }
+                        finally {
+                            release();
+                            await page.unroute(save.request, intercept);
+                        }
+                    }
+                    else {
+                        await guard.discard.click();
+                        await settle();
+                    }
+                    if (!await at(destination) || await guard.dialog.isVisible()) {
+                        record(key, false);
+                        return;
+                    }
+                    await reopen.click();
+                    await settle();
+                    record(key, page.url() === origin && await field.isVisible() && await field.inputValue() === (choice === "save" ? draft : original));
+                }
+            }
+        }),
+        "section-link-and-history": ({ first, second, object, parent }) => journey("section-link-and-history", first.link, async (record) => {
+            const matches = async (destination) => await at(destination) && await object.isVisible()
+                && await destination.link.isVisible() && ["true", "page", "location"].includes(await destination.link.getAttribute("aria-current") ?? "");
+            if (first.url === second.url || new URL(first.url).origin !== new URL(second.url).origin)
+                return;
+            await page.goto(first.url);
+            await settle();
+            record("direct", await matches(first));
+            await page.reload();
+            await settle();
+            record("reload", await matches(first));
+            await second.link.click();
+            await settle();
+            record("switch", await matches(second));
+            if (page.url() !== second.url)
+                return;
+            await page.goBack();
+            await settle();
+            record("back", await matches(first));
+            await page.goForward();
+            await settle();
+            record("forward", await matches(second));
+            await page.goto(first.url);
+            await settle();
+            if (!await matches(first))
+                return;
+            await parent.link.click();
+            await settle();
+            record("parent", await at(parent));
+        }),
+        "retain-drafts-when-switching": ({ field, draft, object, away, back, guard }) => journey("retain-drafts-when-switching", field, async (record) => {
+            if (!await object.isVisible() || !await back.heading.isVisible() || await away.heading.isVisible())
+                return;
+            if (!await edit(field, draft))
+                return;
+            record("edited", true);
+            const url = page.url();
+            await away.link.click();
+            await settle();
+            if (guard) {
+                if (!await guard.dialog.isVisible() || !await inside(guard.dialog, guard.keep) || page.url() !== url || await away.heading.isVisible()) {
+                    record("protected", false);
+                    return;
+                }
+                await guard.keep.click();
+            }
+            else {
+                if (!await away.heading.isVisible() || !await object.isVisible() || await back.heading.isVisible()) {
+                    record("protected", false);
+                    return;
+                }
+                await back.link.click();
+            }
+            await settle();
+            record("protected", await object.isVisible() && await back.heading.isVisible() && !await away.heading.isVisible()
+                && (!guard || !await guard.dialog.isVisible()) && await field.isVisible() && await field.inputValue() === draft);
+        }),
+        "restore-directory-context": ({ launcher, object, back, signals, scroller }) => journey("restore-directory-context", launcher, async (record) => {
+            const initial = await snapshot(signals);
+            if (signals.length < 2 || !initial || !await scroller.isVisible() || await object.isVisible())
+                return;
+            const offset = () => scroller.evaluate(el => el.scrollTop);
+            const top = await offset();
+            await launcher.click();
+            await settle();
+            const opened = await object.isVisible();
+            record("opened", opened);
+            if (!opened)
+                return;
+            await back.click();
+            await settle();
+            record("restored", !await object.isVisible() && await launcher.isVisible() && await scroller.isVisible()
+                && Math.abs(await offset() - top) <= 1 && await snapshot(signals) === initial);
+        }),
+        "preview-returns-context": ({ launcher, pane, entry, close, selection, draft }) => journey("preview-returns-context", launcher, async (record) => {
+            const initial = await snapshot([selection, draft]);
+            if (!initial || await pane.isVisible() || !await tabTo(launcher))
+                return;
+            await page.keyboard.press("Enter");
+            await settle();
+            record("entered", await pane.isVisible() && await inside(pane, entry) && await measureState(entry, "focused"));
+            if (!await inside(pane, close)) {
+                record("returned", false);
+                return;
+            }
+            await close.click();
+            await settle();
+            record("returned", !await pane.isVisible() && await measureState(launcher, "focused"));
+            record("retained", await snapshot([selection, draft]) === initial);
+        }),
+        "preview-stale-output": ({ input, changed, run, previous, next, region, notice }) => journey("preview-stale-output", input, async (record) => {
+            if (!changed || !await input.inputValue() || await input.inputValue() === changed || await previous.isVisible() || await next.isVisible())
+                return;
+            await run.click();
+            await settle();
+            record("initial", await inside(region, previous) && !await notice.isVisible());
+            if (!await previous.isVisible())
+                return;
+            if (!await edit(input, changed) || !await previous.isVisible())
+                return;
+            record("stale", await inside(region, previous) && await inside(region, notice) && !await next.isVisible());
+            await run.click();
+            await settle();
+            record("current", await inside(region, next) && !await previous.isVisible() && !await notice.isVisible()
+                && await input.inputValue() === changed);
+        }),
+        "preserve-work": ({ toggle, settings, signals, advancing }) => journey("preserve-work", toggle, async (record) => {
+            // Collapsed settings can retain a hidden native form value. Compare it in memory only.
+            const state = async () => {
+                const object = await snapshot([signals.object]);
+                if (!object || !await signals.running.isVisible() || await signals.preferences.count() !== 1)
+                    return null;
+                const running = await signals.running.evaluate(node => node.getAttribute("aria-pressed")
+                    ?? node.getAttribute("aria-label") ?? node.innerText?.trim());
+                const preference = await signals.preferences.evaluate(node => {
+                    if (node instanceof HTMLSelectElement)
+                        return node.value;
+                    if (node instanceof HTMLInputElement)
+                        return ["checkbox", "radio"].includes(node.type) ? String(node.checked) : node.value;
+                    return node.checkVisibility() ? node.innerText?.trim() : null;
+                });
+                return running && preference ? JSON.stringify([object, running, preference]) : null;
+            };
+            const initial = await state();
+            const position = async () => (await snapshot([signals.position]));
+            let previous = await position();
+            if (!previous)
+                return;
+            if (!initial || await settings.isVisible() || !await tabTo(toggle))
+                return;
+            for (const expanded of [true, false]) {
+                await page.keyboard.press("Enter");
+                await settle();
+                const current = await position();
+                if (!current)
+                    return;
+                const retained = advancing ? Number(JSON.parse(current)[0]) > Number(JSON.parse(previous)[0]) : current === previous;
+                previous = current;
+                record(expanded ? "expanded" : "collapsed", retained && await settings.isVisible() === expanded
+                    && await toggle.getAttribute("aria-expanded") === String(expanded)
+                    && await state() === initial && await measureState(toggle, "focused"));
+                if (!await measureState(toggle, "focused"))
+                    return;
+            }
+        }),
+        "companion-context": ({ open, primary, companion, back, object, signals }) => journey("companion-context", open, async (record) => {
+            const initial = await snapshot(signals);
+            const identity = await snapshot([object]);
+            if (!initial || !identity || !await primary.isVisible() || await companion.isVisible())
+                return;
+            await open.click();
+            await settle();
+            record("opened", await snapshot([object]) === identity && await companion.isVisible() && await inside(companion, back)
+                && (!await primary.isVisible() || await snapshot(signals) === initial));
+            if (!await inside(companion, back))
+                return;
+            await back.click();
+            await settle();
+            record("returned", await primary.isVisible() && await snapshot([object]) === identity && await snapshot(signals) === initial
+                && !await companion.isVisible() && await measureState(open, "focused"));
+        }),
         async "return-preserves-context"({ launcher, detail, dismiss, signals, scroller }) {
             const offset = () => scroller.evaluate(node => node.scrollTop, undefined, { timeout: 1000 }).catch(() => null);
             const read = async () => {
@@ -1773,6 +3210,76 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 await page.setViewportSize({ width, height: original?.height ?? 800 });
             }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]));
         },
+        async "named-facts"({ facts, name }) {
+            let named = false;
+            let extra = false;
+            const main = page.getByRole("main");
+            await step("named-facts", "Inspect the accessible facts group and count main landmarks", async () => {
+                if (!name.trim() || await facts.count() !== 1 || !await facts.isVisible()) {
+                    named = extra = null;
+                    return;
+                }
+                const options = { name, exact: true };
+                const regions = page.getByRole("region", options).or(page.getByRole("group", options))
+                    .or(page.getByRole("complementary", options));
+                named = await facts.and(regions).count() === 1;
+                extra = await main.count() > 1;
+            }, [
+                { observation: "named-region", locator: facts, measure: async () => named },
+                { observation: "extra-main", locator: main, measure: async () => extra }
+            ]);
+        },
+        async "keyboard-section-navigation"({ link, heading, content }) {
+            let presses = 0;
+            const current = () => link.getAttribute("aria-current", { timeout: 1000 })
+                .then(value => !!value && value !== "false").catch(() => null);
+            const focus = page.locator(":focus");
+            await step("keyboard-section-navigation", "Tab to another section and press Enter", async () => {
+                presses = await tabTo(link);
+                if (!presses)
+                    throw new Error("Section link was not reached by Tab.");
+                await page.keyboard.press("Enter");
+            }, [
+                { observation: "heading", locator: heading, facts: () => ({ reachedByTab: presses > 0 }),
+                    measure: async () => heading.and(content.locator("*")).isVisible() },
+                { observation: "current", locator: link, measure: current },
+                { observation: "usable-focus", locator: content, measure: async () => {
+                        if (!presses)
+                            return false;
+                        return focus.and(link.or(content).or(content.locator("*"))).isVisible();
+                    } }
+            ]);
+        },
+        async "settings-action-gap"({ field, action }) {
+            if (!page.viewportSize())
+                throw new Error("Use a resizable Playwright viewport for settings-action-gap.");
+            await withViewport(async () => {
+                for (const [observation, width, height] of [["desktop-crowded", 1440, 900], ["phone-crowded", 390, 844]]) {
+                    let crowded = false;
+                    const facts = { width };
+                    await step("settings-action-gap", `Measure the settings action gap at ${width}px`, async () => {
+                        await page.setViewportSize({ width, height });
+                        await settle();
+                        crowded = null;
+                        if (await field.count() !== 1 || await action.count() !== 1 || !await field.isVisible() || !await action.isVisible())
+                            return;
+                        const minimum = await action.evaluate(node => {
+                            const value = getComputedStyle(node).getPropertyValue("--acorn-space-sm").trim();
+                            const match = /^([0-9]*\.?[0-9]+)(px|rem)$/.exec(value);
+                            if (!match)
+                                return null;
+                            return Number(match[1]) * (match[2] === "rem" ? parseFloat(getComputedStyle(document.documentElement).fontSize) : 1);
+                        });
+                        const [a, b] = await Promise.all([field.boundingBox(), action.boundingBox()]);
+                        if (!a || !b || !minimum || !Number.isFinite(minimum) || minimum <= 0)
+                            return;
+                        const gap = Math.hypot(Math.max(0, a.x - b.x - b.width, b.x - a.x - a.width), Math.max(0, a.y - b.y - b.height, b.y - a.y - a.height));
+                        Object.assign(facts, { gap, minimum });
+                        crowded = gap < minimum;
+                    }, [{ observation, locator: action, facts, measure: async () => crowded }]);
+                }
+            });
+        },
         async "drawer-header-scroll-fade"({ header, scroller }) {
             const probeId = "drawer-header-scroll-fade";
             const definition = canonicalProbes[probeId];
@@ -1870,11 +3377,43 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         },
         "disabled-when-unavailable": ({ control, makeUnavailable }) => step("disabled-when-unavailable", "Put the app in the unavailable state", makeUnavailable, [{ observation: "control-disabled", locator: control }])
     };
-    return {
-        run(probe, targets) {
-            return helpers[probe](targets);
+    async function run(probe, targets) {
+        const definition = canonicalProbes[probe];
+        if (!("primary" in definition)) {
+            const helper = helpers[probe];
+            await helper(targets);
+            return;
         }
-    };
+        const pair = targets;
+        const observed = new Map();
+        const collect = async (part, args) => {
+            const scoped = createUiReviewCapture(page, "Scoped check", "detail");
+            await createUiReviewProbes(scoped, settleMs).run(part, args);
+            for (const item of (await scoped.evidence()).observations) {
+                if (item.probe?.id !== part || item.probe.version !== canonicalProbes[part].version)
+                    continue;
+                observed.set(item.id, item);
+            }
+        };
+        try {
+            await collect(definition.primary, pair.primary);
+            await pair.reset();
+            await collect(definition.supplement, pair.supplement);
+        }
+        finally {
+            // Overwrite every prior observation, including steps interrupted before measurement.
+            for (const { observation, state } of definition.expect) {
+                const item = observed.get(probeObservationId(definition.primary, observation))
+                    ?? observed.get(probeObservationId(definition.supplement, observation));
+                await capture.record({
+                    id: probeObservationId(probe, observation), state, action: item?.action ?? "Incomplete paired check",
+                    target: item?.target ?? observation, before: item?.before ?? null, after: item?.after ?? null,
+                    probe: { id: probe, version: definition.version, facts: item?.probe?.facts ?? {} }
+                });
+            }
+        }
+    }
+    return { run };
 }
 function describe(locator) {
     return locator.toString().slice(0, 200) || "locator";

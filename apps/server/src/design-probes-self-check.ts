@@ -10,6 +10,30 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(1500);
   const find = (id: string) => page.locator("#" + id);
+  await page.setContent(`
+    <table id="reports"><thead><tr><th>Report</th><th hidden>Hidden</th><th>Created <span aria-hidden="true">↓</span></th></tr></thead>
+      <tbody><tr><td>Private row</td><td>Today</td></tr></tbody></table>
+    <div role="grid" id="other"><div role="row"><div role="columnheader">Other</div></div></div>
+    <section id="chart"><h2>Pressure</h2><svg width="60" height="30"></svg><span>psi</span></section>`);
+  const table = createUiReviewCapture(page, "Reports", "catalog");
+  await table.readTableCopy("reports", "Saved reports", find("reports"));
+  await table.readTableCopy("other", "Other grid", find("other"));
+  assert.deepEqual(uiReviewEvidenceSchema.parse(await table.evidence()).text, [
+    { id: "column-header", instance: "reports", location: "Saved reports", text: "Report | Created" },
+    { id: "column-header", instance: "other", location: "Other grid", text: "Other" }
+  ]);
+  await assert.rejects(table.readTableCopy("empty", "Empty", find("chart")), /No visible column headers/);
+  await assert.rejects(table.readTableCopy("many", "Many", page.locator("table, [role=grid]")), /one visible/);
+  const chart = createUiReviewCapture(page, "Telemetry", "detail");
+  await assert.rejects(chart.readChart("missing", "Missing", find("missing")), /visible panel/);
+  await chart.readChart("pressure", "Pressure panel", find("chart"));
+  await assert.rejects(chart.readChart("again", "Other chart", find("chart")), /separate capture/);
+  const captured = uiReviewEvidenceSchema.parse(await chart.evidence());
+  assert.deepEqual(captured.text, [{ id: "chart-context", instance: "pressure", location: "Pressure panel", text: "Pressure psi" }]);
+  assert.equal(captured.images?.length, 1);
+  assert.equal(captured.images?.[0].id, "chart-and-heading");
+  assert.equal(captured.images?.[0].contentType, "image/png");
+
   async function check<P extends keyof ProbeTargets>(id: P, targets: ProbeTargets[P], expected: string) {
     const capture = createUiReviewCapture(page, "Review fixture", "detail");
     await createUiReviewProbes(capture, 80).run(id, targets);
@@ -19,8 +43,48 @@ try {
     const evidence = uiReviewEvidenceSchema.parse(await capture.evidence());
     const result = evaluateCanonicalProbe(rule, evidence);
     assert.equal(result.verdict, expected, id + " " + JSON.stringify(result));
+    if (expected === "pass" && (id === "actions-reachable-short-host" || id === "focus-indicator-visible")) {
+      assert.equal(result.helperVersion, 4);
+      const old = id === "actions-reachable-short-host" ? 2 : 1;
+      const incompatible = structuredClone(evidence);
+      for (const item of incompatible.observations) item.probe!.version = old;
+      const rejected = evaluateCanonicalProbe(rule, incompatible);
+      assert.equal(rejected.verdict, "unverified");
+      assert.match(JSON.stringify(rejected.evidence), new RegExp(`helper v${old} .*supported v4`));
+    }
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
+
+  const facts = { facts: find("facts"), name: "File information" };
+  await page.setContent('<main>Document</main><aside id="facts" aria-label="File information">Size</aside>');
+  await check("named-facts", facts, "pass");
+  await check("named-facts", { ...facts, name: "Account" }, "fail");
+  await page.locator("body").evaluate(body => body.insertAdjacentHTML("beforeend", "<main>Another</main>"));
+  await check("named-facts", facts, "fail");
+  await check("named-facts", { ...facts, facts: find("missing") }, "unverified");
+  const section = { link: find("section"), heading: find("title"), content: find("destination") };
+  for (const [activate, verdict] of [
+    ["this.setAttribute('aria-current','page')", "pass"],
+    ["this.setAttribute('aria-current','page');document.querySelector('h2').focus()", "pass"],
+    ["this.setAttribute('aria-current','page');this.blur()", "fail"],
+    ["this.setAttribute('aria-current','false')", "fail"]
+  ] as const) {
+    await page.setContent(`<a id="section" href="#destination" onclick="event.preventDefault();document.querySelector('section').hidden=false;${activate}">Events</a>
+      <section hidden id="destination"><h2 id="title" tabindex="-1">Events</h2></section>`);
+    await check("keyboard-section-navigation", section, verdict);
+  }
+  const originalSize = page.viewportSize();
+  const settings = { field: find("field"), action: find("action") };
+  for (const [desktop, phone, token, verdict] of [
+    [8, 8, ".5rem", "pass"], [7, 8, "8px", "fail"], [8, 7, "8px", "fail"], [10, 10, "", "unverified"]
+  ] as const) {
+    await page.setContent(`<style>:root {--acorn-space-sm:${token}}body{display:flex;gap:${desktop}px}
+      @media(max-width:480px){body{flex-direction:column;gap:${phone}px}}</style>
+      <input id="field"><button disabled id="action">Reset</button>`);
+    await check("settings-action-gap", settings, verdict);
+    assert.deepEqual(page.viewportSize(), originalSize);
+  }
+  await check("settings-action-gap", { ...settings, field: find("missing") }, "unverified");
 
   const divider = { chat: find("chat"), artifact: find("sidebar") };
   await page.setContent('<main style="display:flex;height:300px;gap:1px"><div style="flex:1;display:flex"><section id="chat" style="flex:1"></section></div><aside id="sidebar" style="width:45%"></aside></main>');

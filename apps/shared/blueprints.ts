@@ -92,7 +92,9 @@ export type ImageRegion = z.infer<typeof imageRegionSchema>;
 
 const probeIdSchema = z.enum(Object.keys(canonicalProbes) as [CanonicalProbeId, ...CanonicalProbeId[]]);
 
+const capability = z.enum(["bulk-selection", "remove-or-delete", "independent-row-actions", "deletion"]);
 export const checklistPointSchema = z.strictObject({
+  appliesWhen: capability.optional(),
   id: blueprintItemIdSchema,
   /** Something you could see is true or false, e.g. "The open item is highlighted in the list." */
   text: sentence,
@@ -110,6 +112,46 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "secondary-settings": "Frequent actions and position remain available when settings open and close",
+  "submission-recovery": "An uncertain submission can be checked before retrying",
+  "pointer-opens-record": "An ordinary cell opens its record",
+  "cancel-deletion": "Deletion waits for confirmation and cancellation keeps the record",
+  "focus-on-dismissal": "Dismissal returns focus and respects outside focus",
+  "invalid-field-focus-order": "Invalid fields reveal corrections before receiving focus",
+  "contained-horizontal-scroll": "Only designated regions scroll sideways",
+  "row-and-cell-actions": "Row activation leaves independent controls free to act",
+  "protected-draft-exits": "Dirty drafts survive dismissal until a decision",
+  "read-error-and-retry": "Failed reads offer a scoped retry and distinguish empty results",
+  "complete-filter-reset": "Removing a final filter restores all matching records",
+  "destructive-and-reversible": "Declining preserves the record and reversible changes skip confirmation",
+  "single-dialog-dismissal": "One icon-only header control and Escape dismiss the dialog",
+  "commit-preserves-context": "Completion updates both views and retains the list",
+  "named-confirmation": "Consequential actions name the target, effect and choices before commitment",
+  "dismissal-focus-paths": "Closing respects fallback and outside focus",
+  "validation-order": "Invalid fields and messages appear before focus",
+  "regional-overflow": "Only declared wide regions scroll horizontally",
+  "independent-cell-effect": "Row controls perform only their own action",
+  "draft-exit-decisions": "Keeping and discarding drafts work on every declared exit",
+  "scoped-read-retry": "Retry repeats the failed read and distinguishes a valid empty response",
+  "restored-result-set": "Removing the last filter restores all expected records",
+  "confirmation-decline": "Declining preserves the target and reversible removals skip confirmation",
+  "dialog-controls": "An icon-only header Close and Escape dismiss the dialog",
+  "panel-commit-result": "Committing updates both record views in place",
+  "confirmation-content": "Confirmation identifies the item, consequence and both choices",
+  "facts-match-object": "Facts clear on delayed and failed object changes",
+  "preview-recovery": "Preview progress, failure, retry and empty outcomes remain local",
+  "preview-isolation": "Late preview results stay with the correct resource",
+  "section-link-and-history": "Section links survive reload and browser history",
+  "retain-drafts-when-switching": "Section switches retain edits or ask before losing them",
+  "guard-departure-with-unsaved-work": "Unsaved work is protected on parent and history exits",
+  "restore-directory-context": "Returning restores the filtered or sorted directory",
+  "preview-returns-context": "Keyboard preview restores focus, selection and unsaved input",
+  "preview-stale-output": "Earlier preview output is marked until rerun",
+  "preserve-work": "The console keeps focus and work through both display modes",
+  "companion-context": "Related evidence retains the object and working context",
+  "named-facts": "Supporting facts have an accessible name without a second main landmark",
+  "keyboard-section-navigation": "Keyboard navigation updates the current section and keeps focus usable",
+  "settings-action-gap": "Standalone settings actions have enough space on desktop and phone",
   "return-preserves-context": "Returning restores query, selection and scroll position",
   "select-visible-labels": "Selectors have distinct visible labels",
   "tab-content-gap": "Tab content has room below the divider",
@@ -259,6 +301,7 @@ export const editBlueprintFields = z.strictObject({
     method: checkMethodSchema.optional(),
     required: z.boolean().optional(),
     probe: probeIdSchema.nullable().optional(),
+    appliesWhen: capability.nullable().optional(),
     exampleId: blueprintItemIdSchema.nullable().optional()
   })).max(20).refine(distinctIds, "Name each point once.").optional(),
   removePoints: z.array(blueprintItemIdSchema).max(20).optional(),
@@ -284,6 +327,13 @@ export const selectBlueprintSchema = z.strictObject({
 });
 
 export const submitBlueprintCheckSchema = z.strictObject({
+  capabilities: z.array(z.strictObject({
+    id: capability,
+    supported: z.boolean(),
+    rendered: z.boolean(),
+    basis: z.string().trim().min(1).max(300)
+  })).max(4).refine(distinctIds, "Report each capability once.").optional()
+    .describe("For appliesWhen points, cite the workflow contract in basis. Inspect rendered controls independently. Never infer unsupported from missing controls."),
   blueprintId: blueprintIdSchema,
   screen: blueprintScreenSchema,
   /** The agent session or tool that built the screen, shown on the check page. */

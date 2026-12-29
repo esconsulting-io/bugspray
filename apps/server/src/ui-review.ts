@@ -98,6 +98,7 @@ const clefResponse = z.object({
 
 /** Probe facts the server requires, per canonical observation, before trusting a measurement. */
 const requiredFacts: Partial<Record<string, Record<string, boolean | string>>> = {
+  "keyboard-section-navigation.heading": { reachedByTab: true },
   "row-opens-record.record-detail": { clickedInteractive: false },
   "row-opens-record.record-detail-via-keyboard": { reachedByTab: true },
   "keyboard-opens-record.record-detail-via-keyboard": { reachedByTab: true }
@@ -158,7 +159,7 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       ? pickRules(loaded.manifests, input.ruleIds, input.change, notices)
       : selectDesignRules(loaded.manifests, input.change!);
     const dismissals = matchDismissals(input.dismissed, chosen, notices);
-    const lintReports = new Map((input.lint ?? []).map(report => [report.tool, report.failingRules]));
+    const lintReports = new Map((input.lint ?? []).map(report => [report.tool, report]));
     const lintReport = (rule: SelectedRule) => {
       const instructions = rule.instructions as { tool: "eslint" | "stylelint"; command: string | null };
       return instructions.command ? lintReports.get(instructions.tool) : undefined;
@@ -189,10 +190,17 @@ export async function reviewUi(input: UiReviewInput, configuration: UiReviewConf
       return { ...summary, ...outcome, evidence: [], reportedBy: "agent" };
     };
     for (const selected of lintable) {
-      const failing = lintReport(selected);
-      if (!failing) continue;
+      const report = lintReport(selected);
+      if (!report) continue;
       const { tool, rule: names } = selected.instructions as { tool: string; rule: string | string[] };
-      const hits = [names].flat().filter(name => failing.includes(name));
+      const hits = [names].flat().filter(name => report.failingRules.includes(name));
+      const missing = [names].flat().filter(name => !report.checkedRules?.includes(name));
+      if (!hits.length && missing.length) {
+        const reason = `The ${tool} run did not establish coverage for ${missing.join(", ")}. Check the resolved configuration and rerun on applicable files.`;
+        manifestResults.push({ ...reported(selected, { verdict: "unverified", reason }),
+          unverifiedBecause: "missing_evidence", explanation: "Include checkedRules for the lint rules actually run on the relevant files." });
+        continue;
+      }
       manifestResults.push(reported(selected, hits.length
         ? { verdict: "fail", reason: `The agent's ${tool} run reported ${hits.join(", ")}.` }
         : { verdict: "pass", reason: `The agent's ${tool} run reported none of ${[names].flat().join(", ")}.` }));
@@ -275,7 +283,7 @@ export async function selectUiRules(input: SelectUiRulesInput, configuration: Ui
     tiers: { lint: selection.lint.map(slimLint), probe: selection.probe, judge: selection.judge, agent: selection.agent },
     collect: { observations: [...collect.observations], text: [...collect.text], images: [...collect.images], states: [...collect.states.values()] },
     context: designContext(input.change),
-    next: `${input.change.contextGaps?.length ? `Before reviewing, tell the user about the ${input.change.contextGaps.length} context gap${input.change.contextGaps.length === 1 ? "" : "s"} in context.gaps: a significant component no app map region owns. Ask whether to add it to the app map or treat it as an open design question; do not guess an owner. ` : ""}${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's reported rule names) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
+    next: `${input.change.contextGaps?.length ? `Before reviewing, tell the user about the ${input.change.contextGaps.length} context gap${input.change.contextGaps.length === 1 ? "" : "s"} in context.gaps: a significant component no app map region owns. Ask whether to add it to the app map or treat it as an open design question; do not guess an owner. ` : ""}${selection.lint.some(rule => rule.status === "upgrade_required") ? "Upgrade the lint packages named by upgrade_required rules first. " : ""}Run the lint step once. Then read each probe, judge and agent rule against your diff and dismiss the ones your change cannot affect, each with a one-sentence reason citing the diff; never dismiss a rule because it is hard to check. Run each remaining canonical probe helper and collect the listed text, control states and images in your local browser, one capture.readCopy call per example on screen (each label/helper pair or repeated message), then call review_ui with the same project and change (and the same manifests, if you sent any), the evidence bundle, lint (each tool's checkedRules and failingRules) and dismissed${traceId ? `, and traceId ${traceId}, so its verdicts join this trace` : ""}. Report agent-tier checks yourself, citing each rule's ruleSet and revisionId.`
   };
 }
 
@@ -530,7 +538,7 @@ export function evaluateCanonicalProbe(rule: Extract<DesignRule, { enforcement: 
     const stampReason = !observed.probe ? "The observation was not produced by a Bugspray canonical probe helper."
       : observed.probe.id !== id ? `The observation was stamped by probe ${observed.probe.id}, not ${id}.`
       : observed.probe.version !== canonical.version ? `Probe helper v${observed.probe.version} is not the supported v${canonical.version}; update the helper.`
-      : factReason(observationId, observed.probe.facts);
+      : factReason("primary" in canonical ? probeObservationId(canonical.primary, expectation.observation) : observationId, observed.probe.facts);
     if (stampReason) return { expected, observed, ...unverified("missing_evidence", stampReason, { explanation: probeEvidence }) };
     return { expected, observed, ...compareObservation(expected, observed) };
   });

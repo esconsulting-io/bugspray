@@ -12,13 +12,828 @@ export type CanonicalExpectation = {
     before: boolean;
     after: boolean;
 };
-/**
- * Canonical probes Bugspray ships as Playwright helpers (`apps/server/src/ui-review-probes.ts`, published to the plugin as
- * `plugins/bugspray/skills/review-ui-before-push/probes/bugspray-probes.mjs`). The catalog lives in
- * shared code so the server can verify a stamped observation against the same definition the helper
- * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
- */
 export declare const canonicalProbes: {
+    readonly "focus-on-dismissal": {
+        readonly version: number;
+        readonly primary: "dismiss-returns-focus";
+        readonly supplement: "dismissal-focus-paths";
+        readonly targets: {
+            readonly primary: `Targets for dismiss-returns-focus: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for dismissal-focus-paths: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "invalid-field-focus-order": {
+        readonly version: number;
+        readonly primary: "invalid-field-revealed";
+        readonly supplement: "validation-order";
+        readonly targets: {
+            readonly primary: `Targets for invalid-field-revealed: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for validation-order: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "contained-horizontal-scroll": {
+        readonly version: number;
+        readonly primary: "no-horizontal-overflow";
+        readonly supplement: "regional-overflow";
+        readonly targets: {
+            readonly primary: `Targets for no-horizontal-overflow: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for regional-overflow: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "row-and-cell-actions": {
+        readonly version: number;
+        readonly primary: "row-opens-record";
+        readonly supplement: "independent-cell-effect";
+        readonly targets: {
+            readonly primary: `Targets for row-opens-record: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for independent-cell-effect: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "protected-draft-exits": {
+        readonly version: number;
+        readonly primary: "dismissal-guards-draft";
+        readonly supplement: "draft-exit-decisions";
+        readonly targets: {
+            readonly primary: `Targets for dismissal-guards-draft: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for draft-exit-decisions: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "read-error-and-retry": {
+        readonly version: number;
+        readonly primary: "failed-load-shows-error";
+        readonly supplement: "scoped-read-retry";
+        readonly targets: {
+            readonly primary: `Targets for failed-load-shows-error: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for scoped-read-retry: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "complete-filter-reset": {
+        readonly version: number;
+        readonly primary: "remove-last-filter";
+        readonly supplement: "restored-result-set";
+        readonly targets: {
+            readonly primary: `Targets for remove-last-filter: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for restored-result-set: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "destructive-and-reversible": {
+        readonly version: number;
+        readonly primary: "destructive-opens-confirmation";
+        readonly supplement: "confirmation-decline";
+        readonly targets: {
+            readonly primary: `Targets for destructive-opens-confirmation: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for confirmation-decline: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "single-dialog-dismissal": {
+        readonly version: number;
+        readonly primary: "redundant-dismissal-controls";
+        readonly supplement: "dialog-controls";
+        readonly targets: {
+            readonly primary: `Targets for redundant-dismissal-controls: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for dialog-controls: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "commit-preserves-context": {
+        readonly version: number;
+        readonly primary: "return-preserves-context";
+        readonly supplement: "panel-commit-result";
+        readonly targets: {
+            readonly primary: `Targets for return-preserves-context: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for panel-commit-result: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "named-confirmation": {
+        readonly version: number;
+        readonly primary: "destructive-opens-confirmation";
+        readonly supplement: "confirmation-content";
+        readonly targets: {
+            readonly primary: `Targets for destructive-opens-confirmation: ${string}.`;
+            readonly reset: "Restore the same subject and starting state for the supplemental check.";
+            readonly supplement: `Targets for confirmation-content: ${string}.`;
+        };
+        readonly expect: readonly CanonicalExpectation[];
+    };
+    readonly "secondary-settings": {
+        readonly version: 1;
+        readonly targets: {
+            readonly toggle: "The same disclosure in both states.";
+            readonly settings: "Secondary controls revealed by the disclosure.";
+            readonly primary: "Frequent actions visible in both modes.";
+            readonly position: "Visible selection or position.";
+        };
+        readonly expect: {
+            readonly observation: "initial" | "expanded" | "collapsed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "submission-recovery": {
+        readonly version: 1;
+        readonly targets: {
+            readonly submit: "Submit on a disposable fixture.";
+            readonly write: "Isolated submission endpoint to intercept with 503.";
+            readonly region: "Affected task region.";
+            readonly notice: "Specific explanation for the uncertain outcome.";
+            readonly check: "Check the saved state.";
+            readonly read: "Expected scoped verification request.";
+            readonly response: "Fixture for the verification response.";
+            readonly result: "Visible verification result for the submitted object.";
+            readonly signals: "Retained selection or input values.";
+        };
+        readonly expect: {
+            readonly observation: "explained" | "verified" | "no-repeat";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "pointer-opens-record": {
+        readonly version: 1;
+        readonly targets: {
+            readonly cell: "Noninteractive cell in the record row.";
+            readonly destination: "Heading unique to the expected record.";
+        };
+        readonly expect: {
+            readonly observation: "opened";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "cancel-deletion": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trigger: "Delete action on disposable data.";
+            readonly record: "Record identifier visible behind confirmation.";
+            readonly dialog: "Confirmation for this item.";
+            readonly cancel: "Cancel button inside the confirmation.";
+        };
+        readonly expect: {
+            readonly observation: "pending" | "retained";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
+    readonly "dismissal-focus-paths": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Open the surface with a removed opener or a usable outside focus target.";
+            readonly surface: "Open surface.";
+            readonly heading: "Retained heading when the opener disappears.";
+            readonly outside: "Focusable workspace control outside the surface.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "fallback";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "outside";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "validation-order": {
+        readonly version: 1;
+        readonly targets: {
+            readonly submit: "Submit invalid form.";
+            readonly field: "Initially collapsed field.";
+            readonly error: "Associated correction message.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "revealed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "before-focus";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "regional-overflow": {
+        readonly version: 1;
+        readonly targets: {
+            readonly workspace: "Workspace or panel containing the regions.";
+            readonly allowed: "Permitted horizontal scroll owners within this workspace.";
+            readonly wrap: "Long values that must actually wrap, or an empty array.";
+            readonly width: "Narrow viewport width.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "contained";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "wrapped";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "independent-cell-effect": {
+        readonly version: 1;
+        readonly targets: {
+            readonly control: "Independent control within a cell.";
+            readonly effect: "Visible result specific to this control, initially absent.";
+            readonly destinations: "All record destinations or details, initially closed.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "effect";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "stationary";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "draft-exit-decisions": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Open a clean disposable editor for each exit.";
+            readonly field: "Editable field.";
+            readonly draft: "Disposable replacement text.";
+            readonly exits: "All supported dismissal, navigation or selection controls and Escape as applicable.";
+            readonly guard: "Decision, Keep editing and Discard controls.";
+            readonly reopen: "Reopen the same record after discarding.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "protected";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "kept";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "discarded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "scoped-read-retry": {
+        readonly version: 1;
+        readonly targets: {
+            readonly load: "Load the read under test.";
+            readonly request: "Exact request pattern to fail once.";
+            readonly region: "Owner of this read.";
+            readonly errors: "All error messages for the operation.";
+            readonly retry: "Retry action in this region.";
+            readonly empty: "Successful empty result in the region.";
+            readonly response: "Successful empty response for this operation.";
+            readonly retained: "Stable report or tab identities that must remain visible.";
+            readonly navigation: "Unaffected navigation controls that must remain reachable.";
+            readonly unrelated: "Other request patterns that must not repeat on retry.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "failed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "scoped";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "retried";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "empty";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "restored-result-set": {
+        readonly version: 1;
+        readonly targets: {
+            readonly search: "Search input.";
+            readonly remove: "Last filter removal control.";
+            readonly records: "All rendered result items in this controlled, unpaginated example.";
+            readonly attribute: "Attribute containing stable record IDs.";
+            readonly expected: "Complete expected unique IDs.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "query";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "results";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "confirmation-decline": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trigger: "Disposable destructive command.";
+            readonly dialog: "Decision dialog.";
+            readonly decline: "Safe choice inside the dialog.";
+            readonly signals: "Target and retained draft signals.";
+            readonly reversible: "Reversible draft removal action, row and possible confirmation.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "declined";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "reversible";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "dialog-controls": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Open the same clean ordinary dialog.";
+            readonly dialog: "Dialog container.";
+            readonly header: "Dialog header.";
+            readonly close: "Icon-only Close button.";
+            readonly name: "Expected accessible name.";
+            readonly icon: "Close icon inside the button.";
+            readonly footer: "Native footer when the dialog has a task.";
+            readonly commit: "Task action in the footer, when applicable.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "header";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "footer";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "escape";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "closed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "panel-commit-result": {
+        readonly version: 1;
+        readonly targets: {
+            readonly dialog: "Open action dialog.";
+            readonly commit: "Action completing the operation.";
+            readonly panel: "Panel specific to the open record.";
+            readonly row: "Row specific to the same record.";
+            readonly panelState: "Expected new status in the panel.";
+            readonly rowState: "Expected new status on the row.";
+            readonly search: "Retained list query.";
+            readonly scroller: "List scroll owner.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "closed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "updated";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "context";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "confirmation-content": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trigger: "Action opening the decision.";
+            readonly dialog: "Confirmation dialog.";
+            readonly heading: "Heading with expected action and item.";
+            readonly consequence: "Visible consequence matching the operation.";
+            readonly footer: "Decision footer.";
+            readonly confirm: "Expected accessible name of the committing button.";
+            readonly safe: "Expected accessible name of the safe choice.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "decision";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "choices";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "facts-match-object": {
+        readonly version: 1;
+        readonly targets: {
+            readonly switchObject: "Open another object from an already loaded one.";
+            readonly previous: "Visible facts specific to the original object.";
+            readonly loading: "Pending state of the new object.";
+            readonly error: "Failed state of the new object.";
+            readonly request: "New object read pattern to delay and fail.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "pending";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "failed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-recovery": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Restore the closed preview before each trial.";
+            readonly open: "Preview launcher.";
+            readonly pane: "Preview region.";
+            readonly run: "Run action within the ready pane.";
+            readonly load: "Load request pattern, progress, error, named retry, empty result and empty response.";
+            readonly execute: "Run request pattern, progress, error, named retry, empty result and empty response.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "load-progress";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "load-error";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "load-retry";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "run-progress";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "run-error";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "run-retry";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-isolation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Arrange the first resource with preview closed.";
+            readonly open: "Open the preview.";
+            readonly pane: "Preview container.";
+            readonly close: "Close preview.";
+            readonly run: "Start a disposable preview trial.";
+            readonly resource: "Authoritative resource signals including its revision.";
+            readonly switchObject: "Switch to another resource.";
+            readonly second: "Second resource identity.";
+            readonly late: "Output unique to the delayed run.";
+            readonly request: "Request to delay.";
+            readonly response: "Response containing that unique output.";
+            readonly shared: "If preview can change shared data, the named command, expected name and confirmation or immediate policy. Otherwise null.";
+            readonly controls: "All shared mutation controls, including disabled actions.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "unchanged";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "after-switch";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "after-close";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "shared-action";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "section-link-and-history": {
+        readonly version: 1;
+        readonly targets: {
+            readonly first: "Direct section URL, link and heading.";
+            readonly second: "Another section URL, link and heading on the same object.";
+            readonly object: "Visible identity specific to the intended object.";
+            readonly parent: "Breadcrumb link, expected parent URL and destination heading.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "direct";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "reload";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "switch";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "back";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "forward";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "parent";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "retain-drafts-when-switching": {
+        readonly version: 1;
+        readonly targets: {
+            readonly field: "Visible editable text field.";
+            readonly draft: "A distinct disposable edit.";
+            readonly object: "Current object identity.";
+            readonly away: "Link and heading of the second section.";
+            readonly back: "Link and heading of the original section.";
+            readonly guard: "When a switch risks losing work, the confirmation and Keep editing button.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "edited";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "protected";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "guard-departure-with-unsaved-work": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Arrange a disposable clean editor with its previous history entry before each trial.";
+            readonly field: "Text field in the current editor.";
+            readonly draft: "Disposable replacement value.";
+            readonly parent: "Parent link and expected destination.";
+            readonly history: "Expected destination of Back.";
+            readonly guard: "Confirmation with Keep editing and Discard controls.";
+            readonly save: "Save button, request pattern and confirmation response fixture, or null for a decision without Save.";
+            readonly reopen: "Reopen the same record from the destination to verify the stored value.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "parent-keep";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "parent-discard";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "parent-save";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "history-keep";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "history-discard";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "history-save";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "restore-directory-context": {
+        readonly version: 1;
+        readonly targets: {
+            readonly launcher: "Record in the arranged directory.";
+            readonly object: "Expected object heading.";
+            readonly back: "Return to the directory.";
+            readonly signals: "Visible search or sort state and corresponding results.";
+            readonly scroller: "Directory scroll owner.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "opened";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "restored";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-returns-context": {
+        readonly version: 1;
+        readonly targets: {
+            readonly launcher: "Preview action.";
+            readonly pane: "Preview container.";
+            readonly entry: "Expected initial focus target inside the pane.";
+            readonly close: "Visible Close or Back inside the pane.";
+            readonly selection: "Selected record identity.";
+            readonly draft: "Text field with unsaved input.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "entered";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "returned";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "retained";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preview-stale-output": {
+        readonly version: 1;
+        readonly targets: {
+            readonly input: "Editable query field.";
+            readonly changed: "Second query, distinct from the first.";
+            readonly run: "Preview action.";
+            readonly previous: "First query result.";
+            readonly next: "Distinct second result.";
+            readonly region: "Output region containing results and notice.";
+            readonly notice: "Explicit earlier-input notice, located by its text.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "initial";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "stale";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "current";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "preserve-work": {
+        readonly version: 2;
+        readonly targets: {
+            readonly toggle: "Collapsed ActionBar disclosure.";
+            readonly settings: "Settings region revealed in detailed mode.";
+            readonly signals: "Object, position, preferences and running-state signals visible in both modes.";
+            readonly advancing: "Set true for active numeric playback. Also run separately paused with a fixed position.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "expanded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "collapsed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "companion-context": {
+        readonly version: 2;
+        readonly targets: {
+            readonly open: "Action opening related evidence.";
+            readonly primary: "Primary pane.";
+            readonly companion: "Evidence pane.";
+            readonly back: "Return control inside the companion.";
+            readonly object: "Object identifier visible in both contexts.";
+            readonly signals: "Primary pane position, selection and settings to compare on return.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "opened";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "returned";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "named-facts": {
+        readonly version: 1;
+        readonly targets: {
+            readonly facts: "Visible facts region or group.";
+            readonly name: "Expected accessible name of the facts region.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "named-region";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "extra-main";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "keyboard-section-navigation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly link: "A section link that is not current yet.";
+            readonly heading: "The destination section heading, scoped to the expected object and section.";
+            readonly content: "Content area of that same section.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "heading";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "current";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "usable-focus";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
     readonly "return-preserves-context": {
         readonly version: 1;
         readonly targets: {
@@ -682,6 +1497,24 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "settings-action-gap": {
+        readonly version: 1;
+        readonly targets: {
+            readonly field: "Nearest visible field in the settings section, excluding integrated controls.";
+            readonly action: "One standalone action in that section. Include disabled actions in separate runs.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "desktop-crowded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }, {
+            readonly observation: "phone-crowded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "drawer-header-scroll-fade": {
         readonly version: 2;
         readonly targets: {
@@ -795,12 +1628,159 @@ export declare function createUiReviewCapture(page: Page, screen: string, scope:
      * not visible is left out, so review_ui reports it missing instead of judging an incomplete comparison.
      */
     readCopy(instance: string, location: string, parts: Record<string, Locator>, actions?: Record<string, Locator>): Promise<void>;
+    /** Supply one table or grid. Keep every visible column label in the same example as the surrounding copy. */
+    readTableCopy(instance: string, location: string, table: Locator, parts?: Record<string, Locator>, actions?: Record<string, Locator>): Promise<void>;
+    /** Judge images apply to the whole bundle. Capture each chart in a separate bundle. */
+    readChart(instance: string, location: string, panel: Locator): Promise<void>;
     /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
     readImage(id: string, locator: Locator): Promise<void>;
     /** The bundle to pass as review_ui `evidence`. The server validates it. */
     evidence(): Promise<CapturedEvidence>;
 };
 export type UiReviewCapture = ReturnType<typeof createUiReviewCapture>;
+type VisibleReading = Extract<TargetReading, {
+    status: "visible";
+}>;
+type PropertyKeyPath = "status" | Exclude<keyof VisibleReading, "style" | "scroll" | "box"> | `style.${keyof VisibleReading["style"]}` | `scroll.${keyof VisibleReading["scroll"]}` | `box.${keyof VisibleReading["box"]}`;
+type ReadingRef = {
+    frame: string;
+    target: string;
+} & ({
+    property: PropertyKeyPath;
+} | {
+    relativeTo: string;
+    geometry: keyof NonNullable<ReturnType<typeof reviewGeometry>>;
+});
+export type ReviewAssertion = {
+    id: string;
+    read: ReadingRef;
+    compare: "equals" | "differs" | "at-least" | "at-most";
+    expected: string | number | boolean | ReadingRef;
+    /** Optional multiplier for numeric expectations such as a minimum gap ratio. */
+    factor?: number;
+};
+/** Evaluate individual observations locally. Unknown data never counts as an observed difference. */
+export declare function compareReviewSeries(series: Awaited<ReturnType<typeof collectReviewSeries>>, assertions: readonly ReviewAssertion[]): {
+    id: string;
+    actual: string | number | boolean | null | undefined;
+    expected: string | number | boolean | null | undefined;
+    matches: boolean | null;
+}[];
+export type ReviewTarget = {
+    locator: Locator;
+    /** Check the computed role/name without copying an accessibility subtree. */
+    accessible?: {
+        role: Parameters<Page["getByRole"]>[0];
+        name: string;
+    };
+    /** Collect only explicitly requested visible copy. */
+    copy?: boolean;
+    /** Optional known owner, such as the expected footer or active panel. */
+    owner?: Locator;
+};
+export type ReviewFrame = {
+    id: string;
+    label: string;
+    viewport?: {
+        width: number;
+        height: number;
+    };
+    arrange?: () => Promise<void>;
+    ready: Locator;
+    targets: Record<string, ReviewTarget>;
+    /** Capture the visible viewport only when the fixture is approved to share. */
+    screenshot?: boolean;
+};
+declare function inspectReviewTarget(page: Page, target: ReviewTarget): Promise<{
+    status: "hidden" | "missing";
+} | {
+    nameMatches: boolean | undefined;
+    owned: boolean | undefined;
+    copy: string | undefined;
+    tag: string;
+    slot: string | null;
+    focused: boolean;
+    disabled: boolean;
+    expanded: string | null;
+    current: string | null;
+    selected: string | null;
+    sort: string | null;
+    scroll: {
+        left: number;
+        top: number;
+        width: number;
+        height: number;
+        clientWidth: number;
+        clientHeight: number;
+    };
+    centerHit: boolean;
+    style: {
+        display: string;
+        position: string;
+        direction: string;
+        flexDirection: string;
+        gap: string;
+        padding: string;
+        fontSize: string;
+        lineHeight: string;
+        fontWeight: string;
+        color: string;
+        background: string;
+        whiteSpace: string;
+        overflowX: string;
+        overflowY: string;
+        textOverflow: string;
+        borderWidth: string;
+        stroke: string;
+        strokeDasharray: string;
+        opacity: string;
+    };
+    status: "visible";
+    box: {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    };
+}>;
+type TargetReading = Awaited<ReturnType<typeof inspectReviewTarget>>;
+type ReviewScreenshot = {
+    id: string;
+    label: string;
+    viewport: {
+        width: number;
+        height: number;
+    };
+    contentType: "image/png";
+    base64: string;
+};
+/** Local evidence for one rule or checklist point. Measurements do not stamp an automatic verdict. */
+export declare function collectReviewSeries(page: Page, reference: string, revision: string, frames: readonly ReviewFrame[]): Promise<{
+    reference: string;
+    revision: string;
+    readings: {
+        id: string;
+        label: string;
+        viewport: {
+            width: number;
+            height: number;
+        };
+        targets: Record<string, TargetReading>;
+    }[];
+    screenshots: ReviewScreenshot[];
+}>;
+/** Signed gaps in CSS pixels. Negative values indicate overlap on that axis. */
+export declare function reviewGeometry(a: TargetReading, b: TargetReading): {
+    horizontalGap: number;
+    verticalGap: number;
+    topDelta: number;
+    bottomDelta: number;
+    leftDelta: number;
+    rightDelta: number;
+    heightDelta: number;
+    widthDelta: number;
+    overlap: boolean;
+} | null;
 /**
  * The text a reader can see in one element, whitespace collapsed, or undefined when the element is not visible.
  * Unlike innerText it leaves out a closed <select>'s other options, closed listboxes and menus, aria-hidden
@@ -825,7 +1805,264 @@ type TranscriptMessage = {
     replyCount?: number;
     replies?: readonly TranscriptMessage[];
 };
+type Destination = {
+    url: string;
+    heading: Locator;
+};
+type Section = {
+    link: Locator;
+    heading: Locator;
+};
+type Guard = {
+    dialog: Locator;
+    keep: Locator;
+};
+type RequestPattern = string | RegExp;
+type PreviewOperation = {
+    request: RequestPattern;
+    progress: Locator;
+    error: Locator;
+    retry: Locator;
+    name: string;
+    empty: Locator;
+    response: unknown;
+};
 type Targets = {
+    "secondary-settings": {
+        toggle: Locator;
+        settings: Locator;
+        primary: readonly Locator[];
+        position: Locator;
+    };
+    "submission-recovery": {
+        submit: Locator;
+        write: RequestPattern;
+        region: Locator;
+        notice: Locator;
+        check: Locator;
+        read: RequestPattern;
+        response: unknown;
+        result: Locator;
+        signals: readonly Locator[];
+    };
+    "pointer-opens-record": {
+        cell: Locator;
+        destination: Locator;
+    };
+    "cancel-deletion": {
+        trigger: Locator;
+        record: Locator;
+        dialog: Locator;
+        cancel: Locator;
+    };
+    "dismissal-focus-paths": {
+        reset: (path: "fallback" | "outside") => Promise<void>;
+        surface: Locator;
+        heading: Locator;
+        outside: Locator;
+    };
+    "validation-order": {
+        submit: Locator;
+        field: Locator;
+        error: Locator;
+    };
+    "regional-overflow": {
+        workspace: Locator;
+        allowed: readonly Locator[];
+        wrap: readonly Locator[];
+        width: number;
+    };
+    "independent-cell-effect": {
+        control: Locator;
+        effect: Locator;
+        destinations: Locator;
+    };
+    "draft-exit-decisions": {
+        reset: () => Promise<void>;
+        field: Locator;
+        draft: string;
+        exits: readonly (Locator | "Escape")[];
+        guard: Guard & {
+            discard: Locator;
+        };
+        reopen: Locator;
+    };
+    "scoped-read-retry": {
+        load: () => Promise<void>;
+        request: RequestPattern;
+        region: Locator;
+        errors: Locator;
+        retry: Locator;
+        empty: Locator;
+        response: unknown;
+        retained: readonly Locator[];
+        navigation: readonly Locator[];
+        unrelated: readonly RequestPattern[];
+    };
+    "restored-result-set": {
+        search: Locator;
+        remove: Locator;
+        records: Locator;
+        attribute: string;
+        expected: readonly string[];
+    };
+    "confirmation-decline": {
+        trigger: Locator;
+        dialog: Locator;
+        decline: Locator;
+        signals: readonly Locator[];
+        reversible: {
+            remove: Locator;
+            row: Locator;
+            confirmation: Locator;
+        };
+    };
+    "dialog-controls": {
+        reset: () => Promise<void>;
+        dialog: Locator;
+        header: Locator;
+        close: Locator;
+        name: string;
+        icon: Locator;
+    } & ({
+        footer: Locator;
+        commit: Locator;
+    } | {
+        footer: null;
+        commit: null;
+    });
+    "panel-commit-result": {
+        dialog: Locator;
+        commit: Locator;
+        panel: Locator;
+        row: Locator;
+        panelState: Locator;
+        rowState: Locator;
+        search: Locator;
+        scroller: Locator;
+    };
+    "confirmation-content": {
+        trigger: Locator;
+        dialog: Locator;
+        heading: Locator;
+        consequence: Locator;
+        footer: Locator;
+        confirm: string;
+        safe: string;
+    };
+    "facts-match-object": {
+        switchObject: Locator;
+        previous: Locator;
+        loading: Locator;
+        error: Locator;
+        request: RequestPattern;
+    };
+    "preview-recovery": {
+        reset: () => Promise<void>;
+        open: Locator;
+        pane: Locator;
+        run: Locator;
+        load: PreviewOperation;
+        execute: PreviewOperation;
+    };
+    "preview-isolation": {
+        reset: () => Promise<void>;
+        open: Locator;
+        pane: Locator;
+        close: Locator;
+        run: Locator;
+        resource: readonly Locator[];
+        switchObject: Locator;
+        second: Locator;
+        late: Locator;
+        request: RequestPattern;
+        response: unknown;
+        controls: Locator;
+        shared: null | {
+            command: Locator;
+            name: string;
+            request: RequestPattern;
+            confirmation: null | {
+                dialog: Locator;
+                cancel: Locator;
+            };
+        };
+    };
+    "section-link-and-history": {
+        first: Section & Destination;
+        second: Section & Destination;
+        object: Locator;
+        parent: Section & Destination;
+    };
+    "retain-drafts-when-switching": {
+        field: Locator;
+        draft: string;
+        object: Locator;
+        away: Section;
+        back: Section;
+        guard?: Guard;
+    };
+    "guard-departure-with-unsaved-work": {
+        reset: () => Promise<void>;
+        field: Locator;
+        draft: string;
+        parent: Destination & {
+            link: Locator;
+        };
+        history: Destination;
+        guard: Guard & {
+            discard: Locator;
+        };
+        save: {
+            button: Locator;
+            request: RequestPattern;
+            response: unknown;
+        } | null;
+        reopen: Locator;
+    };
+    "restore-directory-context": {
+        launcher: Locator;
+        object: Locator;
+        back: Locator;
+        signals: readonly Locator[];
+        scroller: Locator;
+    };
+    "preview-returns-context": {
+        launcher: Locator;
+        pane: Locator;
+        entry: Locator;
+        close: Locator;
+        selection: Locator;
+        draft: Locator;
+    };
+    "preview-stale-output": {
+        input: Locator;
+        changed: string;
+        run: Locator;
+        previous: Locator;
+        next: Locator;
+        region: Locator;
+        notice: Locator;
+    };
+    "preserve-work": {
+        toggle: Locator;
+        settings: Locator;
+        advancing?: boolean;
+        signals: {
+            object: Locator;
+            position: Locator;
+            preferences: Locator;
+            running: Locator;
+        };
+    };
+    "companion-context": {
+        open: Locator;
+        primary: Locator;
+        companion: Locator;
+        back: Locator;
+        object: Locator;
+        signals: readonly Locator[];
+    };
     "return-preserves-context": {
         launcher: Locator;
         detail: Locator;
@@ -1031,6 +2268,19 @@ type Targets = {
         workspace: Locator;
         width?: number;
     };
+    "named-facts": {
+        facts: Locator;
+        name: string;
+    };
+    "keyboard-section-navigation": {
+        link: Locator;
+        heading: Locator;
+        content: Locator;
+    };
+    "settings-action-gap": {
+        field: Locator;
+        action: Locator;
+    };
     "drawer-header-scroll-fade": {
         header: Locator;
         scroller: Locator;
@@ -1040,8 +2290,15 @@ type Targets = {
         makeUnavailable: () => Promise<void>;
     };
 };
-export type ProbeTargets = Targets;
+type PairedId = Exclude<CanonicalProbeId, keyof Targets>;
+export type ProbeTargets = Targets & {
+    [K in PairedId]: {
+        primary: Targets[typeof canonicalProbes[K]["primary"]];
+        reset: () => Promise<void>;
+        supplement: Targets[typeof canonicalProbes[K]["supplement"]];
+    };
+};
 export declare function createUiReviewProbes(capture: UiReviewCapture, settleMs?: number): {
-    run<P extends CanonicalProbeId>(probe: P, targets: Targets[P]): Promise<void>;
+    run: <P extends CanonicalProbeId>(probe: P, targets: ProbeTargets[P]) => Promise<void>;
 };
 export {};

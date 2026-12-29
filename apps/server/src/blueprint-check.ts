@@ -59,13 +59,30 @@ function clefCriterion({ criterion, method, images }: BlueprintJudgeRequest) {
 
 async function evaluatePoint(point: ChecklistPoint, evidence: SubmitBlueprintCheck, minConfidence: number, judge: BlueprintJudge): Promise<BlueprintPointResult> {
   const base = { pointId: point.id, pointText: point.text, method: point.method, required: point.required };
-  if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
   if (point.method === "phone" && evidence.widths === "desktop") {
     const ignored = evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH).length;
     const note = !ignored ? "" : ignored === 1 ? " The phone-size screenshot sent was ignored for this point." : " The phone-size screenshots sent were ignored for this point.";
     return { ...base, outcome: "out-of-scope", now: null, shouldBe: null, reason: `${DESKTOP_ONLY}${note}`, imageId: null, region: null };
   }
 
+  if (point.appliesWhen) {
+    const feature = evidence.capabilities?.find(item => item.id === point.appliesWhen);
+    if (!feature) return { ...base, ...unverified(`Confirm whether this screen supports ${point.appliesWhen} and inspect its controls.`) };
+    const deletion = evidence.capabilities?.find(item => item.id === "deletion");
+    if (feature.id === "remove-or-delete" && !feature.supported && (deletion?.supported || deletion?.rendered)) {
+      return { ...base, ...unverified("Deletion evidence conflicts with the reported removal scope.") };
+    }
+    if (!feature.supported) {
+      if (feature.rendered || evidence.observations?.some(item => item.pointId === point.id)) {
+        return { ...base, ...unverified(`Resolve conflicting evidence for ${feature.id}.`) };
+      }
+      return { ...base, outcome: "out-of-scope", reason: `${feature.id} is outside this workflow. ${feature.basis}`,
+        now: null, shouldBe: null, imageId: null, region: null };
+    }
+    if (!feature.rendered) return { ...base, outcome: "fail", now: `The expected ${feature.id} control is missing.`,
+      shouldBe: point.text, reason: null, imageId: null, region: null };
+  }
+  if (point.method === "interaction") return { ...base, ...evaluateInteraction(point, evidence) };
   const screenshots = point.method === "phone"
     ? evidence.screenshots.filter(shot => shot.viewport.width <= PHONE_MAX_WIDTH)
     // Prefer the wider screenshots for layout and wording; fall back to whatever was sent.
@@ -138,6 +155,9 @@ function evaluateInteraction(point: ChecklistPoint, evidence: SubmitBlueprintChe
     if (!named || named.probe !== probeId) {
       return unverified(`The agent sent a click-through that doesn't test this point (it needs the ${probeId} helper).`);
     }
+    if (observation.probe.version !== canonical.version) {
+      return unverified(`Bugspray received ${probeId} v${observation.probe.version}. This server supports v${canonical.version}. Align the plugin and server versions and rerun the click-through.`);
+    }
     const expectation = canonical.expect.find(item => item.observation === named.observation)!;
     observations.push({
       id: probeObservationId(probeId, named.observation), action: point.text, target: named.observation, state: expectation.state,
@@ -165,6 +185,45 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "secondary-settings": "Secondary settings did not toggle cleanly or primary controls disappeared.",
+  "submission-recovery": "The uncertain submission lost context, lacked a recovery path or submitted again.",
+  "pointer-opens-record": "Clicking an ordinary cell did not open the expected record.",
+  "cancel-deletion": "The record disappeared before confirmation or was lost on cancellation.",
+  "focus-on-dismissal": "One or more checks failed for “Dismissal returns focus and respects outside focus”.",
+  "invalid-field-focus-order": "One or more checks failed for “Invalid fields reveal corrections before receiving focus”.",
+  "contained-horizontal-scroll": "One or more checks failed for “Only designated regions scroll sideways”.",
+  "row-and-cell-actions": "One or more checks failed for “Row activation leaves independent controls free to act”.",
+  "protected-draft-exits": "One or more checks failed for “Dirty drafts survive dismissal until a decision”.",
+  "read-error-and-retry": "One or more checks failed for “Failed reads offer a scoped retry and distinguish empty results”.",
+  "complete-filter-reset": "One or more checks failed for “Removing a final filter restores all matching records”.",
+  "destructive-and-reversible": "One or more checks failed for “Declining preserves the record and reversible changes skip confirmation”.",
+  "single-dialog-dismissal": "One or more checks failed for “One icon-only header control and Escape dismiss the dialog”.",
+  "commit-preserves-context": "One or more checks failed for “Completion updates both views and retains the list”.",
+  "named-confirmation": "One or more checks failed for “Consequential actions name the target, effect and choices before commitment”.",
+  "dismissal-focus-paths": "Dismissal lost the retained heading or moved focus away from another task.",
+  "validation-order": "Focus reached the invalid field before its message was visible.",
+  "regional-overflow": "Unexpected horizontal overflow, clipped text or an unwrapped long value was found.",
+  "independent-cell-effect": "The row action did not produce its expected effect or opened another record.",
+  "draft-exit-decisions": "The editor lost work before a decision or did not honor the chosen outcome.",
+  "scoped-read-retry": "Recovery repeated the wrong read, lost context or presented failure as empty.",
+  "restored-result-set": "Filter removal lost the query or restored the wrong records.",
+  "confirmation-decline": "Declining lost the record or draft, or a reversible removal asked for confirmation.",
+  "dialog-controls": "The close icon, footer action or Escape path is missing or misplaced.",
+  "panel-commit-result": "The dialog stayed open, a view remained stale, or the list lost context.",
+  "confirmation-content": "Confirmation was a form, lacked the consequence or did not name both choices.",
+  "facts-match-object": "Previous object facts remained while loading or after failure.",
+  "preview-recovery": "Preview progress, failure or recovery escaped the pane or retried the wrong operation.",
+  "preview-isolation": "Closing or switching previews changed the underlying record or showed results from the previous resource.",
+  "section-link-and-history": "Direct entry, reload, section history or the parent breadcrumb led to the wrong place.",
+  "retain-drafts-when-switching": "Changing sections lost a draft without a decision.",
+  "guard-departure-with-unsaved-work": "An exit lost edits, discarded the wrong state or continued before save confirmation.",
+  "restore-directory-context": "The directory lost its previous controls, results or scroll position.",
+  "preview-returns-context": "Preview lost focus, the selection or unsaved input.",
+  "preview-stale-output": "The notice failed to track the inputs used by the displayed output.",
+  "preserve-work": "Changing display mode lost focus, expanded state or working context.",
+  "companion-context": "Related evidence lost the object, context or return path.",
+  "named-facts": "The facts region lacks its expected accessible name or the page has multiple main landmarks.",
+  "keyboard-section-navigation": "Keyboard navigation lost focus or did not identify and display the chosen section.",
   "return-preserves-context": "The detail did not open and close with the original values and scroll position intact.",
   "select-visible-labels": "A selector lacks a visible label or shares its name with a peer.",
   "tab-content-gap": "The first text or frame sits too close to the tab divider.",
@@ -207,6 +266,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "redundant-dismissal-controls": "Bugspray's click-through found two controls that dismiss the same surface with the same outcome.",
   "failed-load-shows-error": "Bugspray's click-through made loading fail, and the screen didn't show an error with a way to try again (or showed an empty state instead).",
   "no-horizontal-overflow": "Bugspray's click-through found the screen scrolls sideways at a narrow width.",
+  "settings-action-gap": "A standalone settings action is closer to the nearest field than the small spacing token allows.",
   "drawer-header-scroll-fade": "Bugspray found the drawer header fade was missing after scrolling or stayed visible at the top.",
   "disabled-when-unavailable": "Bugspray's click-through showed the control stays usable when it shouldn't be."
 };

@@ -190,6 +190,14 @@ try {
       { ...byResult.get("composition/dismissal-returns-focus-to-opener"), verdict: "not_applicable", reportedBy: "agent", reason: "Dismissed by the agent: The diff adds no dismissible surface with its own opener." });
     assert.equal(byResult.get("visual-design/approved-palette-only")?.verdict, "fail");
     assert.equal(byResult.get("visual-design/approved-palette-only")?.reportedBy, "agent");
+    for (const checkedRules of [undefined, [], ["different/no-raw-color"], ["acorn/no-raw-color"]]) {
+      const clean = await tool<Reported>("review_ui", { ...described,
+        ruleIds: ["visual-design/approved-palette-only"], evidence, manifests,
+        lint: [{ tool: "stylelint", checkedRules, failingRules: [] }] });
+      const result = clean.results.find(item => item.id === "visual-design/approved-palette-only");
+      assert.equal(result?.verdict, checkedRules?.includes("acorn/no-raw-color") ? "pass" : "unverified");
+      if (result?.verdict === "unverified") assert.match(result.reason ?? "", /coverage for acorn\/no-raw-color/);
+    }
     assert.deepEqual(reported.delegated.lint.map(rule => rule.id), ["composition/native-link-and-button-semantics"], "eslint was not reported, so its rule stays delegated");
     assert(reported.notices.some(notice => notice.startsWith("composition/native-link-and-button-semantics is a lint rule and was not dismissed")), JSON.stringify(reported.notices));
     const after = await traces.get(selection.traceId);

@@ -112,10 +112,10 @@ export const uiReviewInputSchema = z.strictObject({
   manifests: manifestRequests.optional(),
   // The traceId select_ui_rules returned; review_ui appends its evidence and verdicts to that trace.
   traceId: uiRuleTraceIdSchema.optional(),
-  // The lint step's result, per tool: the linter rule names it reported (empty when clean). Grades the lint rules
-  // that tool covers as pass or fail, reported by the agent; a tool left out keeps its rules delegated.
+  // A failure is positive evidence even from older clients. An empty list of failures alone cannot prove coverage.
   lint: z.array(z.strictObject({
     tool: z.enum(["eslint", "stylelint"]),
+    checkedRules: z.array(z.string().trim().min(1).max(120)).max(1000).optional(),
     failingRules: z.array(z.string().trim().min(1).max(120)).max(200)
   })).min(1).max(2).refine(items => new Set(items.map(item => item.tool)).size === items.length, "Report each lint tool once.").optional(),
   // Probe, judge and agent rules the change cannot affect, decided by the agent from its diff. Each is recorded

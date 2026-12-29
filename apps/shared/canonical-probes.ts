@@ -11,7 +11,428 @@ export type CanonicalExpectation = { observation: string; state: "visible" | "fo
  * shared code so the server can verify a stamped observation against the same definition the helper
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
-export const canonicalProbes = {
+function completedSteps<K extends string>(...steps: K[]) {
+  return steps.map(observation => ({ observation, state: "present", before: false, after: true } as const));
+}
+
+const individualProbes = {
+  "secondary-settings": {
+    version: 1,
+    targets: {
+      toggle: "The same disclosure in both states.",
+      settings: "Secondary controls revealed by the disclosure.",
+      primary: "Frequent actions visible in both modes.",
+      position: "Visible selection or position."
+    },
+    expect: completedSteps("initial", "expanded", "collapsed")
+  },
+  "submission-recovery": {
+    version: 1,
+    targets: {
+      submit: "Submit on a disposable fixture.",
+      write: "Isolated submission endpoint to intercept with 503.",
+      region: "Affected task region.",
+      notice: "Specific explanation for the uncertain outcome.",
+      check: "Check the saved state.",
+      read: "Expected scoped verification request.",
+      response: "Fixture for the verification response.",
+      result: "Visible verification result for the submitted object.",
+      signals: "Retained selection or input values."
+    },
+    expect: completedSteps("explained", "verified", "no-repeat")
+  },
+  "pointer-opens-record": {
+    version: 1,
+    targets: {
+      cell: "Noninteractive cell in the record row.",
+      destination: "Heading unique to the expected record."
+    },
+    expect: completedSteps("opened")
+  },
+  "cancel-deletion": {
+    version: 1,
+    targets: {
+      trigger: "Delete action on disposable data.",
+      record: "Record identifier visible behind confirmation.",
+      dialog: "Confirmation for this item.",
+      cancel: "Cancel button inside the confirmation."
+    },
+    expect: completedSteps("pending", "retained")
+  },
+  "dismissal-focus-paths": {
+    version: 1,
+    targets: {
+      reset: "Open the surface with a removed opener or a usable outside focus target.",
+      surface: "Open surface.",
+      heading: "Retained heading when the opener disappears.",
+      outside: "Focusable workspace control outside the surface."
+    },
+    expect: [
+      { observation: "fallback", state: "present", before: false, after: true },
+      { observation: "outside", state: "present", before: false, after: true }
+    ]
+  },
+  "validation-order": {
+    version: 1,
+    targets: {
+      submit: "Submit invalid form.",
+      field: "Initially collapsed field.",
+      error: "Associated correction message."
+    },
+    expect: [
+      { observation: "revealed", state: "present", before: false, after: true },
+      { observation: "before-focus", state: "present", before: false, after: true }
+    ]
+  },
+  "regional-overflow": {
+    version: 1,
+    targets: {
+      workspace: "Workspace or panel containing the regions.",
+      allowed: "Permitted horizontal scroll owners within this workspace.",
+      wrap: "Long values that must actually wrap, or an empty array.",
+      width: "Narrow viewport width."
+    },
+    expect: [
+      { observation: "contained", state: "present", before: false, after: true },
+      { observation: "wrapped", state: "present", before: false, after: true }
+    ]
+  },
+  "independent-cell-effect": {
+    version: 1,
+    targets: {
+      control: "Independent control within a cell.",
+      effect: "Visible result specific to this control, initially absent.",
+      destinations: "All record destinations or details, initially closed."
+    },
+    expect: [
+      { observation: "effect", state: "present", before: false, after: true },
+      { observation: "stationary", state: "present", before: false, after: true }
+    ]
+  },
+  "draft-exit-decisions": {
+    version: 1,
+    targets: {
+      reset: "Open a clean disposable editor for each exit.",
+      field: "Editable field.",
+      draft: "Disposable replacement text.",
+      exits: "All supported dismissal, navigation or selection controls and Escape as applicable.",
+      guard: "Decision, Keep editing and Discard controls.",
+      reopen: "Reopen the same record after discarding."
+    },
+    expect: [
+      { observation: "protected", state: "present", before: false, after: true },
+      { observation: "kept", state: "present", before: false, after: true },
+      { observation: "discarded", state: "present", before: false, after: true }
+    ]
+  },
+  "scoped-read-retry": {
+    version: 1,
+    targets: {
+      load: "Load the read under test.",
+      request: "Exact request pattern to fail once.",
+      region: "Owner of this read.",
+      errors: "All error messages for the operation.",
+      retry: "Retry action in this region.",
+      empty: "Successful empty result in the region.",
+      response: "Successful empty response for this operation.",
+      retained: "Stable report or tab identities that must remain visible.",
+      navigation: "Unaffected navigation controls that must remain reachable.",
+      unrelated: "Other request patterns that must not repeat on retry."
+    },
+    expect: [
+      { observation: "failed", state: "present", before: false, after: true },
+      { observation: "scoped", state: "present", before: false, after: true },
+      { observation: "retried", state: "present", before: false, after: true },
+      { observation: "empty", state: "present", before: false, after: true }
+    ]
+  },
+  "restored-result-set": {
+    version: 1,
+    targets: {
+      search: "Search input.",
+      remove: "Last filter removal control.",
+      records: "All rendered result items in this controlled, unpaginated example.",
+      attribute: "Attribute containing stable record IDs.",
+      expected: "Complete expected unique IDs."
+    },
+    expect: [
+      { observation: "query", state: "present", before: false, after: true },
+      { observation: "results", state: "present", before: false, after: true }
+    ]
+  },
+  "confirmation-decline": {
+    version: 1,
+    targets: {
+      trigger: "Disposable destructive command.",
+      dialog: "Decision dialog.",
+      decline: "Safe choice inside the dialog.",
+      signals: "Target and retained draft signals.",
+      reversible: "Reversible draft removal action, row and possible confirmation."
+    },
+    expect: [
+      { observation: "declined", state: "present", before: false, after: true },
+      { observation: "reversible", state: "present", before: false, after: true }
+    ]
+  },
+  "dialog-controls": {
+    version: 1,
+    targets: {
+      reset: "Open the same clean ordinary dialog.",
+      dialog: "Dialog container.",
+      header: "Dialog header.",
+      close: "Icon-only Close button.",
+      name: "Expected accessible name.",
+      icon: "Close icon inside the button.",
+      footer: "Native footer when the dialog has a task.",
+      commit: "Task action in the footer, when applicable."
+    },
+    expect: [
+      { observation: "header", state: "present", before: false, after: true },
+      { observation: "footer", state: "present", before: false, after: true },
+      { observation: "escape", state: "present", before: false, after: true },
+      { observation: "closed", state: "present", before: false, after: true }
+    ]
+  },
+  "panel-commit-result": {
+    version: 1,
+    targets: {
+      dialog: "Open action dialog.",
+      commit: "Action completing the operation.",
+      panel: "Panel specific to the open record.",
+      row: "Row specific to the same record.",
+      panelState: "Expected new status in the panel.",
+      rowState: "Expected new status on the row.",
+      search: "Retained list query.",
+      scroller: "List scroll owner."
+    },
+    expect: [
+      { observation: "closed", state: "present", before: false, after: true },
+      { observation: "updated", state: "present", before: false, after: true },
+      { observation: "context", state: "present", before: false, after: true }
+    ]
+  },
+  "confirmation-content": {
+    version: 1,
+    targets: {
+      trigger: "Action opening the decision.",
+      dialog: "Confirmation dialog.",
+      heading: "Heading with expected action and item.",
+      consequence: "Visible consequence matching the operation.",
+      footer: "Decision footer.",
+      confirm: "Expected accessible name of the committing button.",
+      safe: "Expected accessible name of the safe choice."
+    },
+    expect: [
+      { observation: "decision", state: "present", before: false, after: true },
+      { observation: "choices", state: "present", before: false, after: true }
+    ]
+  },
+  "facts-match-object": {
+    version: 1,
+    targets: {
+      switchObject: "Open another object from an already loaded one.",
+      previous: "Visible facts specific to the original object.",
+      loading: "Pending state of the new object.",
+      error: "Failed state of the new object.",
+      request: "New object read pattern to delay and fail."
+    },
+    expect: [
+      { observation: "pending", state: "present", before: false, after: true },
+      { observation: "failed", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-recovery": {
+    version: 1,
+    targets: {
+      reset: "Restore the closed preview before each trial.",
+      open: "Preview launcher.",
+      pane: "Preview region.",
+      run: "Run action within the ready pane.",
+      load: "Load request pattern, progress, error, named retry, empty result and empty response.",
+      execute: "Run request pattern, progress, error, named retry, empty result and empty response."
+    },
+    expect: [
+      { observation: "load-progress", state: "present", before: false, after: true },
+      { observation: "load-error", state: "present", before: false, after: true },
+      { observation: "load-retry", state: "present", before: false, after: true },
+      { observation: "run-progress", state: "present", before: false, after: true },
+      { observation: "run-error", state: "present", before: false, after: true },
+      { observation: "run-retry", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-isolation": {
+    version: 1,
+    targets: {
+      reset: "Arrange the first resource with preview closed.",
+      open: "Open the preview.",
+      pane: "Preview container.",
+      close: "Close preview.",
+      run: "Start a disposable preview trial.",
+      resource: "Authoritative resource signals including its revision.",
+      switchObject: "Switch to another resource.",
+      second: "Second resource identity.",
+      late: "Output unique to the delayed run.",
+      request: "Request to delay.",
+      response: "Response containing that unique output.",
+      shared: "If preview can change shared data, the named command, expected name and confirmation or immediate policy. Otherwise null.",
+      controls: "All shared mutation controls, including disabled actions."
+    },
+    expect: [
+      { observation: "unchanged", state: "present", before: false, after: true },
+      { observation: "after-switch", state: "present", before: false, after: true },
+      { observation: "after-close", state: "present", before: false, after: true },
+      { observation: "shared-action", state: "present", before: false, after: true }
+    ]
+  },
+  "section-link-and-history": {
+    version: 1,
+    targets: {
+      first: "Direct section URL, link and heading.",
+      second: "Another section URL, link and heading on the same object.",
+      object: "Visible identity specific to the intended object.",
+      parent: "Breadcrumb link, expected parent URL and destination heading."
+    },
+    expect: [
+      { observation: "direct", state: "present", before: false, after: true },
+      { observation: "reload", state: "present", before: false, after: true },
+      { observation: "switch", state: "present", before: false, after: true },
+      { observation: "back", state: "present", before: false, after: true },
+      { observation: "forward", state: "present", before: false, after: true },
+      { observation: "parent", state: "present", before: false, after: true }
+    ]
+  },
+  "retain-drafts-when-switching": {
+    version: 1,
+    targets: {
+      field: "Visible editable text field.",
+      draft: "A distinct disposable edit.",
+      object: "Current object identity.",
+      away: "Link and heading of the second section.",
+      back: "Link and heading of the original section.",
+      guard: "When a switch risks losing work, the confirmation and Keep editing button."
+    },
+    expect: [
+      { observation: "edited", state: "present", before: false, after: true },
+      { observation: "protected", state: "present", before: false, after: true }
+    ]
+  },
+  "guard-departure-with-unsaved-work": {
+    version: 1,
+    targets: {
+      reset: "Arrange a disposable clean editor with its previous history entry before each trial.",
+      field: "Text field in the current editor.",
+      draft: "Disposable replacement value.",
+      parent: "Parent link and expected destination.",
+      history: "Expected destination of Back.",
+      guard: "Confirmation with Keep editing and Discard controls.",
+      save: "Save button, request pattern and confirmation response fixture, or null for a decision without Save.",
+      reopen: "Reopen the same record from the destination to verify the stored value."
+    },
+    expect: [
+      { observation: "parent-keep", state: "present", before: false, after: true },
+      { observation: "parent-discard", state: "present", before: false, after: true },
+      { observation: "parent-save", state: "present", before: false, after: true },
+      { observation: "history-keep", state: "present", before: false, after: true },
+      { observation: "history-discard", state: "present", before: false, after: true },
+      { observation: "history-save", state: "present", before: false, after: true }
+    ]
+  },
+  "restore-directory-context": {
+    version: 1,
+    targets: {
+      launcher: "Record in the arranged directory.",
+      object: "Expected object heading.",
+      back: "Return to the directory.",
+      signals: "Visible search or sort state and corresponding results.",
+      scroller: "Directory scroll owner."
+    },
+    expect: [
+      { observation: "opened", state: "present", before: false, after: true },
+      { observation: "restored", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-returns-context": {
+    version: 1,
+    targets: {
+      launcher: "Preview action.",
+      pane: "Preview container.",
+      entry: "Expected initial focus target inside the pane.",
+      close: "Visible Close or Back inside the pane.",
+      selection: "Selected record identity.",
+      draft: "Text field with unsaved input."
+    },
+    expect: [
+      { observation: "entered", state: "present", before: false, after: true },
+      { observation: "returned", state: "present", before: false, after: true },
+      { observation: "retained", state: "present", before: false, after: true }
+    ]
+  },
+  "preview-stale-output": {
+    version: 1,
+    targets: {
+      input: "Editable query field.",
+      changed: "Second query, distinct from the first.",
+      run: "Preview action.",
+      previous: "First query result.",
+      next: "Distinct second result.",
+      region: "Output region containing results and notice.",
+      notice: "Explicit earlier-input notice, located by its text."
+    },
+    expect: [
+      { observation: "initial", state: "present", before: false, after: true },
+      { observation: "stale", state: "present", before: false, after: true },
+      { observation: "current", state: "present", before: false, after: true }
+    ]
+  },
+  "preserve-work": {
+    version: 2,
+    targets: {
+      toggle: "Collapsed ActionBar disclosure.",
+      settings: "Settings region revealed in detailed mode.",
+      signals: "Object, position, preferences and running-state signals visible in both modes.",
+      advancing: "Set true for active numeric playback. Also run separately paused with a fixed position."
+    },
+    expect: [
+      { observation: "expanded", state: "present", before: false, after: true },
+      { observation: "collapsed", state: "present", before: false, after: true }
+    ]
+  },
+  "companion-context": {
+    version: 2,
+    targets: {
+      open: "Action opening related evidence.",
+      primary: "Primary pane.",
+      companion: "Evidence pane.",
+      back: "Return control inside the companion.",
+      object: "Object identifier visible in both contexts.",
+      signals: "Primary pane position, selection and settings to compare on return."
+    },
+    expect: [
+      { observation: "opened", state: "present", before: false, after: true },
+      { observation: "returned", state: "present", before: false, after: true }
+    ]
+  },
+  "named-facts": {
+    version: 1,
+    targets: { facts: "Visible facts region or group.", name: "Expected accessible name of the facts region." },
+    expect: [
+      { observation: "named-region", state: "present", before: false, after: true },
+      { observation: "extra-main", state: "present", before: false, after: false }
+    ]
+  },
+  "keyboard-section-navigation": {
+    version: 1,
+    targets: {
+      link: "A section link that is not current yet.",
+      heading: "The destination section heading, scoped to the expected object and section.",
+      content: "Content area of that same section."
+    },
+    expect: [
+      { observation: "heading", state: "visible", before: false, after: true },
+      { observation: "current", state: "present", before: false, after: true },
+      { observation: "usable-focus", state: "present", before: false, after: true }
+    ]
+  },
   "return-preserves-context": {
     version: 1,
     targets: {
@@ -305,6 +726,17 @@ export const canonicalProbes = {
     targets: { workspace: "The workspace or surface host that must not scroll sideways.", width: "Optional narrow viewport width in CSS pixels (default 360)." },
     expect: [{ observation: "workspace-horizontal-scroll", state: "present", before: false, after: false }]
   },
+  "settings-action-gap": {
+    version: 1,
+    targets: {
+      field: "Nearest visible field in the settings section, excluding integrated controls.",
+      action: "One standalone action in that section. Include disabled actions in separate runs."
+    },
+    expect: [
+      { observation: "desktop-crowded", state: "present", before: false, after: false },
+      { observation: "phone-crowded", state: "present", before: false, after: false }
+    ]
+  },
   "drawer-header-scroll-fade": {
     version: 2,
     targets: {
@@ -322,6 +754,41 @@ export const canonicalProbes = {
     expect: [{ observation: "control-disabled", state: "disabled", before: false, after: true }]
   }
 } as const satisfies Record<string, { version: number; targets: Record<string, string>; expect: readonly CanonicalExpectation[] }>;
+
+function pair<A extends keyof typeof individualProbes, B extends keyof typeof individualProbes>(primary: A, supplement: B) {
+  const original = individualProbes[primary], extra = individualProbes[supplement];
+  const expect: readonly CanonicalExpectation[] = [...original.expect, ...extra.expect];
+  if (new Set(expect.map(item => item.observation)).size !== expect.length || expect.length > 6) {
+    throw new Error(`Incompatible probe observations in ${primary} + ${supplement}`);
+  }
+  // Both methods contribute to the stamp. A revision of either invalidates old observations.
+  if (extra.version >= 1000) throw new Error("Supplement version is outside the paired version range.");
+  return {
+    version: original.version * 1000 + extra.version,
+    primary, supplement,
+    targets: {
+      primary: `Targets for ${primary}: ${Object.keys(original.targets).join(", ")}.`,
+      reset: "Restore the same subject and starting state for the supplemental check.",
+      supplement: `Targets for ${supplement}: ${Object.keys(extra.targets).join(", ")}.`
+    },
+    expect
+  } as const;
+}
+
+export const canonicalProbes = {
+  ...individualProbes,
+  "focus-on-dismissal": pair("dismiss-returns-focus", "dismissal-focus-paths"),
+  "invalid-field-focus-order": pair("invalid-field-revealed", "validation-order"),
+  "contained-horizontal-scroll": pair("no-horizontal-overflow", "regional-overflow"),
+  "row-and-cell-actions": pair("row-opens-record", "independent-cell-effect"),
+  "protected-draft-exits": pair("dismissal-guards-draft", "draft-exit-decisions"),
+  "read-error-and-retry": pair("failed-load-shows-error", "scoped-read-retry"),
+  "complete-filter-reset": pair("remove-last-filter", "restored-result-set"),
+  "destructive-and-reversible": pair("destructive-opens-confirmation", "confirmation-decline"),
+  "single-dialog-dismissal": pair("redundant-dismissal-controls", "dialog-controls"),
+  "commit-preserves-context": pair("return-preserves-context", "panel-commit-result"),
+  "named-confirmation": pair("destructive-opens-confirmation", "confirmation-content"),
+} as const;
 
 export type CanonicalProbeId = keyof typeof canonicalProbes;
 export const isCanonicalProbe = (id: string): id is CanonicalProbeId => Object.hasOwn(canonicalProbes, id);
