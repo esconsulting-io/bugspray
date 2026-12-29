@@ -795,6 +795,10 @@ export declare function createUiReviewCapture(page: Page, screen: string, scope:
      * not visible is left out, so review_ui reports it missing instead of judging an incomplete comparison.
      */
     readCopy(instance: string, location: string, parts: Record<string, Locator>, actions?: Record<string, Locator>): Promise<void>;
+    /** Supply one table or grid. Keep every visible column label in the same example as the surrounding copy. */
+    readTableCopy(instance: string, location: string, table: Locator, parts?: Record<string, Locator>, actions?: Record<string, Locator>): Promise<void>;
+    /** Judge images apply to the whole bundle. Capture each chart in a separate bundle. */
+    readChart(instance: string, location: string, panel: Locator): Promise<void>;
     /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
     readImage(id: string, locator: Locator): Promise<void>;
     /** The bundle to pass as review_ui `evidence`. The server validates it. */

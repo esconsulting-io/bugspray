@@ -386,6 +386,39 @@ export function createUiReviewCapture(page, screen, scope) {
                 states.push({ id, state: "disabled", value: shown ? await measureState(locator, "disabled") : null, instance, location });
             }
         },
+        /** Supply one table or grid. Keep every visible column label in the same example as the surrounding copy. */
+        async readTableCopy(instance, location, table, parts = {}, actions = {}) {
+            if ("column-header" in parts || "column-header" in actions) {
+                throw new Error("readTableCopy collects column-header automatically. Omit it from parts and actions.");
+            }
+            if (await table.count() !== 1 || !await table.isVisible()) {
+                throw new Error("readTableCopy needs one visible table or grid.");
+            }
+            const headers = await table.getByRole("columnheader").all();
+            const labels = (await Promise.all(headers.map(readVisibleText))).filter(Boolean);
+            const value = labels.join(" | ");
+            if (!value)
+                throw new Error("No visible column headers found. Check the table locator and loaded state.");
+            if (value.length > 1000)
+                throw new Error("Column headers exceed 1000 characters. Review smaller groups separately.");
+            await this.readCopy(instance, location, parts, actions);
+            text.push({ id: "column-header", text: value, instance, location });
+        },
+        /** Judge images apply to the whole bundle. Capture each chart in a separate bundle. */
+        async readChart(instance, location, panel) {
+            if (images.some(item => item.id === "chart-and-heading") || text.some(item => item.id === "chart-context")) {
+                throw new Error("Use a separate capture for each chart. Images are shared across examples.");
+            }
+            const context = await readVisibleText(panel);
+            if (!context)
+                throw new Error("Select a visible panel containing both the chart and its heading.");
+            if (context.length > 1000)
+                throw new Error("Chart context exceeds 1000 characters. Select a smaller chart panel.");
+            await this.readImage("chart-and-heading", panel);
+            if (!images.some(item => item.id === "chart-and-heading"))
+                throw new Error("The chart disappeared before capture.");
+            text.push({ id: "chart-context", text: context, instance, location });
+        },
         /** Element screenshot for judge rules that request images. Keep the data synthetic or shareable. */
         async readImage(id, locator) {
             await captureViewport();

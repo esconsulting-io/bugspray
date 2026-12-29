@@ -155,6 +155,20 @@ await capture.readCopy("editor-status", "Editor › Save status",
 
 Before calling Clef, `review_ui` checks that each example has every `requiredText` ID, every `requiredStates` entry with a measured value, and every `requiredImages` ID. A missing piece makes that example `unverified` with `unverifiedBecause: "missing_evidence"`, a `missing` list (`save`, `save:disabled`) and a reason naming what to collect, and Clef is not called for it.
 
+When a rule requires `column-header`, pass one loaded table or grid and supply the other text and action locators for the same example. The helper reads every visible column header in order and excludes body cells.
+
+```ts
+await capture.readTableCopy("reports", "Saved reports", page.getByRole("table", { name: "Saved reports" }),
+  { "page-title": page.getByRole("heading", { level: 1 }) });
+```
+
+When a rule requires `chart-context` and `chart-and-heading`, select the smallest shareable panel containing the chart and its title. The helper records the visible text and a PNG of that panel. Images apply to the whole bundle, so submit each chart separately.
+
+```ts
+const chartCapture = createUiReviewCapture(page, "/telemetry", "detail");
+await chartCapture.readChart("pressure", "Pressure chart", page.getByRole("figure", { name: "Pressure" }));
+```
+
 `apps/server/src/ui-review-feedback-self-check.ts` runs this on a fixture screen with examples designers would pass, obvious copy problems, and an ambiguous label, and checks the rendered feedback word for word.
 
 `apps/server/src/ui-review-e2e-self-check.ts` runs this whole sequence on a fixture screen whose Delete skips confirmation: describe the change in a scratch git repository, select through the MCP handler, run the plugin probes, collect text, and review with a stubbed Clef.
