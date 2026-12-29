@@ -103,6 +103,9 @@ For probe rules, run Bugspray's canonical probe helpers. They ship inside the `r
 | --- | --- | --- |
 | `row-opens-record` | `cell`, `destination`, optional `keyboardTarget`, `cellControl`, `reset` | `record-detail`, `record-detail-via-keyboard`, `record-detail-from-cell-control` (must stay closed) |
 | `keyboard-opens-record` | `keyboardTarget`, `destination` | `record-detail-via-keyboard` |
+| `keyboard-section-navigation` | Inactive `link`, destination `heading` inside object-specific `content` | `heading`, `current`, `usable-focus` |
+| `named-facts` | Visible `facts` region and expected accessible `name` | `named-region`, `extra-main` |
+| `settings-action-gap` | Nearest `field` and standalone `action` in one section. Run each action separately, including disabled actions. Check group ownership independently. | `desktop-crowded` and `phone-crowded` against the resolved small token at 1440 and 390 CSS px |
 | `destructive-opens-confirmation` | `trigger`, `confirmation`, `targetRecord` | `confirm-dialog`, `target-record` (still present) |
 | `dialog-restores-focus` / `dismiss-returns-focus` | `launcher`, `dialog`, `dismiss` (a locator or `"Escape"`) | `dialog` (closed), `launcher` (focused) / `launcher` only |
 | `redundant-dismissal-controls` | `surface`, `close`, `actions`, `effects`, `reset` | `duplicate-dismissal` (absent) |

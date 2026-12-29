@@ -8,6 +8,27 @@
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export const canonicalProbes = {
+    "named-facts": {
+        version: 1,
+        targets: { facts: "Visible facts region or group.", name: "Expected accessible name of the facts region." },
+        expect: [
+            { observation: "named-region", state: "present", before: false, after: true },
+            { observation: "extra-main", state: "present", before: false, after: false }
+        ]
+    },
+    "keyboard-section-navigation": {
+        version: 1,
+        targets: {
+            link: "A section link that is not current yet.",
+            heading: "The destination section heading, scoped to the expected object and section.",
+            content: "Content area of that same section."
+        },
+        expect: [
+            { observation: "heading", state: "visible", before: false, after: true },
+            { observation: "current", state: "present", before: false, after: true },
+            { observation: "usable-focus", state: "present", before: false, after: true }
+        ]
+    },
     "return-preserves-context": {
         version: 1,
         targets: {
@@ -1816,6 +1837,46 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             await withViewport(original => step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
                 await page.setViewportSize({ width, height: original?.height ?? 800 });
             }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]));
+        },
+        async "named-facts"({ facts, name }) {
+            let named = false;
+            let extra = false;
+            const main = page.getByRole("main");
+            await step("named-facts", "Inspect the accessible facts group and count main landmarks", async () => {
+                if (!name.trim() || await facts.count() !== 1 || !await facts.isVisible()) {
+                    named = extra = null;
+                    return;
+                }
+                const options = { name, exact: true };
+                const regions = page.getByRole("region", options).or(page.getByRole("group", options))
+                    .or(page.getByRole("complementary", options));
+                named = await facts.and(regions).count() === 1;
+                extra = await main.count() > 1;
+            }, [
+                { observation: "named-region", locator: facts, measure: async () => named },
+                { observation: "extra-main", locator: main, measure: async () => extra }
+            ]);
+        },
+        async "keyboard-section-navigation"({ link, heading, content }) {
+            let presses = 0;
+            const current = () => link.getAttribute("aria-current", { timeout: 1000 })
+                .then(value => !!value && value !== "false").catch(() => null);
+            const focus = page.locator(":focus");
+            await step("keyboard-section-navigation", "Tab to another section and press Enter", async () => {
+                presses = await tabTo(link);
+                if (!presses)
+                    throw new Error("Section link was not reached by Tab.");
+                await page.keyboard.press("Enter");
+            }, [
+                { observation: "heading", locator: heading, facts: () => ({ reachedByTab: presses > 0 }),
+                    measure: async () => heading.and(content.locator("*")).isVisible() },
+                { observation: "current", locator: link, measure: current },
+                { observation: "usable-focus", locator: content, measure: async () => {
+                        if (!presses)
+                            return false;
+                        return focus.and(link.or(content).or(content.locator("*"))).isVisible();
+                    } }
+            ]);
         },
         async "settings-action-gap"({ field, action }) {
             if (!page.viewportSize())

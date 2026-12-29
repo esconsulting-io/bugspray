@@ -55,6 +55,24 @@ try {
     assert.equal(evaluateCanonicalProbe(rule, { ...evidence, observations: [] }).verdict, "unverified");
   }
 
+  const facts = { facts: find("facts"), name: "File information" };
+  await page.setContent('<main>Document</main><aside id="facts" aria-label="File information">Size</aside>');
+  await check("named-facts", facts, "pass");
+  await check("named-facts", { ...facts, name: "Account" }, "fail");
+  await page.locator("body").evaluate(body => body.insertAdjacentHTML("beforeend", "<main>Another</main>"));
+  await check("named-facts", facts, "fail");
+  await check("named-facts", { ...facts, facts: find("missing") }, "unverified");
+  const section = { link: find("section"), heading: find("title"), content: find("destination") };
+  for (const [activate, verdict] of [
+    ["this.setAttribute('aria-current','page')", "pass"],
+    ["this.setAttribute('aria-current','page');document.querySelector('h2').focus()", "pass"],
+    ["this.setAttribute('aria-current','page');this.blur()", "fail"],
+    ["this.setAttribute('aria-current','false')", "fail"]
+  ] as const) {
+    await page.setContent(`<a id="section" href="#destination" onclick="event.preventDefault();document.querySelector('section').hidden=false;${activate}">Events</a>
+      <section hidden id="destination"><h2 id="title" tabindex="-1">Events</h2></section>`);
+    await check("keyboard-section-navigation", section, verdict);
+  }
   const originalSize = page.viewportSize();
   const settings = { field: find("field"), action: find("action") };
   for (const [desktop, phone, token, verdict] of [

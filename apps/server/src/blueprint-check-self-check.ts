@@ -232,7 +232,7 @@ const observation = (pointId: string, probeId: string, before: boolean | null, a
   assert.match(by("open-with-keyboard").now ?? "", /keyboard/);
   assert.equal(by("open-with-keyboard").shouldBe, "Point open-with-keyboard.");
   assertUnverified(by("no-overflow"), /doesn't test this point.*no-horizontal-overflow/);
-  assertUnverified(by("next-disabled"), /didn't finish/);
+  assertUnverified(by("next-disabled"), /disabled-when-unavailable v2.*supports v1/);
   assertUnverified(by("load-error"), /didn't send that click-through.*failed-load-shows-error/);
 }
 

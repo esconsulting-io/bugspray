@@ -249,6 +249,8 @@ type Targets = {
   "inline-citation": { citations: Locator; fileTypes?: (string | null)[] };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
+  "named-facts": { facts: Locator; name: string };
+  "keyboard-section-navigation": { link: Locator; heading: Locator; content: Locator };
   "settings-action-gap": { field: Locator; action: Locator };
   "drawer-header-scroll-fade": { header: Locator; scroller: Locator };
   "disabled-when-unavailable": { control: Locator; makeUnavailable: () => Promise<void> };
@@ -1409,6 +1411,44 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
       await withViewport(original => step("no-horizontal-overflow", `Render the surface ${width}px wide`, async () => {
         await page.setViewportSize({ width, height: original?.height ?? 800 });
       }, [{ observation: "workspace-horizontal-scroll", locator: workspace, measure: overflows, facts: { width } }]));
+    },
+    async "named-facts"({ facts, name }) {
+      let named: boolean | null = false;
+      let extra: boolean | null = false;
+      const main = page.getByRole("main");
+      await step("named-facts", "Inspect the accessible facts group and count main landmarks", async () => {
+        if (!name.trim() || await facts.count() !== 1 || !await facts.isVisible()) {
+          named = extra = null;
+          return;
+        }
+        const options = { name, exact: true };
+        const regions = page.getByRole("region", options).or(page.getByRole("group", options))
+          .or(page.getByRole("complementary", options));
+        named = await facts.and(regions).count() === 1;
+        extra = await main.count() > 1;
+      }, [
+        { observation: "named-region", locator: facts, measure: async () => named },
+        { observation: "extra-main", locator: main, measure: async () => extra }
+      ]);
+    },
+    async "keyboard-section-navigation"({ link, heading, content }) {
+      let presses = 0;
+      const current = () => link.getAttribute("aria-current", { timeout: 1000 })
+        .then(value => !!value && value !== "false").catch(() => null);
+      const focus = page.locator(":focus");
+      await step("keyboard-section-navigation", "Tab to another section and press Enter", async () => {
+        presses = await tabTo(link);
+        if (!presses) throw new Error("Section link was not reached by Tab.");
+        await page.keyboard.press("Enter");
+      }, [
+        { observation: "heading", locator: heading, facts: () => ({ reachedByTab: presses > 0 }),
+          measure: async () => heading.and(content.locator("*")).isVisible() },
+        { observation: "current", locator: link, measure: current },
+        { observation: "usable-focus", locator: content, measure: async () => {
+          if (!presses) return false;
+          return focus.and(link.or(content).or(content.locator("*"))).isVisible();
+        } }
+      ]);
     },
     async "settings-action-gap"({ field, action }) {
       if (!page.viewportSize()) throw new Error("Use a resizable Playwright viewport for settings-action-gap.");

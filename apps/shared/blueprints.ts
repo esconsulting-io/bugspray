@@ -110,6 +110,8 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "named-facts": "Supporting facts have an accessible name without a second main landmark",
+  "keyboard-section-navigation": "Keyboard navigation updates the current section and keeps focus usable",
   "settings-action-gap": "Standalone settings actions have enough space on desktop and phone",
   "return-preserves-context": "Returning restores query, selection and scroll position",
   "select-visible-labels": "Selectors have distinct visible labels",

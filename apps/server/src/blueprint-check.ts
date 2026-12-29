@@ -138,6 +138,9 @@ function evaluateInteraction(point: ChecklistPoint, evidence: SubmitBlueprintChe
     if (!named || named.probe !== probeId) {
       return unverified(`The agent sent a click-through that doesn't test this point (it needs the ${probeId} helper).`);
     }
+    if (observation.probe.version !== canonical.version) {
+      return unverified(`Bugspray received ${probeId} v${observation.probe.version}. This server supports v${canonical.version}. Align the plugin and server versions and rerun the click-through.`);
+    }
     const expectation = canonical.expect.find(item => item.observation === named.observation)!;
     observations.push({
       id: probeObservationId(probeId, named.observation), action: point.text, target: named.observation, state: expectation.state,
@@ -165,6 +168,8 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "named-facts": "The facts region lacks its expected accessible name or the page has multiple main landmarks.",
+  "keyboard-section-navigation": "Keyboard navigation lost focus or did not identify and display the chosen section.",
   "return-preserves-context": "The detail did not open and close with the original values and scroll position intact.",
   "select-visible-labels": "A selector lacks a visible label or shares its name with a peer.",
   "tab-content-gap": "The first text or frame sits too close to the tab divider.",

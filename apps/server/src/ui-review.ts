@@ -98,6 +98,7 @@ const clefResponse = z.object({
 
 /** Probe facts the server requires, per canonical observation, before trusting a measurement. */
 const requiredFacts: Partial<Record<string, Record<string, boolean | string>>> = {
+  "keyboard-section-navigation.heading": { reachedByTab: true },
   "row-opens-record.record-detail": { clickedInteractive: false },
   "row-opens-record.record-detail-via-keyboard": { reachedByTab: true },
   "keyboard-opens-record.record-detail-via-keyboard": { reachedByTab: true }

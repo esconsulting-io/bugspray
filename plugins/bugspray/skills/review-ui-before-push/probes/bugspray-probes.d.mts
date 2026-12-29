@@ -19,6 +19,48 @@ export type CanonicalExpectation = {
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export declare const canonicalProbes: {
+    readonly "named-facts": {
+        readonly version: 1;
+        readonly targets: {
+            readonly facts: "Visible facts region or group.";
+            readonly name: "Expected accessible name of the facts region.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "named-region";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "extra-main";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "keyboard-section-navigation": {
+        readonly version: 1;
+        readonly targets: {
+            readonly link: "A section link that is not current yet.";
+            readonly heading: "The destination section heading, scoped to the expected object and section.";
+            readonly content: "Content area of that same section.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "heading";
+            readonly state: "visible";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "current";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "usable-focus";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
     readonly "return-preserves-context": {
         readonly version: 1;
         readonly targets: {
@@ -1052,6 +1094,15 @@ type Targets = {
     "no-horizontal-overflow": {
         workspace: Locator;
         width?: number;
+    };
+    "named-facts": {
+        facts: Locator;
+        name: string;
+    };
+    "keyboard-section-navigation": {
+        link: Locator;
+        heading: Locator;
+        content: Locator;
     };
     "settings-action-gap": {
         field: Locator;

@@ -12,6 +12,27 @@ export type CanonicalExpectation = { observation: string; state: "visible" | "fo
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export const canonicalProbes = {
+  "named-facts": {
+    version: 1,
+    targets: { facts: "Visible facts region or group.", name: "Expected accessible name of the facts region." },
+    expect: [
+      { observation: "named-region", state: "present", before: false, after: true },
+      { observation: "extra-main", state: "present", before: false, after: false }
+    ]
+  },
+  "keyboard-section-navigation": {
+    version: 1,
+    targets: {
+      link: "A section link that is not current yet.",
+      heading: "The destination section heading, scoped to the expected object and section.",
+      content: "Content area of that same section."
+    },
+    expect: [
+      { observation: "heading", state: "visible", before: false, after: true },
+      { observation: "current", state: "present", before: false, after: true },
+      { observation: "usable-focus", state: "present", before: false, after: true }
+    ]
+  },
   "return-preserves-context": {
     version: 1,
     targets: {
