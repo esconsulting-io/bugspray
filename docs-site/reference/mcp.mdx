@@ -227,7 +227,7 @@ await chartCapture.readChart("pressure", "Pressure chart", page.getByRole("figur
 
 `review_ui` takes the project, the optional `repository`, the evidence, and either `change` (the same selection as `select_ui_rules`) or `ruleIds`, plus the same `manifests` if you sent any. Pass the `traceId` from `select_ui_rules` to append the evidence and verdicts to that trace. Without one, `review_ui` starts a new trace. It evaluates the probe and judge rules and returns lint and agent rules under `delegated`. Two optional inputs carry what the agent did itself, and each becomes a verdict marked `reportedBy: "agent"`:
 
-- `lint`: `[{ tool, failingRules }]`, the linter rule names each run reported, or an empty list when it was clean. The lint rules that tool covers pass or fail. A tool left out keeps its rules delegated, and an `upgrade_required` rule stays unverified.
+- `lint`: `[{ tool, checkedRules, failingRules }]`. Supply exact names verified active on the applicable paths that ran and exact names reporting violations. A violation fails its rule. A clean result passes only when all component checks are covered. Missing coverage stays unverified, including clean reports from older clients. A tool left out keeps its rules delegated, and an `upgrade_required` rule stays unverified.
 - `dismissed`: `[{ ruleId, ruleSet?, reason }]` for probe, judge and agent rules the change cannot affect. Each is recorded `not_applicable` with the reason and is not evaluated. A lint rule cannot be dismissed: the linter decides. A dismissal that names no selected rule comes back as a notice.
 
 Every result and delegated rule carries `ruleSet` and `revisionId`. Each result has a verdict:

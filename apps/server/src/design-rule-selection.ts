@@ -384,7 +384,7 @@ export function lintStep(lint: SelectedRule[]): LintStep | null {
     commands,
     upgrades: [...upgrades].sort(),
     check: commands.length
-      ? `${upgrades.size ? "Run the upgrades first, then run" : "Run"} ${commands.length === 1 ? "this command" : "these commands"} once; together they cover ${count}. Pass review_ui lint: [{ tool, failingRules }] with the linter rule names each run reported (an empty list when clean). Bugspray does not run lint.`
+      ? `${upgrades.size ? "Run the upgrades first, then run" : "Run"} ${commands.length === 1 ? "this command" : "these commands"} once for ${count}. Pass review_ui lint: [{ tool, checkedRules, failingRules }] with exact names confirmed active on the applicable linted paths and the reported violations. A clean report without coverage stays unverified. Bugspray does not run lint.`
       : `No changed file is linted, so the ${count} have nothing to run.`
   };
 }
