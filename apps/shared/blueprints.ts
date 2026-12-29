@@ -110,6 +110,17 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "dismissal-focus-paths": "Closing respects fallback and outside focus",
+  "validation-order": "Invalid fields and messages appear before focus",
+  "regional-overflow": "Only declared wide regions scroll horizontally",
+  "independent-cell-effect": "Row controls perform only their own action",
+  "draft-exit-decisions": "Keeping and discarding drafts work on every declared exit",
+  "scoped-read-retry": "Retry repeats the failed read and distinguishes a valid empty response",
+  "restored-result-set": "Removing the last filter restores all expected records",
+  "confirmation-decline": "Declining preserves the target and reversible removals skip confirmation",
+  "dialog-controls": "An icon-only header Close and Escape dismiss the dialog",
+  "panel-commit-result": "Committing updates both record views in place",
+  "confirmation-content": "Confirmation identifies the item, consequence and both choices",
   "facts-match-object": "Facts clear on delayed and failed object changes",
   "preview-recovery": "Preview progress, failure, retry and empty outcomes remain local",
   "preview-isolation": "Late preview results stay with the correct resource",

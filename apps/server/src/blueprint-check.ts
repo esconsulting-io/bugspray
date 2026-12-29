@@ -168,6 +168,17 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "dismissal-focus-paths": "Dismissal lost the retained heading or moved focus away from another task.",
+  "validation-order": "Focus reached the invalid field before its message was visible.",
+  "regional-overflow": "Unexpected horizontal overflow, clipped text or an unwrapped long value was found.",
+  "independent-cell-effect": "The row action did not produce its expected effect or opened another record.",
+  "draft-exit-decisions": "The editor lost work before a decision or did not honor the chosen outcome.",
+  "scoped-read-retry": "Recovery repeated the wrong read, lost context or presented failure as empty.",
+  "restored-result-set": "Filter removal lost the query or restored the wrong records.",
+  "confirmation-decline": "Declining lost the record or draft, or a reversible removal asked for confirmation.",
+  "dialog-controls": "The close icon, footer action or Escape path is missing or misplaced.",
+  "panel-commit-result": "The dialog stayed open, a view remained stale, or the list lost context.",
+  "confirmation-content": "Confirmation was a form, lacked the consequence or did not name both choices.",
   "facts-match-object": "Previous object facts remained while loading or after failure.",
   "preview-recovery": "Preview progress, failure or recovery escaped the pane or retried the wrong operation.",
   "preview-isolation": "Closing or switching previews changed the underlying record or showed results from the previous resource.",

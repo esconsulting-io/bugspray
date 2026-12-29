@@ -103,6 +103,17 @@ For probe rules, run Bugspray's canonical probe helpers. They ship inside the `r
 | --- | --- | --- |
 | `row-opens-record` | `cell`, `destination`, optional `keyboardTarget`, `cellControl`, `reset` | `record-detail`, `record-detail-via-keyboard`, `record-detail-from-cell-control` (must stay closed) |
 | `keyboard-opens-record` | `keyboardTarget`, `destination` | `record-detail-via-keyboard` |
+| `dismissal-focus-paths` | Reset each open surface with a removed trigger or external focus target. Supply a retained heading and outside control. | Focus after Escape on both paths |
+| `validation-order` | Submit and initially mounted but collapsed field and correction | Both visible at first focus and after settling |
+| `regional-overflow` | Workspace, width, allowed local scroll owners and long values expected to wrap | Overflow containment and wrapping |
+| `independent-cell-effect` | Independent control, previously absent effect and all potential record destinations | Local effect and no navigation |
+| `draft-exit-decisions` | Disposable editor reset, draft, supported exits, guard controls and reopening trigger | Keep and discard on every declared path |
+| `scoped-read-retry` | Load, request, scoped error, retry, successful empty fixture, retained identities, navigation and unrelated request patterns | Failure, scope, request equality and valid empty result |
+| `restored-result-set` | Nonempty query, final filter, result items, ID attribute and complete expected ID set in an unpaginated fixture | Query and exact restored membership |
+| `confirmation-decline` | Disposable target, decision and decline, retained signals and reversible draft removal | Decline retains the target and reversible removal skips confirmation |
+| `dialog-controls` | Clean dialog reset, header, named icon-only Close and applicable task footer | Placement and dismissal using Escape and Close |
+| `panel-commit-result` | Dialog commit, record-specific panel and row, both new states, query and scrolled list | Closure, updated state and retained context |
+| `confirmation-content` | Trigger, dialog, expected heading and consequence, footer and named choices | Decision content and both footer actions |
 | `section-link-and-history` | Two distinct section URLs with links and headings, object identity and parent breadcrumb destination | Direct entry, reload, switch, Back, Forward and parent |
 | `retain-drafts-when-switching` | An editable field, distinct draft, object identity, both sections and optional Keep editing guard | Edit and retention or protection |
 | `guard-departure-with-unsaved-work` | Reset a disposable editor with a prior history entry. Supply parent and history destinations, decision controls and reopening action. Supply Save with its write pattern and confirmed response, or null for a two-button guard. | Keep, discard and save policy on both exit paths |

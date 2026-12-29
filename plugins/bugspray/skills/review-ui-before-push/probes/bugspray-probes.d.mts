@@ -19,6 +19,275 @@ export type CanonicalExpectation = {
  * ran. Bump `version` whenever a helper's measurement changes; the server accepts listed versions only.
  */
 export declare const canonicalProbes: {
+    readonly "dismissal-focus-paths": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Open the surface with a removed opener or a usable outside focus target.";
+            readonly surface: "Open surface.";
+            readonly heading: "Retained heading when the opener disappears.";
+            readonly outside: "Focusable workspace control outside the surface.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "fallback";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "outside";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "validation-order": {
+        readonly version: 1;
+        readonly targets: {
+            readonly submit: "Submit invalid form.";
+            readonly field: "Initially collapsed field.";
+            readonly error: "Associated correction message.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "revealed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "before-focus";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "regional-overflow": {
+        readonly version: 1;
+        readonly targets: {
+            readonly workspace: "Workspace or panel containing the regions.";
+            readonly allowed: "Permitted horizontal scroll owners within this workspace.";
+            readonly wrap: "Long values that must actually wrap, or an empty array.";
+            readonly width: "Narrow viewport width.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "contained";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "wrapped";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "independent-cell-effect": {
+        readonly version: 1;
+        readonly targets: {
+            readonly control: "Independent control within a cell.";
+            readonly effect: "Visible result specific to this control, initially absent.";
+            readonly destinations: "All record destinations or details, initially closed.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "effect";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "stationary";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "draft-exit-decisions": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Open a clean disposable editor for each exit.";
+            readonly field: "Editable field.";
+            readonly draft: "Disposable replacement text.";
+            readonly exits: "All supported dismissal, navigation or selection controls and Escape as applicable.";
+            readonly guard: "Decision, Keep editing and Discard controls.";
+            readonly reopen: "Reopen the same record after discarding.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "protected";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "kept";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "discarded";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "scoped-read-retry": {
+        readonly version: 1;
+        readonly targets: {
+            readonly load: "Load the read under test.";
+            readonly request: "Exact request pattern to fail once.";
+            readonly region: "Owner of this read.";
+            readonly errors: "All error messages for the operation.";
+            readonly retry: "Retry action in this region.";
+            readonly empty: "Successful empty result in the region.";
+            readonly response: "Successful empty response for this operation.";
+            readonly retained: "Stable report or tab identities that must remain visible.";
+            readonly navigation: "Unaffected navigation controls that must remain reachable.";
+            readonly unrelated: "Other request patterns that must not repeat on retry.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "failed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "scoped";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "retried";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "empty";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "restored-result-set": {
+        readonly version: 1;
+        readonly targets: {
+            readonly search: "Search input.";
+            readonly remove: "Last filter removal control.";
+            readonly records: "All rendered result items in this controlled, unpaginated example.";
+            readonly attribute: "Attribute containing stable record IDs.";
+            readonly expected: "Complete expected unique IDs.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "query";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "results";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "confirmation-decline": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trigger: "Disposable destructive command.";
+            readonly dialog: "Decision dialog.";
+            readonly decline: "Safe choice inside the dialog.";
+            readonly signals: "Target and retained draft signals.";
+            readonly reversible: "Reversible draft removal action, row and possible confirmation.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "declined";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "reversible";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "dialog-controls": {
+        readonly version: 1;
+        readonly targets: {
+            readonly reset: "Open the same clean ordinary dialog.";
+            readonly dialog: "Dialog container.";
+            readonly header: "Dialog header.";
+            readonly close: "Icon-only Close button.";
+            readonly name: "Expected accessible name.";
+            readonly icon: "Close icon inside the button.";
+            readonly footer: "Native footer when the dialog has a task.";
+            readonly commit: "Task action in the footer, when applicable.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "header";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "footer";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "escape";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "closed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "panel-commit-result": {
+        readonly version: 1;
+        readonly targets: {
+            readonly dialog: "Open action dialog.";
+            readonly commit: "Action completing the operation.";
+            readonly panel: "Panel specific to the open record.";
+            readonly row: "Row specific to the same record.";
+            readonly panelState: "Expected new status in the panel.";
+            readonly rowState: "Expected new status on the row.";
+            readonly search: "Retained list query.";
+            readonly scroller: "List scroll owner.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "closed";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "updated";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "context";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
+    readonly "confirmation-content": {
+        readonly version: 1;
+        readonly targets: {
+            readonly trigger: "Action opening the decision.";
+            readonly dialog: "Confirmation dialog.";
+            readonly heading: "Heading with expected action and item.";
+            readonly consequence: "Visible consequence matching the operation.";
+            readonly footer: "Decision footer.";
+            readonly confirm: "Expected accessible name of the committing button.";
+            readonly safe: "Expected accessible name of the safe choice.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "decision";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }, {
+            readonly observation: "choices";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }];
+    };
     readonly "facts-match-object": {
         readonly version: 1;
         readonly targets: {
@@ -1237,6 +1506,101 @@ type PreviewOperation = {
     response: unknown;
 };
 type Targets = {
+    "dismissal-focus-paths": {
+        reset: (path: "fallback" | "outside") => Promise<void>;
+        surface: Locator;
+        heading: Locator;
+        outside: Locator;
+    };
+    "validation-order": {
+        submit: Locator;
+        field: Locator;
+        error: Locator;
+    };
+    "regional-overflow": {
+        workspace: Locator;
+        allowed: readonly Locator[];
+        wrap: readonly Locator[];
+        width: number;
+    };
+    "independent-cell-effect": {
+        control: Locator;
+        effect: Locator;
+        destinations: Locator;
+    };
+    "draft-exit-decisions": {
+        reset: () => Promise<void>;
+        field: Locator;
+        draft: string;
+        exits: readonly (Locator | "Escape")[];
+        guard: Guard & {
+            discard: Locator;
+        };
+        reopen: Locator;
+    };
+    "scoped-read-retry": {
+        load: () => Promise<void>;
+        request: RequestPattern;
+        region: Locator;
+        errors: Locator;
+        retry: Locator;
+        empty: Locator;
+        response: unknown;
+        retained: readonly Locator[];
+        navigation: readonly Locator[];
+        unrelated: readonly RequestPattern[];
+    };
+    "restored-result-set": {
+        search: Locator;
+        remove: Locator;
+        records: Locator;
+        attribute: string;
+        expected: readonly string[];
+    };
+    "confirmation-decline": {
+        trigger: Locator;
+        dialog: Locator;
+        decline: Locator;
+        signals: readonly Locator[];
+        reversible: {
+            remove: Locator;
+            row: Locator;
+            confirmation: Locator;
+        };
+    };
+    "dialog-controls": {
+        reset: () => Promise<void>;
+        dialog: Locator;
+        header: Locator;
+        close: Locator;
+        name: string;
+        icon: Locator;
+    } & ({
+        footer: Locator;
+        commit: Locator;
+    } | {
+        footer: null;
+        commit: null;
+    });
+    "panel-commit-result": {
+        dialog: Locator;
+        commit: Locator;
+        panel: Locator;
+        row: Locator;
+        panelState: Locator;
+        rowState: Locator;
+        search: Locator;
+        scroller: Locator;
+    };
+    "confirmation-content": {
+        trigger: Locator;
+        dialog: Locator;
+        heading: Locator;
+        consequence: Locator;
+        footer: Locator;
+        confirm: string;
+        safe: string;
+    };
     "facts-match-object": {
         switchObject: Locator;
         previous: Locator;

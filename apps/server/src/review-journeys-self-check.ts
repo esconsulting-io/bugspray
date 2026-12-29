@@ -14,7 +14,7 @@ try {
     const capture = createUiReviewCapture(page, "Test", "detail");
     await createUiReviewProbes(capture, 55).run(probe, targets);
     const observations = (await capture.evidence()).observations.map(o => ({
-      pointId: "point", probe: { ...o.probe, id: o.id }, before: o.before, after: o.after
+      pointId: "point", probe: { ...o.probe, id: o.id, facts: o.probe?.facts ?? {} }, before: o.before, after: o.after
     }));
     const evidence = submitBlueprintCheckSchema.parse({
       blueprintId: "bp_starter-list-with-side-panel", screen: { route: "/test" }, observations,
@@ -169,6 +169,95 @@ try {
       controls: find("publish"), shared: shared ? { command: find("publish"), name: "Publish", request: url("publish"),
         confirmation: { dialog: find("confirmBox"), cancel: find("cancel") } } : null
     }, mode === "missing" ? "unverified" : mode === "good" || mode === "confirmation" ? "pass" : "fail");
+  }
+  for (const broken of [false, true]) {
+    const expected = broken ? "fail" : "pass";
+    const validation = async () => page.setContent(`<button id="submit" onclick="field.hidden=false;${broken
+      ? "field.focus(); correction.hidden=false" : "correction.hidden=false; field.focus()"}">Save</button>
+      <input hidden id="field"><span hidden id="correction">Enter a name</span>`);
+    const validationTargets = { submit: find("submit"), field: find("field"), error: find("correction") };
+    await validation();
+    await check("invalid-field-revealed", validationTargets, "pass");
+    await validation();
+    await check("validation-order", validationTargets, expected);
+
+    await check("dismissal-focus-paths", {
+      reset: async path => {
+        await page.setContent(`<h1 tabindex="-1" id="heading">Records</h1><button id="outside">Search</button>
+          <div id="surface"><button id="inner">Open</button></div>
+          <script>onkeydown=e=>{if(e.key==='Escape'){surface.hidden=true;
+          if ('${path}'==='fallback'||${broken}) heading.focus();}}</script>`);
+        await find("inner").focus();
+      }, heading: find("heading"), outside: find("outside"), surface: find("surface")
+    }, expected);
+    await page.setContent(`<main id="work"><div id="comparison" style="overflow:auto"><div style="width:900px">Table</div></div>
+      <aside style="width:100px;overflow:auto"><div id="value" style="overflow-wrap:anywhere">averylongdomainname.example.test</div>
+      <div style="width:${broken ? 500 : 50}px">Other</div></aside></main>`);
+    const workspace = find("work");
+    await check("no-horizontal-overflow", { workspace, width: 390 }, "pass");
+    await check("regional-overflow", { workspace, allowed: [find("comparison")], wrap: [find("value")], width: 390 }, expected);
+
+    await page.setContent(`<button id="cell" onclick="effect.hidden=false;other.hidden=${!broken}">Star</button>
+      <span id="effect" hidden>Starred</span><main id="other" hidden>Unexpected record</main>`);
+    await check("independent-cell-effect", { control: find("cell"), effect: find("effect"), destinations: page.locator("main") }, expected);
+
+    const draftReset = async () => {
+      await page.setContent(`<main id="editor"><input id="field" value="Before"><button id="dismiss" onclick="decision.hidden=false">Close</button></main>
+        <div hidden id="decision"><button id="keep" onclick="decision.hidden=true;${broken ? "field.value=''" : ""}">Keep</button>
+        <button id="discard" onclick="decision.hidden=true;editor.hidden=true;field.value='Before'">Discard</button></div>
+        <button id="reopen" onclick="editor.hidden=false">Reopen</button>
+        <script>onkeydown=e=>{if(e.key==='Escape')decision.hidden=false}</script>`);
+      await find("field").focus();
+    };
+    await check("dismissal-guards-draft", { reset: draftReset, field: find("field"), close: find("dismiss"), confirmation: find("decision") }, "pass");
+    await check("draft-exit-decisions", { reset: draftReset, field: find("field"), draft: "Edited", exits: ["Escape", find("dismiss")],
+      guard: { dialog: find("decision"), keep: find("keep"), discard: find("discard") }, reopen: find("reopen") }, expected);
+
+    html = `<h1 id="heading">Report</h1><button id="tab">Next</button><main id="region"><div id="err" hidden>Failure
+      <button id="retry" onclick="read('${broken ? "other" : "records"}')">Retry</button></div><p id="empty" hidden>No results</p></main>
+      <script>async function read(key){const r=await fetch('/'+key).catch(()=>null);err.hidden=!!r?.ok;empty.hidden=!err.hidden}read('records')</script>`;
+    await check("scoped-read-retry", { load: reset, request: url("records"), region: find("region"), errors: find("err"),
+      retry: find("retry"), empty: find("empty"), response: [], retained: [find("heading")], navigation: [find("tab")],
+      unrelated: [url("other")] }, expected);
+
+    const filtered = () => page.setContent(`<input id="query" value="a"><button id="remove" onclick="this.hidden=true;none.hidden=true;list.innerHTML=tpl.innerHTML">Remove</button>
+      <span id="none">None</span><div id="list"></div><template id="tpl"><span id="a" data-id="a">Alpha</span>
+      <span data-id="${broken ? "c" : "b"}">Beta</span></template>`);
+    const filter = { remove: find("remove"), search: find("query") };
+    await filtered();
+    await check("remove-last-filter", { ...filter, record: find("a"), noMatches: find("none") }, "pass");
+    await filtered();
+    await check("restored-result-set", { ...filter, records: page.locator("#list span"), attribute: "data-id", expected: ["a", "b"] }, expected);
+
+    const decision = () => page.setContent(`<button id="trigger" onclick="dialogBox.hidden=false">Reject</button>
+      <h1 id="target">Claim 21</h1><input id="draft" value="Original">
+      <div id="dialogBox" hidden><h2 id="title">Reject claim 21</h2><p id="body">The claim will close.</p>
+      <footer id="footer"><button>Reject claim</button><button id="decline" onclick="dialogBox.hidden=true;${broken ? "draft.value=''" : ""}">${broken ? "Cancel" : "Keep claim"}</button></footer></div>
+      <div id="row"><button id="drop" onclick="row.hidden=true">Remove</button></div>`);
+    const trigger = find("trigger"), dialog = find("dialogBox");
+    await decision();
+    await check("destructive-opens-confirmation", { trigger, confirmation: dialog, targetRecord: find("target") }, "pass");
+    await decision();
+    await check("confirmation-decline", { trigger, dialog, decline: find("decline"), signals: [find("target"), find("draft")],
+      reversible: { row: find("row"), remove: find("drop"), confirmation: dialog } }, expected);
+    await decision();
+    await check("confirmation-content", { trigger, dialog, heading: find("title"), consequence: find("body"),
+      footer: find("footer"), confirm: "Reject claim", safe: "Keep claim" }, expected);
+
+    const dialogReset = () => page.setContent(`<section id="box"><header id="header"><button id="dismiss" aria-label="Close"
+      onclick="box.hidden=true"><svg width="15" height="15" id="icon"></svg></button></header>
+      <footer id="footer"><button id="commit">Save</button></footer></section>
+      <script>onkeydown=e=>{if(e.key==='Escape')box.hidden=${!broken}}</script>`);
+    await check("dialog-controls", { reset: dialogReset, dialog: find("box"), header: find("header"), close: find("dismiss"),
+      name: "Close", icon: find("icon"), footer: find("footer"), commit: find("commit") }, expected);
+
+    await page.setContent(`<input id="query" value="foo"><div id="scroller" style="height:50px;overflow:auto">
+      <div id="row" style="height:200px">Claim 21<span id="rowState" hidden>Approved</span></div></div>
+      <aside id="panel">Claim 21<span id="panelState" hidden>Approved</span></aside><div id="box">
+      <button id="commit" onclick="box.hidden=true;panelState.hidden=false;rowState.hidden=${broken}">Save</button></div>
+      <script>scroller.scrollTop=10</script>`);
+    await check("panel-commit-result", { dialog: find("box"), commit: find("commit"), panel: find("panel"),
+      row: find("row"), rowState: find("rowState"), panelState: find("panelState"), search: find("query"), scroller: find("scroller") }, expected);
   }
   console.log(count + " browser journeys verified through blueprint grading.");
 } finally {
