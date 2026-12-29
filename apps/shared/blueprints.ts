@@ -112,6 +112,7 @@ export const checklistPointSchema = z.strictObject({
 
 /** What each canonical probe tries, in words a product person can pick from. */
 export const probeLabels: Record<CanonicalProbeId, string> = {
+  "list-controls-together": "Supported controls are grouped above their own list",
   "secondary-settings": "Frequent actions and position remain available when settings open and close",
   "submission-recovery": "An uncertain submission can be checked before retrying",
   "pointer-opens-record": "An ordinary cell opens its record",

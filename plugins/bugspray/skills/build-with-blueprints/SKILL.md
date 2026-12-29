@@ -46,6 +46,7 @@ For a build or a review with browser access, run the app with representative syn
 
    | Probe | Targets to supply |
    | --- | --- |
+   | `list-controls-together` | Use the loaded default view with filters collapsed. Supply the owning `collection`, its `list`, and `search`, `filters`, `add` each as `{ supported, control }`. Determine support from the workflow independently. Always supply a locator, including for unsupported features. Use the filter launcher or the group of permanent filters. |
    | `keyboard-opens-record` | `keyboardTarget`, `destination` |
    | `dismiss-returns-focus` | `launcher`, `dialog` (the panel), `dismiss` |
    | `dialog-restores-focus` | `launcher`, `dialog`, `dismiss` |

@@ -134,6 +134,22 @@ export declare const canonicalProbes: {
         };
         readonly expect: readonly CanonicalExpectation[];
     };
+    readonly "list-controls-together": {
+        readonly version: 1;
+        readonly targets: {
+            readonly collection: "The region owning this list and its controls.";
+            readonly list: "The loaded list, grid or table below the controls.";
+            readonly search: "Search input locator and workflow support.";
+            readonly filters: "Filter launcher or filter group locator and workflow support.";
+            readonly add: "Add action locator and workflow support. Check the workflow independently of rendering.";
+        };
+        readonly expect: {
+            readonly observation: "supported-controls" | "above-list" | "grouped";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: true;
+        }[];
+    };
     readonly "secondary-settings": {
         readonly version: 1;
         readonly targets: {
@@ -1834,6 +1850,13 @@ type PreviewOperation = {
     response: unknown;
 };
 type Targets = {
+    "list-controls-together": {
+        collection: Locator;
+        list: Locator;
+    } & Record<"search" | "filters" | "add", {
+        supported: boolean;
+        control: Locator;
+    }>;
     "secondary-settings": {
         toggle: Locator;
         settings: Locator;

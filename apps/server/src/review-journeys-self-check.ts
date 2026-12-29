@@ -34,6 +34,26 @@ try {
     count++;
   }
   const base = "https://fixture.test";
+  await page.setContent(`<section id="collection"><input id="search"><button id="filters">Filters</button>
+    <div id="list">Records</div></section><button id="add">Add elsewhere</button>`);
+  const controls = { collection: find("collection"), list: find("list"),
+    search: { supported: true, control: find("search") }, filters: { supported: true, control: find("filters") },
+    add: { supported: false, control: find("add") } };
+  const probe = "list-controls-together";
+  await check(probe, controls, "pass");
+  const editable = { ...controls, add: { supported: true, control: find("add") } };
+  await check(probe, editable, "fail");
+  await check(probe, { ...controls, add: undefined } as unknown as typeof controls, "unverified");
+  await check(probe, { ...controls, filters: controls.search }, "unverified");
+  await find("filters").evaluate(el => el.insertAdjacentElement("afterend", document.querySelector("#add")!));
+  await check(probe, controls, "unverified");
+  await check(probe, editable, "pass");
+  await find("add").evaluate(el => el.setAttribute("style", "display:block;margin-top:8px"));
+  await check(probe, editable, "pass");
+  await find("add").evaluate(el => el.setAttribute("style", "display:block;margin-top:200px"));
+  await check(probe, editable, "fail");
+  await find("collection").evaluate(el => { el.appendChild(document.querySelector("#add")!); });
+  await check(probe, editable, "fail");
   const url = (path: string) => base + "/" + path;
   let html = "";
   await page.route(base + "/**", route => route.fulfill({ contentType: "text/html", body: html }));

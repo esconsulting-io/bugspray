@@ -402,6 +402,8 @@ Input: `{ blueprintId }`. Returns `{ id, revisionSequence, version, content }` (
 
 ### `check_blueprint`
 
+The `list-controls-together` probe measures the loaded list and its controls in one collection. For search, filters and add, pass a locator and the support declared by the workflow. A missing supported control fails. Unknown or contradictory support stays unverified. The default collapsed view can wrap controls across rows. The helper treats a vertical gap larger than the tallest control as a separate group.
+
 Input (`submitBlueprintCheckSchema`):
 
 | Field | Contents |

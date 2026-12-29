@@ -11,6 +11,17 @@ function completedSteps(...steps) {
     return steps.map(observation => ({ observation, state: "present", before: false, after: true }));
 }
 const individualProbes = {
+    "list-controls-together": {
+        version: 1,
+        targets: {
+            collection: "The region owning this list and its controls.",
+            list: "The loaded list, grid or table below the controls.",
+            search: "Search input locator and workflow support.",
+            filters: "Filter launcher or filter group locator and workflow support.",
+            add: "Add action locator and workflow support. Check the workflow independently of rendering."
+        },
+        expect: completedSteps("supported-controls", "above-list", "grouped")
+    },
     "secondary-settings": {
         version: 1,
         targets: {
@@ -1456,6 +1467,56 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
         }
     }
     const helpers = {
+        "list-controls-together": ({ collection, list, search, filters, add }) => journey("list-controls-together", list, async (record) => {
+            if (!await collection.isVisible() || !await inside(collection, list))
+                return;
+            const bounds = await list.boundingBox();
+            if (!bounds)
+                return;
+            const controls = [];
+            let unknown = false;
+            for (const item of [search, filters, add]) {
+                if (typeof item?.supported !== "boolean" || !item.control) {
+                    unknown = true;
+                    continue;
+                }
+                const scoped = collection.locator("*").and(item.control).filter({ visible: true });
+                const count = await scoped.count();
+                if (item.supported && !count) {
+                    record("supported-controls", false);
+                    return;
+                }
+                if (!item.supported || count !== 1) {
+                    unknown ||= count !== 0;
+                    continue;
+                }
+                const box = await scoped.boundingBox();
+                if (!box)
+                    return;
+                if (controls.some(other => other.x === box.x && other.y === box.y)) {
+                    unknown = true;
+                    continue;
+                }
+                controls.push(box);
+            }
+            if (unknown || !controls.length)
+                return;
+            record("supported-controls", true);
+            record("above-list", controls.every(box => box.y + box.height <= bounds.y + 1 &&
+                box.x < bounds.x + bounds.width && box.x + box.width > bounds.x));
+            // Allow a wrapped toolbar. A gap larger than a control row separates groups.
+            controls.sort((a, b) => a.y - b.y);
+            let bottom = controls[0].y;
+            const row = Math.max(...controls.map(box => box.height));
+            for (const box of controls) {
+                if (box.y - bottom > row) {
+                    record("grouped", false);
+                    return;
+                }
+                bottom = Math.max(bottom, box.y + box.height);
+            }
+            record("grouped", bounds.y - bottom <= row + 1);
+        }),
         "secondary-settings": ({ toggle, settings, primary, position }) => journey("secondary-settings", toggle, async (record) => {
             if (!primary.length || !await toggle.isVisible())
                 return;

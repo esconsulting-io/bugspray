@@ -213,6 +213,7 @@ function resolveObservation(id: string): { probe: CanonicalProbeId; observation:
 
 /** What a failed click-through showed, in plain words, per canonical probe. */
 const interactionNow: Record<CanonicalProbeId, string> = {
+  "list-controls-together": "An expected control is missing or the controls are not grouped above their list.",
   "secondary-settings": "Secondary settings did not toggle cleanly or primary controls disappeared.",
   "submission-recovery": "The uncertain submission lost context, lacked a recovery path or submitted again.",
   "pointer-opens-record": "Clicking an ordinary cell did not open the expected record.",
