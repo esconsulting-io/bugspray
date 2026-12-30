@@ -2187,6 +2187,11 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           const boxes = Array.from(toolbar.querySelectorAll("button"), el => el.getBoundingClientRect());
           const range = document.createRange();
           for (const meta of Array.from(root.querySelectorAll("[data-acorn-python-metadata], [data-acorn-python-summary] h2"))) {
+            if (meta.hasAttribute("data-acorn-python-metadata")) {
+              const fields = Array.from(meta.children, field => field.getBoundingClientRect())
+                .filter(box => box.width && box.height);
+              if (fields.some(box => box.top >= fields[0].bottom || box.bottom <= fields[0].top)) return true;
+            }
             const nodes = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
             while (nodes.nextNode()) {
               if (!nodes.currentNode.textContent?.trim()) continue;

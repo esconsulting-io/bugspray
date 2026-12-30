@@ -688,7 +688,7 @@ const individualProbes = {
         expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
     },
     "artifact-controls": {
-        version: 4,
+        version: 5,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
@@ -3025,6 +3025,12 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     const boxes = Array.from(toolbar.querySelectorAll("button"), el => el.getBoundingClientRect());
                     const range = document.createRange();
                     for (const meta of Array.from(root.querySelectorAll("[data-acorn-python-metadata], [data-acorn-python-summary] h2"))) {
+                        if (meta.hasAttribute("data-acorn-python-metadata")) {
+                            const fields = Array.from(meta.children, field => field.getBoundingClientRect())
+                                .filter(box => box.width && box.height);
+                            if (fields.some(box => box.top >= fields[0].bottom || box.bottom <= fields[0].top))
+                                return true;
+                        }
                         const nodes = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
                         while (nodes.nextNode()) {
                             if (!nodes.currentNode.textContent?.trim())

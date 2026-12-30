@@ -319,6 +319,12 @@ try {
   await find("artifact").locator("[data-acorn-python-metadata]").evaluate(el => el.style.left = "220px");
   await check("artifact-controls", inline, "pass");
   await page.mouse.move(0, 0);
+  await find("artifact").locator("[data-acorn-python-metadata]").evaluate(el => {
+    el.innerHTML = "<span>50 rows</span><br><span>2.10 s</span>";
+  });
+  await check("artifact-controls", inline, "fail");
+  await page.mouse.move(0, 0);
+  await find("artifact").locator("[data-acorn-python-metadata]").evaluate(el => el.remove());
   await find("download").evaluate(el => { el.setAttribute("disabled", ""); el.style.border = "1px solid gray"; });
   await check("artifact-controls", inline, "fail");
   await find("download").evaluate(el => { el.style.border = "1px solid transparent"; });
