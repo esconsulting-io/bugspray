@@ -2197,6 +2197,15 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         const box = await surface.boundingBox();
         if (!box) return true;
         const invalidReader = await surface.evaluate(root => {
+          const icon = root.querySelector('[slot="header"] acorn-heading [data-acorn-heading-icon]');
+          if (icon?.checkVisibility({ visibilityProperty: true })) {
+            const label = document.createRange();
+            label.selectNodeContents(icon.parentElement!);
+            label.setStartAfter(icon);
+            const text = label.getBoundingClientRect();
+            const glyph = icon.getBoundingClientRect();
+            if (text.width && Math.max(text.left - glyph.right, glyph.left - text.right) < 4) return true;
+          }
           const player = root.querySelector("[data-motion-player]");
           if (player?.checkVisibility({ visibilityProperty: true })) {
             const controls = root.querySelector("[data-acorn-media-motion-controls]");

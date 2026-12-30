@@ -1405,7 +1405,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 6;
+        readonly version: 7;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";

@@ -693,7 +693,7 @@ const individualProbes = {
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 6,
+        version: 7,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
@@ -3038,6 +3038,16 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         if (!box)
                             return true;
                         const invalidReader = await surface.evaluate(root => {
+                            const icon = root.querySelector('[slot="header"] acorn-heading [data-acorn-heading-icon]');
+                            if (icon?.checkVisibility({ visibilityProperty: true })) {
+                                const label = document.createRange();
+                                label.selectNodeContents(icon.parentElement);
+                                label.setStartAfter(icon);
+                                const text = label.getBoundingClientRect();
+                                const glyph = icon.getBoundingClientRect();
+                                if (text.width && Math.max(text.left - glyph.right, glyph.left - text.right) < 4)
+                                    return true;
+                            }
                             const player = root.querySelector("[data-motion-player]");
                             if (player?.checkVisibility({ visibilityProperty: true })) {
                                 const controls = root.querySelector("[data-acorn-media-motion-controls]");

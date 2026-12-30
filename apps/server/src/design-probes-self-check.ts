@@ -325,6 +325,16 @@ try {
   await check("artifact-expansion", expansion, "pass");
   await expansion.surface.evaluate(el => {
     el.setAttribute("hidden", "");
+    el.innerHTML = '<div slot="header"><acorn-heading><h3><span data-acorn-heading-icon>▶</span>Delivery</h3></acorn-heading></div>';
+  });
+  await check("artifact-expansion", expansion, "fail");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
+    el.querySelector("h3")!.innerHTML = '<span data-acorn-heading-icon>▶</span><span style="margin-inline-start:8px">Delivery</span>';
+  });
+  await check("artifact-expansion", expansion, "pass");
+  await expansion.surface.evaluate(el => {
+    el.setAttribute("hidden", "");
     el.innerHTML = '<div slot="header"><acorn-heading>Delivery</acorn-heading></div><article data-media-kind="motion_html_canvas"><div data-acorn-media-info><h3>Delivery</h3></div></article>';
   });
   await check("artifact-expansion", expansion, "fail");
