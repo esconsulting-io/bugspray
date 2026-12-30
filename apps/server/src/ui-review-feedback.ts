@@ -85,7 +85,7 @@ const probeFailures: Record<string, string> = {
   "saved-file.inconsistent-reader": "Check top-right file actions, inline PDF navigation, scrollable tables, single-line loading and shared recovery or empty states.",
   "artifact-controls.incorrect-controls": "Keep Download and Expand borderless even when disabled. Check visibility, alignment and sidebar icons.",
   "artifact-expansion.duplicate-title": "The expanded artifact repeats its title inside the reader.",
-  "artifact-expansion.wrong-size": "The expand control is missing or the expanded artifact has the wrong dimensions.",
+  "artifact-expansion.wrong-size": "The expand control is missing or the expanded artifact has the wrong dimensions. Keep motion playback controls directly below the stage.",
   "timeline-events.incorrect-event": "The timeline changes an event, hides or overemphasizes its status, or shows the wrong marker.",
   "artifact-empty-state.nonstandard-empty-state": "The result lacks one standard empty state, a visible heading distinct from the section label, the right frame or a fitting graphic.",
   "uniform-card-edges.accent-edge": "A component has a side stripe or an artifact has a blue selection or pane outline.",

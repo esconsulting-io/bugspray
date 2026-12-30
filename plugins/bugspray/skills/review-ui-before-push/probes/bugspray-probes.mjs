@@ -693,7 +693,7 @@ const individualProbes = {
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 4,
+        version: 6,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
@@ -3037,7 +3037,21 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         const box = await surface.boundingBox();
                         if (!box)
                             return true;
-                        const missingTrend = await surface.evaluate(root => {
+                        const invalidReader = await surface.evaluate(root => {
+                            const player = root.querySelector("[data-motion-player]");
+                            if (player?.checkVisibility({ visibilityProperty: true })) {
+                                const controls = root.querySelector("[data-acorn-media-motion-controls]");
+                                if (!controls?.checkVisibility({ visibilityProperty: true }))
+                                    return true;
+                                // Grid rows can touch while the frame and actual scrubber are far apart.
+                                const frame = player.querySelector("iframe");
+                                const slider = controls.querySelector('input[type="range"]');
+                                if (!frame || !slider)
+                                    return true;
+                                const gap = slider.getBoundingClientRect().top - frame.getBoundingClientRect().bottom;
+                                if (gap < -1 || gap > 40)
+                                    return true;
+                            }
                             const frame = root.querySelector('[data-acorn-structured-block]:only-child > [data-acorn-structured-display] > [data-acorn-structured-chart-frame][data-presentation="sparkline"]');
                             if (!frame || frame.closest("[data-acorn-report-region]"))
                                 return false;
@@ -3046,7 +3060,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return !chart || chart.clientWidth + 1 < frame.parentElement.clientWidth ||
                                 !line?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !line.getBoundingClientRect().width;
                         });
-                        if (missingTrend)
+                        if (invalidReader)
                             return true;
                         if (split) {
                             const layout = await split.boundingBox();
@@ -3062,7 +3076,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return false;
                         return surface.evaluate(root => {
                             const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
+                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity], article[data-media-kind] [data-acorn-media-info] :is(h2,h3)"))
                                 .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
                         });
                     } }]);
