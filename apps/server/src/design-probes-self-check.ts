@@ -354,6 +354,14 @@ try {
     el.querySelector("p")!.textContent = "Appendix.pdf";
   });
   await check("artifact-expansion", expansion, "pass");
+  for (const label of ["Renewals", "Transcript"]) {
+    await expansion.surface.evaluate((el, title) => {
+      el.setAttribute("hidden", "");
+      el.innerHTML = '<h2 data-acorn-dialog-title>Renewals</h2><article data-media-kind="podcast_episode"><acorn-surface-header><acorn-heading><h3></h3></acorn-heading></acorn-surface-header></article>';
+      el.querySelector("h3")!.textContent = title;
+    }, label);
+    await check("artifact-expansion", expansion, label === "Renewals" ? "fail" : "pass");
+  }
   // A section jump must scroll only the report, keeping its fullscreen shell in the viewport.
   for (const offset of [60, 0]) {
     await page.setContent(`<button id="expand" onclick="this.nextElementSibling.hidden=false">Expand</button>

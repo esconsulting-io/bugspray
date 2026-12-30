@@ -693,7 +693,7 @@ const individualProbes = {
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 4,
+        version: 5,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
@@ -3062,7 +3062,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return false;
                         return surface.evaluate(root => {
                             const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
+                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity], article[data-media-kind] acorn-surface-header acorn-heading > :is(h2,h3)"))
                                 .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
                         });
                     } }]);
