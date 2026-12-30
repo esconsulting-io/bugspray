@@ -179,6 +179,7 @@ export const probeLabels: Record<CanonicalProbeId, string> = {
   "inline-sparkline": "Keep each inline trend a static 44 by 14 pixel line with an accessible name",
   "citation-reader": "Show one source title and wrap the cited passage",
   "inline-citation": "Match inline citation typography and baseline to the surrounding sentence",
+  "no-sparkles": "Use task-specific icons without sparkles",
   "uniform-card-edges": "No component has a decorative side stripe in any state",
   "row-roles-aligned": "Comparable values share an edge",
   "invalid-field-revealed": "Submission reveals and focuses the invalid field",

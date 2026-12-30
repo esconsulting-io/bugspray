@@ -279,6 +279,7 @@ const interactionNow: Record<CanonicalProbeId, string> = {
   "inline-sparkline": "An inline trend includes extra content, interactive controls or incorrect sizing.",
   "citation-reader": "The cited passage repeats its title or requires sideways scrolling.",
   "inline-citation": "Check the inline source icon, spacing and text alignment.",
+  "no-sparkles": "A sparkle icon is visible.",
   "uniform-card-edges": "A component has a decorative stripe on one side.",
   "row-roles-aligned": "Values in the same column start or end at different positions.",
   "invalid-field-revealed": "The invalid field or its message stayed hidden, or the field did not receive focus.",

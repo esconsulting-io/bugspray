@@ -88,6 +88,7 @@ const probeFailures: Record<string, string> = {
   "artifact-expansion.wrong-size": "The expand control is missing or the expanded artifact has the wrong dimensions.",
   "timeline-events.incorrect-event": "The timeline changes an event, hides or overemphasizes its status, or shows the wrong marker.",
   "artifact-empty-state.nonstandard-empty-state": "The result lacks one standard empty state, a visible heading distinct from the section label, the right frame or a fitting graphic.",
+  "no-sparkles.sparkle-icon": "The surface includes a sparkle icon.",
   "uniform-card-edges.accent-edge": "A component has a side stripe or an artifact has a blue selection or pane outline.",
   "no-horizontal-overflow.workspace-horizontal-scroll": "On a narrow screen the workspace scrolls sideways.",
   "disabled-when-unavailable.control-disabled": "The control stays enabled when it cannot be used."
@@ -121,6 +122,7 @@ const probeFixes: Record<string, string> = {
   "artifact-expansion": "Use the shared fullscreen reader or expand the companion to 75% of the split while keeping the minimum chat width.",
   "timeline-events": "Keep event order and supplied icons. Leave unspecified progress unlabeled. Use plain text for routine progress and reserve emphasis for errors.",
   "artifact-empty-state": "Use Acorn EmptyState with a heading, standard icon sizing and one frame. Leave space above and below the content inside the table border.",
+  "no-sparkles": "Remove sparkles or use a shared icon that describes the task.",
   "uniform-card-edges": "Remove the side stripe in every state. Use a uniform frame, a subtle fill or a status label.",
   "no-horizontal-overflow": "Let content wrap or stack when there isn't enough room, so nothing scrolls sideways.",
   "disabled-when-unavailable": "Disable the control while it cannot be used, and say why when that isn't obvious."

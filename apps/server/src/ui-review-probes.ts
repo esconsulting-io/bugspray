@@ -504,6 +504,7 @@ type Targets = {
   "inline-sparkline": { trend: Locator };
   "citation-reader": { reader: Locator };
   "inline-citation": { citations: Locator; fileTypes?: (string | null)[] };
+  "no-sparkles": { surface: Locator };
   "uniform-card-edges": { cards: Locator };
   "no-horizontal-overflow": { workspace: Locator; width?: number };
   "named-facts": { facts: Locator; name: string };
@@ -2349,6 +2350,21 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
           return false;
         }, fileTypes).catch(() => null);
       }, [{ observation: "misaligned-source", locator: citations, measure: async () => mismatch }]);
+    },
+    async "no-sparkles"({ surface }) {
+      // Acorn also renders the Tabler path directly without a class or symbol name.
+      const path = "M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6";
+      const icons = surface.locator([
+        '.lucide-sparkles', '.icon-tabler-sparkles', '[data-icon="sparkles"]', '[data-lucide="sparkles"]',
+        'svg use[href$="#sparkles"]', 'svg path[d="' + path + '"]'
+      ].join(", ")).filter({ visible: true });
+      let found: boolean | null = false;
+      await step("no-sparkles", "Check for visible sparkle icons", async () => {
+        found = await surface.first().isVisible() ? await icons.count() > 0 : null;
+      }, [{
+        observation: "sparkle-icon", locator: surface,
+        measure: async () => found
+      }]);
     },
     async "uniform-card-edges"({ cards }) {
       let accent: boolean | null = false;

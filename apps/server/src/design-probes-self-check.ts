@@ -619,6 +619,19 @@ try {
   await result.evaluate(el => el.setAttribute("hidden",""));
   await check("artifact-empty-state", { result, framed: false }, "unverified");
 
+  const surface = page.locator("main");
+  await page.setContent('<main>Recommendation<div id="result"></div><svg hidden data-icon="sparkles" style="display:none"></svg></main>');
+  await check("no-sparkles", { surface }, "pass");
+  await find("result").evaluate(el => {
+    el.attachShadow({ mode: "open" }).innerHTML = '<svg viewBox="0 0 24 24"><path d="M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6"/></svg>';
+  });
+  await check("no-sparkles", { surface }, "fail");
+  await surface.locator("path").evaluate(el => el.setAttribute("d", "M3 12l6 6L21 6"));
+  await check("no-sparkles", { surface }, "pass");
+  await page.setContent('<main>Review <svg class="lucide lucide-sparkles"></svg></main>');
+  await check("no-sparkles", { surface }, "fail");
+  await check("no-sparkles", { surface: page.locator("aside") }, "unverified");
+
   const cards = page.locator("article");
   await page.setContent('<article style="border:1px solid silver;outline:2px solid blue">Focused</article><article hidden>Hidden</article>');
   await check("uniform-card-edges", { cards }, "pass");

@@ -1488,6 +1488,18 @@ export declare const canonicalProbes: {
             readonly after: false;
         }];
     };
+    readonly "no-sparkles": {
+        readonly version: 1;
+        readonly targets: {
+            readonly surface: "Visible product surface including headers, controls and empty states.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "sparkle-icon";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
     readonly "uniform-card-edges": {
         readonly version: 3;
         readonly targets: {
@@ -2289,6 +2301,9 @@ type Targets = {
     "inline-citation": {
         citations: Locator;
         fileTypes?: (string | null)[];
+    };
+    "no-sparkles": {
+        surface: Locator;
     };
     "uniform-card-edges": {
         cards: Locator;

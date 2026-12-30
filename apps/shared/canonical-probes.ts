@@ -727,6 +727,11 @@ const individualProbes = {
     targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
     expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
   },
+  "no-sparkles": {
+    version: 1,
+    targets: { surface: "Visible product surface including headers, controls and empty states." },
+    expect: [{ observation: "sparkle-icon", state: "present", before: false, after: false }]
+  },
   "uniform-card-edges": {
     version: 3,
     targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },

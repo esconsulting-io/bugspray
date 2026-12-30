@@ -722,6 +722,11 @@ const individualProbes = {
         targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
         expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
     },
+    "no-sparkles": {
+        version: 1,
+        targets: { surface: "Visible product surface including headers, controls and empty states." },
+        expect: [{ observation: "sparkle-icon", state: "present", before: false, after: false }]
+    },
     "uniform-card-edges": {
         version: 3,
         targets: { cards: "Visible screen or component roots. Check every nested component and state, including highlighted and selected items." },
@@ -3213,6 +3218,21 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     return false;
                 }, fileTypes).catch(() => null);
             }, [{ observation: "misaligned-source", locator: citations, measure: async () => mismatch }]);
+        },
+        async "no-sparkles"({ surface }) {
+            // Acorn also renders the Tabler path directly without a class or symbol name.
+            const path = "M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6";
+            const icons = surface.locator([
+                '.lucide-sparkles', '.icon-tabler-sparkles', '[data-icon="sparkles"]', '[data-lucide="sparkles"]',
+                'svg use[href$="#sparkles"]', 'svg path[d="' + path + '"]'
+            ].join(", ")).filter({ visible: true });
+            let found = false;
+            await step("no-sparkles", "Check for visible sparkle icons", async () => {
+                found = await surface.first().isVisible() ? await icons.count() > 0 : null;
+            }, [{
+                    observation: "sparkle-icon", locator: surface,
+                    measure: async () => found
+                }]);
         },
         async "uniform-card-edges"({ cards }) {
             let accent = false;
