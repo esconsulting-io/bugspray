@@ -76,7 +76,7 @@ const probeFailures: Record<string, string> = {
   "balanced-block-spacing.uneven-gaps": "Use the same inset above and below the first block. Check for stacked padding.",
   "query-table.broken-layout": "Keep one title and the SQL action in the panel header, preserve all fields and align sort labels with cells.",
   "report-navigation.broken-report": "Check the keyboard contents menu, visible citation labels and unique sources.",
-  "artifact-recovery.bad-recovery": "Clear loaders and empty states. Keep one short alert and only a safe retry.",
+  "artifact-recovery.bad-recovery": "Clear loaders and empty states. Keep one short alert and only a safe retry. Use a small secondary button with an opaque white fill in light mode and the field color in dark mode.",
   "visual-generation.conflicting-loader": "Use one Acorn visual generation cover with one short status and no competing placeholder.",
   "visual-generation.unsafe-presentation": "Keep the status centered within the visible preview and disable animation for reduced motion.",
   "artifact-divider.extra-frame": "The conversation is inset or separated from the artifact by more than a single divider.",

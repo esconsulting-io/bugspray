@@ -481,7 +481,7 @@ try {
   await check("saved-file", readyFile, "pass");
   await fileReader.artifact.locator("button").evaluate(el => { el.style.float = "left"; });
   await check("saved-file", readyFile, "fail");
-  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><acorn-button variant="secondary" size="sm"><button style="background:white">Try again</button></acorn-button></acorn-inline-alert></article>');
   const reportCheck = { report: find("report"), headings: ["One", "Two"], citations: 1, sources: 1 };
   await check("report-navigation", reportCheck, "unverified");
   const failedMarkup = await page.content();
@@ -525,22 +525,37 @@ try {
     };
   });
   await check("artifact-recovery", refresh, "pass");
-  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><button>Try again</button></acorn-inline-alert></article>');
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block"><div role="alert">Read failed</div><acorn-button variant="secondary" size="sm"><button style="background:white">Try again</button></acorn-button></acorn-inline-alert></article>');
   await check("artifact-recovery", refresh, "fail");
+  const retryButton = failedRead.artifact.locator("button");
+  for (const fill of ["transparent", "#f1f3f5", "#fff2f2"]) {
+    await retryButton.evaluate((button, color) => button.style.background = color, fill);
+    await check("artifact-recovery", failedRead, "fail");
+  }
+  await retryButton.evaluate(button => button.style.background = "white");
   await check("artifact-recovery", failedRead, "pass");
+  await retryButton.evaluate(button => {
+    button.style.colorScheme = "dark";
+    button.style.setProperty("--acorn-bg-field", "#1e1e21");
+  });
+  await check("artifact-recovery", failedRead, "fail");
+  await retryButton.evaluate(button => button.style.background = "var(--acorn-bg-field)");
+  await check("artifact-recovery", failedRead, "pass");
+  await retryButton.evaluate(button => button.parentElement!.setAttribute("variant", "ghost"));
+  await check("artifact-recovery", failedRead, "fail");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
   await failedRead.artifact.locator("button").evaluate(el => el.remove());
   await check("artifact-recovery", failedRead, "fail");
   await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
   await check("artifact-recovery", { ...failedRead, artifact: find("missing") }, "unverified");
 
-  await page.setContent('<article id="failed"><div data-document-reader data-state="unavailable"><acorn-inline-alert role="status" style="display:block">Attachment unavailable<button>Try again</button></acorn-inline-alert></div></article>');
+  await page.setContent('<article id="failed"><div data-document-reader data-state="unavailable"><acorn-inline-alert role="status" style="display:block">Attachment unavailable<acorn-button variant="secondary" size="sm"><button style="background:white">Try again</button></acorn-button></acorn-inline-alert></div></article>');
   await check("artifact-recovery", { ...failedRead, retryable: false }, "fail");
   await failedRead.artifact.locator("button").evaluate(el => el.remove());
   await check("artifact-recovery", { ...failedRead, retryable: false }, "pass");
   await check("artifact-recovery", failedRead, "fail");
 
-  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block" role="alert">Preview failed<button>Try again</button></acorn-inline-alert></article>');
+  await page.setContent('<article id="failed"><acorn-inline-alert style="display:block" role="alert">Preview failed<acorn-button variant="secondary" size="sm"><button style="background:white">Try again</button></acorn-button></acorn-inline-alert></article>');
   await check("artifact-recovery", failedRead, "pass");
 
   const player = { artifact: find("audio"), shape: "audio-player" as const };

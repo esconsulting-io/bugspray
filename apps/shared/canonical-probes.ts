@@ -660,7 +660,7 @@ const individualProbes = {
     expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
   },
   "artifact-recovery": {
-    version: 4,
+    version: 6,
     targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to verify after pressing Try again with Enter without losing keyboard focus.", retained: "Optional last usable content that must remain visible on a failed refresh." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },

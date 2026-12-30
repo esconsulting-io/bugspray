@@ -1876,7 +1876,23 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
           await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
           await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
-          (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+          (retryable && (await retry.count() !== 1 || !await retry.isEnabled() ||
+            !await retry.evaluate(button => {
+              if (!button.closest('acorn-button[variant="secondary"][size="sm"]')) return false;
+              if (matchMedia("(forced-colors: active)").matches) return true;
+              const style = getComputedStyle(button);
+              const fill = style.backgroundColor;
+              if (style.backgroundImage !== "none" || style.opacity !== "1") return false;
+              if (style.colorScheme !== "dark") return fill === "rgb(255, 255, 255)";
+              // Compare the dark fill with the theme's control color, including alpha.
+              const ctx = document.createElement("canvas").getContext("2d");
+              const token = style.getPropertyValue("--acorn-bg-field").trim();
+              if (!ctx || !CSS.supports("color", token)) return false;
+              ctx.fillStyle = token;
+              const expected = ctx.fillStyle;
+              ctx.fillStyle = fill;
+              return /^#[0-9a-f]{6}$/i.test(expected) && ctx.fillStyle === expected;
+            }))) ||
           (!!retained && !await retained.isVisible());
         if (invalid || !recovered) return;
         if (!retryable || await recovered.isVisible()) { invalid = true; return; }
