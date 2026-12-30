@@ -688,7 +688,7 @@ const individualProbes = {
         expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
     },
     "artifact-controls": {
-        version: 3,
+        version: 6,
         targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
@@ -3001,6 +3001,22 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     return;
                 }
                 const { download } = targets;
+                // An open voice menu is a separate review state. Its trigger can already hold focus.
+                const voices = artifact.locator("[data-acorn-podcast-voices]:visible");
+                if (await voices.count()) {
+                    incorrect = await voices.evaluate(group => {
+                        const rows = Array.from(group.children);
+                        return !rows.length || rows.some(row => {
+                            const field = row.querySelector('[role=combobox]')?.getBoundingClientRect();
+                            const preview = row.querySelector('button[aria-label^="Preview"],button[aria-label^="Stop"]')?.getBoundingClientRect();
+                            if (!field || !preview || field.width < 64 || !preview.width)
+                                return true;
+                            const gap = Math.max(preview.left - field.right, field.left - preview.right);
+                            return gap < 0 || gap > 8 || Math.abs(field.top + field.height / 2 - preview.top - preview.height / 2) > 4;
+                        });
+                    });
+                    return;
+                }
                 const hover = await page.evaluate(() => matchMedia("(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))").matches);
                 if (hover && await artifact.evaluate(node => node.matches(":hover,:focus-within"))) {
                     incorrect = null;
@@ -3015,7 +3031,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 const [a, b] = await Promise.all([expand.boundingBox(), download.boundingBox()]);
                 // Separate action rows and opposite corners can both pass a visibility check.
                 incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
-                    Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16;
+                    Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16 || Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x);
             }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
         },
         async "artifact-expansion"({ opener, surface, split, navigation }) {

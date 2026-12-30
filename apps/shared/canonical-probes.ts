@@ -693,7 +693,7 @@ const individualProbes = {
     expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
   },
   "artifact-controls": {
-    version: 3,
+    version: 6,
     targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
