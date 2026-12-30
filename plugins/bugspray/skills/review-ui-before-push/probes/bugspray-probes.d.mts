@@ -1390,7 +1390,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-controls": {
-        readonly version: 3;
+        readonly version: 4;
         readonly targets: {
             readonly artifact: "A ready inline artifact or open sidebar.";
             readonly expand: "Its expand or collapse button.";

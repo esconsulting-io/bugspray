@@ -304,6 +304,21 @@ try {
   await page.setContent('<style>button{border:0;background:transparent}article:not(:hover) button{opacity:0}</style><article id="artifact"><button id="expand">Expand</button><button id="download">Download</button></article>');
   await check("artifact-controls", inline, "pass");
   await page.mouse.move(0, 0);
+  await find("artifact").evaluate(root => {
+    root.style.position = "relative";
+    root.insertAdjacentHTML("beforeend", '<div id="cover" style="position:absolute;inset:0"></div>');
+  });
+  await check("artifact-controls", inline, "fail");
+  await find("cover").evaluate(el => el.remove());
+  await page.mouse.move(0, 0);
+  await find("artifact").evaluate(root => {
+    root.insertAdjacentHTML("beforeend", '<span data-acorn-python-metadata style="position:absolute;left:0;top:0;pointer-events:none">25 rows</span>');
+  });
+  await check("artifact-controls", inline, "fail");
+  await page.mouse.move(0, 0);
+  await find("artifact").locator("[data-acorn-python-metadata]").evaluate(el => el.style.left = "220px");
+  await check("artifact-controls", inline, "pass");
+  await page.mouse.move(0, 0);
   await find("download").evaluate(el => { el.setAttribute("disabled", ""); el.style.border = "1px solid gray"; });
   await check("artifact-controls", inline, "fail");
   await find("download").evaluate(el => { el.style.border = "1px solid transparent"; });

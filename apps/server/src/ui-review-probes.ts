@@ -2175,6 +2175,30 @@ export function createUiReviewProbes(capture: UiReviewCapture, settleMs = 1500) 
         if (hover) await artifact.hover({ timeout: 1500 });
         incorrect ||= !await painted(expand) || !await painted(download);
         if (incorrect) return;
+        const obstructed = await Promise.all([expand, download].map(control => control.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+          if (el.matches(":disabled") || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return false;
+          const root = el.getRootNode() as Document | ShadowRoot;
+          return !el.contains(root.elementFromPoint(x, y));
+        })));
+        incorrect = obstructed.some(Boolean) || await artifact.evaluate(root => {
+          const toolbar = root.querySelector("[data-acorn-inline-artifact-actions]") ?? root;
+          const boxes = Array.from(toolbar.querySelectorAll("button"), el => el.getBoundingClientRect());
+          const range = document.createRange();
+          for (const meta of Array.from(root.querySelectorAll("[data-acorn-python-metadata], [data-acorn-python-summary] h2"))) {
+            const nodes = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
+            while (nodes.nextNode()) {
+              if (!nodes.currentNode.textContent?.trim()) continue;
+              range.selectNodeContents(nodes.currentNode);
+              if (Array.from(range.getClientRects()).some(r => boxes.some(b =>
+                r.width && r.height && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top
+              ))) return true;
+            }
+          }
+          return false;
+        });
+        if (incorrect) return;
         const [a, b] = await Promise.all([expand.boundingBox(), download.boundingBox()]);
         // Separate action rows and opposite corners can both pass a visibility check.
         incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
