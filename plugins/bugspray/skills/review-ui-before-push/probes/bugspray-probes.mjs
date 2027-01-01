@@ -655,7 +655,7 @@ const individualProbes = {
         expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
     },
     "artifact-recovery": {
-        version: 4,
+        version: 6,
         targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to verify after pressing Try again with Enter without losing keyboard focus.", retained: "Optional last usable content that must remain visible on a failed refresh." },
         expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
     },
@@ -688,12 +688,12 @@ const individualProbes = {
         expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
     },
     "artifact-controls": {
-        version: 3,
-        targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
+        version: 6,
+        targets: { artifact: "A ready inline artifact or open sidebar including its reader and controls.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
         expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
     },
     "artifact-expansion": {
-        version: 4,
+        version: 7,
         targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
         expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
     },
@@ -703,7 +703,7 @@ const individualProbes = {
         expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
     },
     "artifact-empty-state": {
-        version: 2,
+        version: 3,
         targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
         expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
     },
@@ -721,6 +721,11 @@ const individualProbes = {
         version: 2,
         targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
         expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
+    },
+    "no-sparkles": {
+        version: 1,
+        targets: { surface: "Visible product surface including headers, controls and empty states." },
+        expect: [{ observation: "sparkle-icon", state: "present", before: false, after: false }]
     },
     "uniform-card-edges": {
         version: 3,
@@ -2658,10 +2663,32 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 inspected = true;
                 const unavailable = !retryable && await alert.and(artifact.locator('[data-document-reader][data-state="unavailable"] > [role="status"]')).count() === 1;
                 const message = unavailable ? alert : alert.getByRole("alert").or(alert.and(artifact.getByRole("alert")));
-                invalid = await alert.count() !== 1 || await message.count() !== 1 || !(await message.innerText()).trim() ||
+                const copy = await message.count() === 1 ? (await message.innerText()).trim() : "";
+                invalid = await alert.count() !== 1 || !copy || /\bthis (?:change|evaluation) results\b/i.test(copy) ||
                     await artifact.locator("[data-acorn-artifact-loading]:visible,[data-acorn-media-loading]:visible,acorn-empty-state:visible,acorn-skeleton:visible").count() > 0 ||
                     await artifact.getByRole("button", { name: /^(try again|retry)($| )/i }).count() !== Number(retryable) ||
-                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled())) ||
+                    (retryable && (await retry.count() !== 1 || !await retry.isEnabled() ||
+                        !await retry.evaluate(button => {
+                            if (!button.closest('acorn-button[variant="secondary"][size="sm"]'))
+                                return false;
+                            if (matchMedia("(forced-colors: active)").matches)
+                                return true;
+                            const style = getComputedStyle(button);
+                            const fill = style.backgroundColor;
+                            if (style.backgroundImage !== "none" || style.opacity !== "1")
+                                return false;
+                            if (style.colorScheme !== "dark")
+                                return fill === "rgb(255, 255, 255)";
+                            // Compare the dark fill with the theme's control color, including alpha.
+                            const ctx = document.createElement("canvas").getContext("2d");
+                            const token = style.getPropertyValue("--acorn-bg-field").trim();
+                            if (!ctx || !CSS.supports("color", token))
+                                return false;
+                            ctx.fillStyle = token;
+                            const expected = ctx.fillStyle;
+                            ctx.fillStyle = fill;
+                            return /^#[0-9a-f]{6}$/i.test(expected) && ctx.fillStyle === expected;
+                        }))) ||
                     (!!retained && !await retained.isVisible());
                 if (invalid || !recovered)
                     return;
@@ -2991,6 +3018,58 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
             const painted = (control) => control.evaluateAll(nodes => nodes.length === 1 && nodes[0].checkVisibility({ opacityProperty: true, visibilityProperty: true }));
             let incorrect = false;
             await step("artifact-controls", "Inspect the artifact controls at rest and on hover", async () => {
+                if (await artifact.getByRole("button", { name: /^Show all columns(?: for .+)?$/ }).count()) {
+                    incorrect = true;
+                    return;
+                }
+                const workbook = artifact.locator("acorn-workbook-reader:visible");
+                if (await workbook.evaluateAll(readers => readers.some(reader => {
+                    const box = reader.getBoundingClientRect();
+                    const parent = reader.parentElement.getBoundingClientRect();
+                    const menu = reader.querySelector("[data-acorn-workbook-format]");
+                    if (menu?.checkVisibility()) {
+                        const frame = menu.getBoundingClientRect();
+                        const footer = menu.querySelector("footer")?.getBoundingClientRect();
+                        if (!footer || footer.bottom > Math.min(frame.bottom, window.innerHeight) + 1 ||
+                            footer.top < Math.max(0, frame.top) - 1 || menu.scrollWidth > menu.clientWidth + 1)
+                            return true;
+                        const choices = menu.querySelectorAll(':is([data-acorn-color-choice],[data-acorn-color-custom])[aria-pressed="true"]');
+                        if (Array.from(choices).some(choice => getComputedStyle(choice).boxShadow !== "none"))
+                            return true;
+                    }
+                    const editing = reader.querySelector("[data-acorn-cell-entry]")?.closest("[data-acorn-workbook-cell]");
+                    if (editing) {
+                        const entry = editing.querySelector("[data-acorn-cell-entry] :is(input, textarea)");
+                        const bar = reader.querySelector("[data-acorn-workbook-editor] :is(input, textarea)");
+                        if (!entry || !bar || entry.value !== bar.value)
+                            return true;
+                        const text = editing.querySelector("[data-acorn-workbook-cell-text]")?.textContent;
+                        if (text && /[\r\n]/.test(text) && (entry.tagName !== "TEXTAREA" || bar.tagName !== "TEXTAREA"))
+                            return true;
+                    }
+                    const grid = reader.querySelector("[data-acorn-workbook][data-interactive]");
+                    const tabs = grid?.querySelector("[data-acorn-tabs-list]");
+                    if (grid && tabs?.checkVisibility()) {
+                        const inset = tabs.getBoundingClientRect();
+                        const summary = grid.querySelector("[data-acorn-workbook-summary]");
+                        if (summary?.checkVisibility()) {
+                            const area = summary.getBoundingClientRect();
+                            if (Math.abs(area.top + area.height / 2 - inset.top - inset.height / 2) > 4 ||
+                                area.left < inset.right - 1 || /[·•]/.test(summary.innerText) ||
+                                Array.from(summary.querySelectorAll("button")).some(button => button.checkVisibility() && (button.ariaLabel || button.innerText).trim() === "Copy selection"))
+                                return true;
+                        }
+                        const frame = grid.getBoundingClientRect();
+                        const scale = frame.width / grid.offsetWidth;
+                        if (Math.min(inset.left - frame.left, frame.right - inset.right, frame.bottom - inset.bottom) < 7 * scale)
+                            return true;
+                    }
+                    return box.left < Math.max(0, parent.left) - 1 || box.right > Math.min(parent.right, reader.ownerDocument.documentElement.clientWidth) + 1 ||
+                        Array.from(reader.querySelectorAll("button")).some(button => button.checkVisibility() && button.textContent?.trim() === "Show all columns");
+                }))) {
+                    incorrect = true;
+                    return;
+                }
                 if (await framedIcon(expand) || (targets.placement === "inline" && await framedIcon(targets.download))) {
                     incorrect = true;
                     return;
@@ -3001,6 +3080,22 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     return;
                 }
                 const { download } = targets;
+                // An open voice menu is a separate review state. Its trigger can already hold focus.
+                const voices = artifact.locator("[data-acorn-podcast-voices]:visible");
+                if (await voices.count()) {
+                    incorrect = await voices.evaluate(group => {
+                        const rows = Array.from(group.children);
+                        return !rows.length || rows.some(row => {
+                            const field = row.querySelector('[role=combobox]')?.getBoundingClientRect();
+                            const preview = row.querySelector('button[aria-label^="Preview"],button[aria-label^="Stop"]')?.getBoundingClientRect();
+                            if (!field || !preview || field.width < 64 || !preview.width)
+                                return true;
+                            const gap = Math.max(preview.left - field.right, field.left - preview.right);
+                            return gap < 0 || gap > 8 || Math.abs(field.top + field.height / 2 - preview.top - preview.height / 2) > 4;
+                        });
+                    });
+                    return;
+                }
                 const hover = await page.evaluate(() => matchMedia("(hover:hover) and (pointer:fine) and (not (any-pointer:coarse))").matches);
                 if (hover && await artifact.evaluate(node => node.matches(":hover,:focus-within"))) {
                     incorrect = null;
@@ -3012,10 +3107,46 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                 incorrect ||= !await painted(expand) || !await painted(download);
                 if (incorrect)
                     return;
+                const obstructed = await Promise.all([expand, download].map(control => control.evaluate(el => {
+                    const rect = el.getBoundingClientRect();
+                    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+                    if (el.matches(":disabled") || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight)
+                        return false;
+                    const root = el.getRootNode();
+                    return !el.contains(root.elementFromPoint(x, y));
+                })));
+                incorrect = obstructed.some(Boolean) || await artifact.evaluate(root => {
+                    const toolbar = root.querySelector("[data-acorn-inline-artifact-actions]") ?? root;
+                    const boxes = Array.from(toolbar.querySelectorAll("button"), el => el.getBoundingClientRect());
+                    const range = document.createRange();
+                    for (const meta of Array.from(root.querySelectorAll("[data-acorn-python-metadata], [data-acorn-python-summary] h2"))) {
+                        if (meta.hasAttribute("data-acorn-python-metadata")) {
+                            const fields = Array.from(meta.children, field => field.getBoundingClientRect())
+                                .filter(box => box.width && box.height);
+                            if (fields.some(box => box.top >= fields[0].bottom || box.bottom <= fields[0].top))
+                                return true;
+                        }
+                        const nodes = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
+                        while (nodes.nextNode()) {
+                            if (!nodes.currentNode.textContent?.trim())
+                                continue;
+                            range.selectNodeContents(nodes.currentNode);
+                            if (Array.from(range.getClientRects()).some(r => boxes.some(b => r.width && r.height && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top)))
+                                return true;
+                        }
+                    }
+                    return false;
+                });
+                if (incorrect)
+                    return;
                 const [a, b] = await Promise.all([expand.boundingBox(), download.boundingBox()]);
                 // Separate action rows and opposite corners can both pass a visibility check.
                 incorrect = !a || !b || Math.abs(a.y + a.height / 2 - b.y - b.height / 2) > 4 ||
-                    Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16;
+                    Math.max(a.x - b.x - b.width, b.x - a.x - a.width) > 16 || Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x);
+                if (!incorrect && a && b) {
+                    const bottom = Math.max(a.y + a.height, b.y + b.height);
+                    incorrect = await workbook.evaluateAll((readers, bottom) => readers.some(reader => reader.getBoundingClientRect().top - bottom < 8 - 0.5), bottom);
+                }
             }, [{ observation: "incorrect-controls", locator: artifact, measure: async () => incorrect }]);
         },
         async "artifact-expansion"({ opener, surface, split, navigation }) {
@@ -3037,7 +3168,31 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                         const box = await surface.boundingBox();
                         if (!box)
                             return true;
-                        const missingTrend = await surface.evaluate(root => {
+                        const invalidReader = await surface.evaluate(root => {
+                            const icon = root.querySelector('[slot="header"] acorn-heading [data-acorn-heading-icon]');
+                            if (icon?.checkVisibility({ visibilityProperty: true })) {
+                                const label = document.createRange();
+                                label.selectNodeContents(icon.parentElement);
+                                label.setStartAfter(icon);
+                                const text = label.getBoundingClientRect();
+                                const glyph = icon.getBoundingClientRect();
+                                if (text.width && Math.max(text.left - glyph.right, glyph.left - text.right) < 4)
+                                    return true;
+                            }
+                            const player = root.querySelector("[data-motion-player]");
+                            if (player?.checkVisibility({ visibilityProperty: true })) {
+                                const controls = root.querySelector("[data-acorn-media-motion-controls]");
+                                if (!controls?.checkVisibility({ visibilityProperty: true }))
+                                    return true;
+                                // Grid rows can touch while the frame and actual scrubber are far apart.
+                                const frame = player.querySelector("iframe");
+                                const slider = controls.querySelector('input[type="range"]');
+                                if (!frame || !slider)
+                                    return true;
+                                const gap = slider.getBoundingClientRect().top - frame.getBoundingClientRect().bottom;
+                                if (gap < -1 || gap > 40)
+                                    return true;
+                            }
                             const frame = root.querySelector('[data-acorn-structured-block]:only-child > [data-acorn-structured-display] > [data-acorn-structured-chart-frame][data-presentation="sparkline"]');
                             if (!frame || frame.closest("[data-acorn-report-region]"))
                                 return false;
@@ -3046,7 +3201,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return !chart || chart.clientWidth + 1 < frame.parentElement.clientWidth ||
                                 !line?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !line.getBoundingClientRect().width;
                         });
-                        if (missingTrend)
+                        if (invalidReader)
                             return true;
                         if (split) {
                             const layout = await split.boundingBox();
@@ -3062,7 +3217,7 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                             return false;
                         return surface.evaluate(root => {
                             const title = root.querySelector('[data-acorn-dialog-title], [slot="header"] acorn-heading')?.textContent?.trim();
-                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity]"))
+                            return !!title && Array.from(root.querySelectorAll("[data-acorn-prepared-card-header] acorn-heading, [data-document-identity], article[data-media-kind] :is([data-acorn-media-info], acorn-surface-header acorn-heading) :is(h2,h3), [data-acorn-dialog-body] acorn-surface-header [slot=heading] acorn-heading"))
                                 .some(heading => heading.checkVisibility({ visibilityProperty: true }) && heading.textContent?.trim() === title);
                         });
                     } }]);
@@ -3115,8 +3270,11 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     if (!bounds.width || bounds.left < -1 || bounds.right > document.documentElement.clientWidth + 1)
                         return true;
                     const graphic = shadow.querySelector("[data-graphic]");
-                    const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader]") ? state.parentElement : null;
+                    const frame = insideFrame && state.parentElement?.matches("[data-acorn-table-reader], [data-acorn-workbook]") ? state.parentElement : null;
                     if (frame) {
+                        if (frame.matches("[data-acorn-workbook]") &&
+                            Array.from(frame.querySelectorAll("[data-acorn-workbook-summary] button")).some(visible))
+                            return true;
                         const box = frame.getBoundingClientRect();
                         const style = getComputedStyle(frame);
                         const top = graphic && visible(graphic) ? graphic.getBoundingClientRect().top : bounds.top;
@@ -3213,6 +3371,21 @@ export function createUiReviewProbes(capture, settleMs = 1500) {
                     return false;
                 }, fileTypes).catch(() => null);
             }, [{ observation: "misaligned-source", locator: citations, measure: async () => mismatch }]);
+        },
+        async "no-sparkles"({ surface }) {
+            // Acorn also renders the Tabler path directly without a class or symbol name.
+            const path = "M16 18a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m0 -12a2 2 0 0 1 2 2a2 2 0 0 1 2 -2a2 2 0 0 1 -2 -2a2 2 0 0 1 -2 2m-7 12a6 6 0 0 1 6 -6a6 6 0 0 1 -6 -6a6 6 0 0 1 -6 6a6 6 0 0 1 6 6";
+            const icons = surface.locator([
+                '.lucide-sparkles', '.icon-tabler-sparkles', '[data-icon="sparkles"]', '[data-lucide="sparkles"]',
+                'svg use[href$="#sparkles"]', 'svg path[d="' + path + '"]'
+            ].join(", ")).filter({ visible: true });
+            let found = false;
+            await step("no-sparkles", "Check for visible sparkle icons", async () => {
+                found = await surface.first().isVisible() ? await icons.count() > 0 : null;
+            }, [{
+                    observation: "sparkle-icon", locator: surface,
+                    measure: async () => found
+                }]);
         },
         async "uniform-card-edges"({ cards }) {
             let accent = false;
