@@ -660,7 +660,7 @@ const individualProbes = {
     expect: [{ observation: "broken-report", state: "present", before: false, after: false }]
   },
   "artifact-recovery": {
-    version: 4,
+    version: 6,
     targets: { artifact: "Failed artifact surface.", retryable: "Whether the read can be repeated safely.", recovered: "Optional fresh content to verify after pressing Try again with Enter without losing keyboard focus.", retained: "Optional last usable content that must remain visible on a failed refresh." },
     expect: [{ observation: "bad-recovery", state: "present", before: false, after: false }]
   },
@@ -693,12 +693,12 @@ const individualProbes = {
     expect: [{ observation: "inconsistent-reader", state: "present", before: false, after: false }]
   },
   "artifact-controls": {
-    version: 3,
-    targets: { artifact: "A ready inline artifact or open sidebar.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
+    version: 6,
+    targets: { artifact: "A ready inline artifact or open sidebar including its reader and controls.", expand: "Its expand or collapse button.", download: "Inline only, the whole artifact download control.", placement: "inline, sidebar or expanded" },
     expect: [{ observation: "incorrect-controls", state: "present", before: false, after: false }]
   },
   "artifact-expansion": {
-    version: 4,
+    version: 7,
     targets: { opener: "The ready artifact's expand button.", surface: "The fullscreen dialog or sidebar panel.", split: "For sidebar expansion only, the containing split layout.", navigation: "When available, repeat with the contents trigger and a later section destination to check bounds after navigation." },
     expect: [{ observation: "wrong-size", state: "present", before: false, after: false }, { observation: "duplicate-title", state: "present", before: false, after: false }]
   },
@@ -708,7 +708,7 @@ const individualProbes = {
     expect: [{ observation: "incorrect-event", state: "present", before: false, after: false }]
   },
   "artifact-empty-state": {
-    version: 2,
+    version: 3,
     targets: { label: "Original section label when supplied, to distinguish it from an empty heading.", result: "Visible empty artifact body or its EmptyState.", framed: "True when the result already sits inside a card or panel." },
     expect: [{ observation: "nonstandard-empty-state", state: "present", before: false, after: false }]
   },
@@ -726,6 +726,11 @@ const individualProbes = {
     version: 2,
     targets: { citations: "Visible inline citation hosts with source labels, including web links and document buttons.", fileTypes: "Expected file type for each citation in order. Use null for a website or an unknown format." },
     expect: [{ observation: "misaligned-source", state: "present", before: false, after: false }]
+  },
+  "no-sparkles": {
+    version: 1,
+    targets: { surface: "Visible product surface including headers, controls and empty states." },
+    expect: [{ observation: "sparkle-icon", state: "present", before: false, after: false }]
   },
   "uniform-card-edges": {
     version: 3,

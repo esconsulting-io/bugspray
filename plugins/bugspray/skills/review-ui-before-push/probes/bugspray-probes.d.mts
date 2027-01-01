@@ -1307,7 +1307,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-recovery": {
-        readonly version: 4;
+        readonly version: 6;
         readonly targets: {
             readonly artifact: "Failed artifact surface.";
             readonly retryable: "Whether the read can be repeated safely.";
@@ -1390,9 +1390,9 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-controls": {
-        readonly version: 3;
+        readonly version: 6;
         readonly targets: {
-            readonly artifact: "A ready inline artifact or open sidebar.";
+            readonly artifact: "A ready inline artifact or open sidebar including its reader and controls.";
             readonly expand: "Its expand or collapse button.";
             readonly download: "Inline only, the whole artifact download control.";
             readonly placement: "inline, sidebar or expanded";
@@ -1405,7 +1405,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-expansion": {
-        readonly version: 4;
+        readonly version: 7;
         readonly targets: {
             readonly opener: "The ready artifact's expand button.";
             readonly surface: "The fullscreen dialog or sidebar panel.";
@@ -1438,7 +1438,7 @@ export declare const canonicalProbes: {
         }];
     };
     readonly "artifact-empty-state": {
-        readonly version: 2;
+        readonly version: 3;
         readonly targets: {
             readonly label: "Original section label when supplied, to distinguish it from an empty heading.";
             readonly result: "Visible empty artifact body or its EmptyState.";
@@ -1483,6 +1483,18 @@ export declare const canonicalProbes: {
         };
         readonly expect: readonly [{
             readonly observation: "misaligned-source";
+            readonly state: "present";
+            readonly before: false;
+            readonly after: false;
+        }];
+    };
+    readonly "no-sparkles": {
+        readonly version: 1;
+        readonly targets: {
+            readonly surface: "Visible product surface including headers, controls and empty states.";
+        };
+        readonly expect: readonly [{
+            readonly observation: "sparkle-icon";
             readonly state: "present";
             readonly before: false;
             readonly after: false;
@@ -2289,6 +2301,9 @@ type Targets = {
     "inline-citation": {
         citations: Locator;
         fileTypes?: (string | null)[];
+    };
+    "no-sparkles": {
+        surface: Locator;
     };
     "uniform-card-edges": {
         cards: Locator;
